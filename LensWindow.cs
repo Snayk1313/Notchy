@@ -29,6 +29,7 @@ public sealed class LensWindow : Window
     private readonly Border _hint;
     private readonly List<Point> _points = new();
     private bool _drawing;
+    private KeyboardHook? _escHook;
 
     public static Task<string?> SelectAsync(string saveDir)
     {
@@ -131,9 +132,19 @@ public sealed class LensWindow : Window
         };
         MouseRightButtonUp += (_, _) => Cancel();
         KeyDown += (_, e) => { if (e.Key == Key.Escape) Cancel(); };
+        // Opened right after the eyes are dropped on another app, Windows often keeps the keyboard with that app
+        // (it won't hand the focus over), so Esc went there: listen for it wherever the keys go, while this is open
+        _escHook = new KeyboardHook((vk, down) =>
+        {
+            if (vk != 0x1B /* Esc */) return false;
+            if (down) Dispatcher.BeginInvoke(Cancel);
+            return true; // (the app underneath doesn't get it)
+        });
         Deactivated += (_, _) => { if (!_result.Task.IsCompleted) Cancel(); };
         Closed += (_, _) =>
         {
+            _escHook?.Dispose();
+            _escHook = null;
             _result.TrySetResult(null);
             _shot.Dispose();
         };
@@ -200,6 +211,7 @@ public sealed class LensWindow : Window
 
     private void Cancel()
     {
+        if (_escHook == null) return; // (already closed: an Esc held down asks more than once)
         _result.TrySetResult(null);
         Close();
     }

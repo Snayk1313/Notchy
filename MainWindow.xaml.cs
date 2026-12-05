@@ -215,6 +215,12 @@ public partial class MainWindow : Window
 #endif
     }
 
+#if DEBUG
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+    /// <summary>Snapshot tests: a key as if typed (wherever the keyboard is).</summary>
+    private static void LensKey(byte vk, bool up) => keybd_event(vk, 0, up ? 2u : 0u, UIntPtr.Zero);
+#endif
+
     private void PositionWindow()
     {
         var (left, top) = WindowPlace();
@@ -5928,6 +5934,23 @@ public partial class MainWindow : Window
             return;
         }
         // only Copiados' search box (quick): empty, then with text
+        if (Environment.GetEnvironmentVariable("NOTCHY_LENSESCTEST") == "1")
+        {
+            // the screen selection opened while another app has the keyboard (as after dropping the eyes on it): Esc closes it
+            await Task.Delay(3000);
+            var fg = Native.Foreground();
+            var pick = LensWindow.SelectAsync(System.IO.Path.GetTempPath());
+            await Task.Delay(800);
+            var keysAt = Native.Foreground();
+            await ShotAsync(folder, "lens_open", 100);
+            LensKey(0x1B, false);
+            LensKey(0x1B, true);
+            bool closed = await Task.WhenAny(pick, Task.Delay(1500)) == pick;
+            System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "lens.txt"),
+                $"teclado antes: pid {fg.pid} · com a seleção aberta: pid {keysAt.pid} (Notchy {Environment.ProcessId}) · Esc fechou: {closed}");
+            Application.Current.Shutdown();
+            return;
+        }
         if (Environment.GetEnvironmentVariable("NOTCHY_UIAHANGTEST") is { Length: > 0 } hangAt)
         {
             // an app that doesn't answer (a window whose screen thread is stuck, like Premiere was): the eyes' question

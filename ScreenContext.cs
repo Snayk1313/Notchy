@@ -178,7 +178,9 @@ public static class ScreenContext
             }
             // Chromium apps (Discord...) sometimes answer the point with a piece that doesn't lead up to the box
             // around it: an editable box of this window whose area holds the point is the one you dropped on
-            if (!boxFound && root != IntPtr.Zero)
+            // (only in those: it goes through every element of the window, and in a big app such as Premiere, with every
+            // clip and button, that kept the app busy answering, frozen until Notchy closed)
+            if (!boxFound && root != IntPtr.Zero && BuildsTreeLazily(root))
             {
                 var edits = AutomationElement.FromHandle(root).FindAll(TreeScope.Descendants,
                     new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit));
