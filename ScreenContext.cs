@@ -2,6 +2,7 @@
 using System.Diagnostics;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Automation;
 using System.Windows.Automation.Text;
@@ -79,7 +80,7 @@ public static class ScreenContext
     /// <param name="preview">While the eyes are dragged: no second try (the next look asks again), OCR only if <paramref name="ocr"/>.</param>
     public static async Task<CapturedText?> TextAtAsync(int x, int y, bool preview = false, bool ocr = true)
     {
-        var viaUia = await Task.Run(() => TextAt(x, y));
+        var viaUia = await AskApp(RootWindowAt(x, y), () => TextAt(x, y));
         // (Chromium/Firefox give their text: nothing from them here means an empty spot, and reading the screen image
         // there marked whatever text was nearby while the eyes rested)
         if (preview && (viaUia != null || !ocr || BuildsTreeLazily(RootWindowAt(x, y)))) return viaUia;
@@ -87,7 +88,7 @@ public static class ScreenContext
         {
             // the first question woke its accessibility tree up: ask again once it is built
             await Task.Delay(350);
-            viaUia = await Task.Run(() => TextAt(x, y));
+            viaUia = await AskApp(RootWindowAt(x, y), () => TextAt(x, y));
         }
         if (viaUia != null) return viaUia;
         try
@@ -716,8 +717,41 @@ public static class ScreenContext
         }
     }
 
+    // UI Automation has no time limit of its own: an app that doesn't answer (Premiere, a busy editor) held the
+    // question forever, so the eyes' marker waited on it for good (nothing marked anywhere) and Notchy couldn't close.
+    private const int AskLimitMs = 2000;
+    private static int _unanswered;
+    private static Task? _stuck;
+    private static IntPtr _stuckRoot;
+
+#if DEBUG
+    internal static string AppAt(int x, int y) => $"{AppName(RootWindowAt(x, y))} ({RootWindowAt(x, y)})";
+#endif
+
+    /// <summary>A question to an app still unanswered (Notchy closes without waiting for it).</summary>
+    public static bool Unanswered => Volatile.Read(ref _unanswered) > 0;
+
+    /// <summary>Asks <paramref name="root"/>'s app through UI Automation, giving up after <see cref="AskLimitMs"/> (no answer =
+    ///     null). While an earlier question to the same window is still waiting, it isn't asked again.</summary>
+    private static async Task<CapturedText?> AskApp(IntPtr root, Func<CapturedText?> ask)
+    {
+        if (root != IntPtr.Zero && root == _stuckRoot && _stuck is { IsCompleted: false }) return null;
+        Interlocked.Increment(ref _unanswered);
+        var question = Task.Run(() =>
+        {
+            try { return ask(); }
+            finally { Interlocked.Decrement(ref _unanswered); }
+        });
+        if (await Task.WhenAny(question, Task.Delay(AskLimitMs)) == question) return await question;
+        _stuck = question;
+        _stuckRoot = root;
+        _ = question.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted); // (its late error goes nowhere)
+        App.Log(new TimeoutException($"{AppName(root)} não respondeu à leitura de texto em {AskLimitMs} ms"));
+        return null;
+    }
+
     /// <summary>The selected text of the focused control, via UI Automation (no keys sent).</summary>
-    public static Task<CapturedText?> FocusedSelectionAsync(IntPtr window) => Task.Run(() =>
+    public static Task<CapturedText?> FocusedSelectionAsync(IntPtr window) => AskApp(window, () =>
     {
         // classic Win32 text box with the keyboard focus: its own selection, no Ctrl+C needed
         IntPtr focus = FocusedChild(window);

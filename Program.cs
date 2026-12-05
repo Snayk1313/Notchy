@@ -49,7 +49,11 @@ public static class Program
 
         var app = new App();
         app.InitializeComponent();
-        return app.Run();
+        int code = app.Run();
+        // an app that never answered a text question still holds a thread inside UI Automation, and leaving normally
+        // waited for it (Notchy took a long while to close): everything is already saved and put back, so just go
+        if (ScreenContext.Unanswered) System.Diagnostics.Process.GetCurrentProcess().Kill();
+        return code;
     }
 
     /// <summary>Writes the app icon (the tray drawing) as a multi-size .ico, for the exe and the installer.</summary>

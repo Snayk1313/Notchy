@@ -5928,6 +5928,30 @@ public partial class MainWindow : Window
             return;
         }
         // only Copiados' search box (quick): empty, then with text
+        if (Environment.GetEnvironmentVariable("NOTCHY_UIAHANGTEST") is { Length: > 0 } hangAt)
+        {
+            // an app that doesn't answer (a window whose screen thread is stuck, like Premiere was): the eyes' question
+            // gives up in time, the next ones don't wait on it again, and another app still gets read
+            var log = new System.Text.StringBuilder();
+            var xy = hangAt.Split(',').Select(int.Parse).ToArray();
+            await Task.Delay(3000);
+            log.AppendLine($"no ponto 1: {ScreenContext.AppAt(xy[0], xy[1])} · no ponto 2: {(xy.Length >= 4 ? ScreenContext.AppAt(xy[2], xy[3]) : "-")}");
+            for (int i = 0; i < 4; i++)
+            {
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                var got = await ScreenContext.TextAtAsync(xy[0], xy[1], preview: true, ocr: false);
+                log.AppendLine($"janela travada, pergunta {i + 1}: {watch.ElapsedMilliseconds} ms · {(got == null ? "nada" : "texto")} · sem resposta: {ScreenContext.Unanswered}");
+            }
+            if (xy.Length >= 4)
+            {
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                var other = await ScreenContext.TextAtAsync(xy[2], xy[3], preview: true, ocr: false);
+                log.AppendLine($"outro app: {watch.ElapsedMilliseconds} ms · {(other == null ? "nada" : "“" + other.Text[..Math.Min(40, other.Text.Length)] + "”")}");
+            }
+            System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "uiahang.txt"), log.ToString());
+            Application.Current.Shutdown();
+            return;
+        }
         if (Environment.GetEnvironmentVariable("NOTCHY_NOTICEFLOODTEST") == "1")
         {
             // ~200 notifications piled up in Windows' notification center (days without clearing them): what Notchy's
