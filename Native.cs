@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -36,6 +36,16 @@ internal static class Native
         long ex = (long)GetWindowLongPtr(hwnd, GWL_EXSTYLE);
         ex |= 0x20 /* WS_EX_TRANSPARENT */ | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
         SetWindowLongPtr(hwnd, GWL_EXSTYLE, new IntPtr(ex));
+    }
+
+    /// <summary>Lets points through a (layered) window, or stops; true if this changed it.</summary>
+    public static bool SetClickThrough(IntPtr hwnd, bool on)
+    {
+        long ex = (long)GetWindowLongPtr(hwnd, GWL_EXSTYLE);
+        long want = on ? ex | 0x20 /* WS_EX_TRANSPARENT */ : ex & ~0x20L;
+        if (want == ex) return false;
+        SetWindowLongPtr(hwnd, GWL_EXSTYLE, new IntPtr(want));
+        return true;
     }
 
     /// <summary>Brings a topmost window in front of the other topmost ones, without activating it.</summary>
@@ -106,8 +116,14 @@ internal static class Native
 
     [DllImport("user32.dll")] private static extern bool DestroyIcon(IntPtr h);
 
-    /// <summary>Large shell icon for a file or folder.</summary>
+    /// <summary>A file's or folder's icon: Windows' own drawing at 256 px (the "large" icon is only 32 px, blurry once scaled).</summary>
     public static System.Windows.Media.ImageSource? ShellIcon(string path)
+    {
+        return DesktopAppIcon.ShellImage(path) ?? ShellIconSmall(path);
+    }
+
+    /// <summary>Windows' "large" icon (32 px): only when the sharp one can't be had.</summary>
+    internal static System.Windows.Media.ImageSource? ShellIconSmall(string path)
     {
         var info = new SHFILEINFO();
         IntPtr r = SHGetFileInfo(path, 0, ref info, (uint)Marshal.SizeOf(info), 0x100 /* SHGFI_ICON | LARGE(0) */);
@@ -159,6 +175,15 @@ internal static class Native
     [DllImport("user32.dll")] private static extern IntPtr GetDesktopWindow();
     [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr hWnd, uint flags);
+    [DllImport("user32.dll")] private static extern IntPtr MonitorFromPoint(POINT pt, uint flags);
+
+    /// <summary>The main screen as Windows has it right now, in pixels: the whole of it and the part the taskbar leaves (null: unknown).</summary>
+    public static (RECT screen, RECT work)? PrimaryScreen()
+    {
+        IntPtr mon = MonitorFromPoint(new POINT(), 1 /* MONITOR_DEFAULTTOPRIMARY */);
+        var mi = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
+        return mon != IntPtr.Zero && GetMonitorInfo(mon, ref mi) && mi.rcMonitor.Right > mi.rcMonitor.Left ? (mi.rcMonitor, mi.rcWork) : null;
+    }
     [DllImport("user32.dll")] private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO info);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hWnd, StringBuilder sb, int max);
     [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hWnd);
@@ -173,6 +198,14 @@ internal static class Native
         ex |= WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
         ex &= ~WS_EX_APPWINDOW;
         SetWindowLongPtr(hwnd, GWL_EXSTYLE, new IntPtr(ex));
+    }
+
+    /// <summary>Whether <paramref name="top"/> is in front of <paramref name="below"/> in the window order.</summary>
+    public static bool IsInFront(IntPtr top, IntPtr below)
+    {
+        for (var h = GetWindow(below, 3 /* GW_HWNDPREV */); h != IntPtr.Zero; h = GetWindow(h, 3))
+            if (h == top) return true;
+        return false;
     }
 
     public static void BringToTopmost(IntPtr hwnd) =>
@@ -249,7 +282,9 @@ internal static class Native
             var sb = new StringBuilder(256);
             GetWindowText(h, sb, sb.Capacity);
             string title = sb.ToString();
-            if (title.EndsWith(appName, StringComparison.OrdinalIgnoreCase) || title.StartsWith(appName, StringComparison.OrdinalIgnoreCase))
+            // (or by its program: Telegram's title is the open chat's name)
+            if (title.Length > 0 && (title.EndsWith(appName, StringComparison.OrdinalIgnoreCase) || title.StartsWith(appName, StringComparison.OrdinalIgnoreCase)
+                || ProcessNameOf(h).Equals(appName, StringComparison.OrdinalIgnoreCase)))
             {
                 found = h;
                 return false;
@@ -257,6 +292,13 @@ internal static class Native
             return true;
         }, IntPtr.Zero);
         return found;
+    }
+
+    private static string ProcessNameOf(IntPtr hwnd)
+    {
+        GetWindowThreadProcessId(hwnd, out uint pid);
+        try { using var p = System.Diagnostics.Process.GetProcessById((int)pid); return p.ProcessName; }
+        catch { return ""; }
     }
 
     public static bool IsForeground(IntPtr hwnd) => GetForegroundWindow() == hwnd;

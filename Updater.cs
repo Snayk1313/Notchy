@@ -263,6 +263,7 @@ public static class Updater
                     try { StartupManager.SetEnabled(false); } catch { }
                     try { if (ClaudeHooks.IsInstalled) ClaudeHooks.Uninstall(); } catch { }
                     try { QuietMode.Undo(); } catch { }
+                    ShelfSend.RemoveSendTo();
                 })
                 .Run();
         }
@@ -275,6 +276,8 @@ public static class Updater
     /// <summary>Once per start of the installed app: keep hooks / autostart pointing at this exe.</summary>
     public static void FixPaths()
     {
+        // "Enviar para → Notchy": made if missing; the installed Notchy keeps it pointing at itself
+        ShelfSend.EnsureSendTo(repoint: IsInstalled);
         if (!IsInstalled) return;
         try
         {

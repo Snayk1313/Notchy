@@ -4,7 +4,8 @@
              ShutdownMode="OnExplicitShutdown">
     <Application.Resources>
         <FontFamily x:Key="IconFont">Segoe Fluent Icons, Segoe MDL2 Assets</FontFamily>
-        <FontFamily x:Key="UiFont">Segoe UI Variable Display, Segoe UI</FontFamily>
+        <!-- 3.0: Inter (inside the app, so it looks the same on every PC; licence in Fonts\Inter-OFL.txt), Windows' own after it -->
+        <FontFamily x:Key="UiFont">pack://application:,,,/Fonts/#Inter, Segoe UI Variable Display, Segoe UI</FontFamily>
         <SolidColorBrush x:Key="ClaudeOrange" Color="#E8825F" />
 
         <!-- Round icon button used on the island -->

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -25,13 +25,15 @@ public partial class MainWindow
     private Grid _noticePill = null!;
     private readonly Grid _pillRow = new();
     private Border _pillBody = null!, _pillGlow = null!, _pillAvatar = null!;
-    private TextBlock _pillApp = null!, _pillTitle = null!, _pillText = null!, _pillMore = null!;
+    private TextBlock _pillApp = null!, _pillMore = null!, _pillTitle = null!, _pillText = null!; // (title and text: SetEmojiText, for their emojis)
     private readonly ScaleTransform _pillScale = new(1, 1);
     private readonly TranslateTransform _pillMove = new(), _noticeCardMove = new();
     private bool _noticeInPill, _noticeSwiping;
     /// <summary>A pill was dismissed: the open island stays as it is until the mouse has been back on it.</summary>
     private bool _holdOpenAfterPill;
     private DateTime _pillUntil, _ignoreHoverUntil;
+    /// <summary>A notification was opened: the wait above ends as soon as the mouse leaves the island (coming back is on purpose).</summary>
+    private bool _ignoreHoverTillLeave;
     private DateTime? _pillIdleSince, _cardBusySince;
     private bool _pillMorphing, _pillFrozen;
     private Color _noticeAccent = NoticeNoAccent;
@@ -80,7 +82,7 @@ public partial class MainWindow
         // (under the minimized island it's just a card: hovering it must not open the island)
         _noticePill.MouseEnter += (s, e) => { if (_state == IslandState.Expanded) Island_MouseEnter(s, e); };
         _noticePill.MouseLeave += (s, e) => { if (_state == IslandState.Expanded) Island_MouseLeave(s, e); };
-        MakeSwipeable(_noticePill, _pillMove, close, ClickNotice, fadeTowardsEdge: true);
+        MakeSwipeable(_noticePill, _pillMove, close, ClickNotice, fadeTowardsEdge: true, pull: down => PullNotice(down, _pillTitle, _pillText));
 
         var parent = (Panel)Island.Parent;
         parent.Children.Insert(parent.Children.IndexOf(Island), _noticePill); // behind the island: it goes up under it
@@ -104,33 +106,69 @@ public partial class MainWindow
         return close;
     }
 
-    /// <summary>Hover shows the ✕; a click is a click; dragging sideways far enough throws the card away.</summary>
-    private void MakeSwipeable(FrameworkElement card, TranslateTransform move, UIElement close, Action click, bool fadeTowardsEdge = false)
+    /// <summary>
+    /// Hover shows the ✕; a click is a click; dragging sideways far enough throws the card away. With
+    /// <paramref name="pull"/>, dragging it down instead stretches it a little and, while held, opens all of its text as
+    /// it passes the mark (back up closes it; <see cref="LivePull"/>): the first few pixels decide which way the drag goes.
+    /// </summary>
+    private void MakeSwipeable(FrameworkElement card, TranslateTransform move, UIElement close, Action click, bool fadeTowardsEdge = false, Func<bool, bool>? pull = null)
     {
+        var live = pull == null ? null : new LivePull(pull);
         Point? start = null;
+        bool pulling = false;
+        double dy = 0, dx = 0;
+        // sideways: heavier further out, and a little jump past the mark where letting go throws it away
+        var spring = new SwipeSpring(x =>
+        {
+            move.BeginAnimation(TranslateTransform.XProperty, null);
+            move.X = x;
+            if (fadeTowardsEdge)
+            {
+                // fully gone by the time it reaches the edge of the area it can be drawn in
+                double toEdge = Math.Max(1, (ActualWidth - PillWidth * S.SizeScale) / 2);
+                card.BeginAnimation(OpacityProperty, null);
+                card.Opacity = Math.Clamp(1 - Math.Abs(x) / toEdge, 0, 1);
+            }
+            else SwipeEdgeFade(card, x); // (the card inside the island: soft where the island's edge would cut it)
+        }, () => S.SpeedFactor);
         card.MouseEnter += (_, _) => close.Opacity = 1;
         card.MouseLeave += (_, _) => { if (!_noticeSwiping) close.Opacity = 0; };
         card.MouseLeftButtonDown += (_, e) =>
         {
             e.Handled = true;
             start = e.GetPosition(this);
+            pulling = false;
+            dy = dx = 0;
+            live?.Reset();
             card.CaptureMouse();
+        };
+        // the drag taken away mid-pull (not by letting go: that clears start first): back in its place
+        card.LostMouseCapture += (_, _) =>
+        {
+            if (start != null && !pulling) spring.Stop(); // (no springing on its own once nothing holds it)
+            if (start == null || !pulling) return;
+            start = null;
+            pulling = false;
+            move.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(Dur(200))));
         };
         card.MouseMove += (_, e) =>
         {
             if (start is not Point from || !card.IsMouseCaptured) return;
-            double dx = e.GetPosition(this).X - from.X;
+            var at = e.GetPosition(this);
+            dx = at.X - from.X;
+            dy = at.Y - from.Y;
+            if (!_noticeSwiping && !pulling && pull != null && !_pillMorphing && Math.Abs(dy) >= SwipeStart && Math.Abs(dy) > Math.Abs(dx)) pulling = true;
+            if (pulling)
+            {
+                // a little, with resistance
+                move.BeginAnimation(TranslateTransform.YProperty, null);
+                move.Y = Math.Sign(dy) * Math.Min(Math.Abs(dy) * 0.35, NoticePullStretch);
+                if (!_pillMorphing) live!.Update(dy);
+                return;
+            }
             if (!_noticeSwiping && Math.Abs(dx) < SwipeStart) return;
             _noticeSwiping = true;
-            move.BeginAnimation(TranslateTransform.XProperty, null);
-            move.X = dx;
-            if (fadeTowardsEdge)
-            {
-                // fully gone by the time it reaches the edge of the area it can be drawn in
-                double toEdge = Math.Max(1, (ActualWidth - PillWidth * S.SizeScale) / 2);
-                card.BeginAnimation(OpacityProperty, null);
-                card.Opacity = Math.Clamp(1 - Math.Abs(dx) / toEdge, 0, 1);
-            }
+            spring.Move(dx);
         };
         card.MouseLeftButtonUp += (_, e) =>
         {
@@ -138,21 +176,33 @@ public partial class MainWindow
             if (start == null) return;
             start = null;
             card.ReleaseMouseCapture();
+            if (pulling)
+            {
+                pulling = false;
+                move.BeginAnimation(TranslateTransform.YProperty,
+                    new DoubleAnimation(0, TimeSpan.FromMilliseconds(Dur(280))) { EasingFunction = new BackEase { Amplitude = 0.4, EasingMode = EasingMode.EaseOut } });
+                return; // (opened or closed already, while it was pulled)
+            }
             if (!_noticeSwiping)
             {
                 click();
                 return;
             }
+            spring.Stop();
             double x = move.X;
-            bool throwAway = Math.Abs(x) > SwipeDismiss;
-            var time = TimeSpan.FromMilliseconds(Dur(throwAway ? 200 : 260));
-            var slide = new DoubleAnimation(throwAway ? Math.Sign(x) * SwipeFlyTo : 0, time) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
+            bool throwAway = Math.Abs(dx) > SwipeDismiss; // (how far the mouse went: the drawn card is held back by the spring)
+            // out from where it is; or back, bouncing a little past its place
+            var time = TimeSpan.FromMilliseconds(Dur(throwAway ? 200 : 420));
+            var slide = new DoubleAnimation(throwAway ? Math.Sign(x) * SwipeFlyTo : 0, time)
+                { EasingFunction = throwAway ? new CubicEase { EasingMode = EasingMode.EaseOut } : new BackEase { Amplitude = 0.6, EasingMode = EasingMode.EaseOut } };
+            var stopFade = fadeTowardsEdge ? null : TrackSwipeFade(() => new[] { (card, move) });
             slide.Completed += (_, _) =>
             {
                 _noticeSwiping = false;
                 if (throwAway) DismissNotice(); // (first: back in its place it's already invisible, so it can't flash there)
                 move.BeginAnimation(TranslateTransform.XProperty, null);
                 move.X = 0;
+                stopFade?.Invoke();
             };
             move.BeginAnimation(TranslateTransform.XProperty, slide);
             if (throwAway) card.BeginAnimation(OpacityProperty, new DoubleAnimation(0, time));
@@ -215,7 +265,7 @@ public partial class MainWindow
     private (double y, double height, double contentTop) PillShapeOfCard()
     {
         double scale = S.SizeScale, extra = _topHidden > 0 ? PillRadius : 0, screenTop = Math.Max(Island.Margin.Top, 0);
-        double cardBottom = Island.Margin.Top + (NoticeHeight + _topHidden) * scale;
+        double cardBottom = Island.Margin.Top + (NoticeCardHeight + _topHidden) * scale;
         double pillTop = screenTop - extra * scale, height = (cardBottom - pillTop) / scale;
         // the content stays centred in what's left under this margin: it has to land exactly on the card's own centre
         double cardCentre = Island.Margin.Top + (_topHidden + NoticeHeight / 2 + NoticeContentDrop) * scale;
@@ -245,6 +295,7 @@ public partial class MainWindow
     private void MorphPillIntoCard()
     {
         if (!_noticeInPill || _noticeShown == null || _pillMorphing) return;
+        SetNoticeCardOpen(false); // (it changes shape from its one-line size)
         _pillMorphing = true;
         _noticePill.IsHitTestVisible = false;
         double left = Math.Max(PillMinSecondsOnCard, (_pillUntil - DateTime.UtcNow).TotalSeconds);
@@ -298,6 +349,7 @@ public partial class MainWindow
     private void TurnCardIntoPill()
     {
         if (_noticeShown is not { } n) return;
+        SetNoticeCardOpen(false);
         double left = Math.Max(PillMinSecondsOnCard, (_transientUntil - DateTime.UtcNow).TotalSeconds);
         ResetPillShape();
         FillNoticePill(n);
@@ -330,8 +382,8 @@ public partial class MainWindow
     private void FillNoticePill(Notice n)
     {
         _pillApp.Text = $"{n.App} · {Loc.T("notif.now")}";
-        _pillTitle.Text = n.Title;
-        _pillText.Text = n.Body;
+        SetEmojiText(_pillTitle, n.Title);
+        SetEmojiText(_pillText, n.Body);
         _pillText.Visibility = n.Body.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         // a screenshot: its picture, bigger, and its buttons
         bool shot = n.Local is ShotCard;

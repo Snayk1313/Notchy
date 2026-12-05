@@ -20,6 +20,7 @@ public sealed partial class CaptureWindow
 {
     private const double MinElement = 10; // (device pixels: smaller ones are skipped, so the light doesn't jitter)
     private const int ElementLookMs = 600;
+    private const int ElementWaitMs = 150; // (longer than that, the app's elements aren't waited for)
 
     /// <summary>What may light up: things you'd want to take. Panes, plain groups, menu and title bars are only gone through
     ///     (apps are full of invisible ones: a browser's hidden menu bar, layout frames), their children still count.</summary>
@@ -80,21 +81,51 @@ public sealed partial class CaptureWindow
                 var hwnd = _windowHandles[w];
                 var px = new Point(p.X * Kx + _screenPx.Left, p.Y * Ky + _screenPx.Top);
                 var winPx = new Rect(_windows[w].X * Kx + _screenPx.Left, _windows[w].Y * Ky + _screenPx.Top, _windows[w].Width * Kx, _windows[w].Height * Ky);
-                var found = await Task.Run(() => ElementChain(hwnd, px, winPx));
-                if (_phase != Phase.Choosing || _dragging) return;
-                if (_lookAt != p) continue; // (the mouse moved meanwhile: look again where it is now)
-                if (w != _chainWindow) return;
+                // UI Automation first; an app that shows no elements, or takes too long to answer (Premiere, behind this
+                // window, takes seconds), is read from the picture instead, from then on
+                var t0 = DateTime.Now;
                 var win = _windows[w];
-                var chain = new List<Rect> { win };
-                foreach (var r in found)
+                List<Rect> chain = new() { win };
+                bool picture = _pictureOnly.Contains(hwnd) || _asking.Contains(hwnd);
+                if (!picture)
                 {
-                    var s = Rect.Intersect(win, ToStage(new System.Drawing.Rectangle((int)r.X, (int)r.Y, (int)r.Width, (int)r.Height)));
-                    if (s.IsEmpty || Near(s, chain[^1]) || LooksEmpty(r)) continue; // (the same box again: one level; or nothing drawn in it)
-                    chain.Add(s);
+                    var uia = Task.Run(() => ElementChain(hwnd, px, winPx));
+                    if (await Task.WhenAny(uia, Task.Delay(ElementWaitMs)) == uia)
+                    {
+                        chain = ToChain(win, uia.Result);
+                        if (chain.Count == 1) _pictureOnly.Add(hwnd);
+                    }
+                    else
+                    {
+                        // a slow answer: the picture this time, and none asked of this window until it comes; an empty or
+                        // very late one leaves the window to the picture
+                        _asking.Add(hwnd);
+                        var asked = t0;
+                        _ = uia.ContinueWith(t =>
+                        {
+                            _asking.Remove(hwnd);
+                            if (t.Result.Count == 0 || (DateTime.Now - asked).TotalMilliseconds > 1000) _pictureOnly.Add(hwnd);
+                        }, TaskScheduler.FromCurrentSynchronizationContext());
+                    }
+                    picture = chain.Count == 1;
                 }
-                _chain = chain;
-                _levelsUp = Math.Min(_levelsUp, chain.Count - 1);
-                Light(chain[chain.Count - 1 - _levelsUp]);
+                if (picture)
+                {
+                    // the blocks in the picture (Premiere, Electron apps, Zen, games)
+                    Pixels();
+                    var pf = await Task.Run(() => PictureChain(px, winPx));
+                    chain = ToChain(win, pf);
+                }
+                if (_phase != Phase.Choosing || _dragging) return;
+                if (w != _chainWindow) return;
+                var lit = chain[chain.Count - 1 - Math.Min(_levelsUp, chain.Count - 1)];
+                if (_lookAt != p)
+                {
+                    // the mouse moved meanwhile: still shown if it's on what was found, then a look where it is now
+                    if (lit.Contains(_lookAt) && chain.Count > 1) Show(chain);
+                    continue;
+                }
+                Show(chain);
                 return;
             }
         }
@@ -102,6 +133,68 @@ public sealed partial class CaptureWindow
         {
             _looking = false;
         }
+    }
+
+    private readonly HashSet<IntPtr> _pictureOnly = new(), _asking = new();
+
+    private void Show(List<Rect> chain)
+    {
+        _chain = chain;
+        _levelsUp = Math.Min(_levelsUp, chain.Count - 1);
+        Light(chain[chain.Count - 1 - _levelsUp]);
+    }
+
+    private List<Rect> ToChain(Rect win, List<Rect> found)
+    {
+        var chain = new List<Rect> { win };
+        foreach (var r in found)
+        {
+            var s = Rect.Intersect(win, ToStage(new System.Drawing.Rectangle((int)r.X, (int)r.Y, (int)r.Width, (int)r.Height)));
+            if (s.IsEmpty || Near(s, chain[^1]) || LooksEmpty(r)) continue; // (the same box again: one level; or nothing drawn in it)
+            chain.Add(s);
+        }
+        return chain;
+    }
+
+    private ImageBlocks? _blocks;
+    private int _shotW, _shotH; // (the picture's size for the look on the other thread: the bitmap itself is only touched here)
+
+    /// <summary>The frozen picture's pixels, read once (on this thread: the bitmap can't be shared while it's read).</summary>
+    private void Pixels()
+    {
+        if (_blocks != null) return;
+        var data = _shot.LockBits(new System.Drawing.Rectangle(0, 0, _shot.Width, _shot.Height), System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        try
+        {
+            var bytes = new byte[data.Stride * data.Height];
+            System.Runtime.InteropServices.Marshal.Copy(data.Scan0, bytes, 0, bytes.Length);
+            _blocks = new ImageBlocks(bytes, data.Stride);
+            (_shotW, _shotH) = (_shot.Width, _shot.Height);
+        }
+        finally
+        {
+            _shot.UnlockBits(data);
+        }
+    }
+
+    /// <summary>The blocks the picture shows under <paramref name="px"/>, from the window down, like <see cref="ElementChain"/> (screen pixels).</summary>
+    private List<Rect> PictureChain(Point px, Rect winPx)
+    {
+        var list = new List<Rect>();
+        int l = Math.Max(0, (int)winPx.Left - _screenPx.Left), t = Math.Max(0, (int)winPx.Top - _screenPx.Top);
+        int r = Math.Min(_shotW - 1, (int)winPx.Right - _screenPx.Left - 1), b = Math.Min(_shotH - 1, (int)winPx.Bottom - _screenPx.Top - 1);
+        if (r - l < 20 || b - t < 20 || _blocks == null) return list;
+        try
+        {
+            var boxes = _blocks.Chain(new ImageBlocks.Box(l, t, r, b), (int)px.X - _screenPx.Left, (int)px.Y - _screenPx.Top);
+            for (int i = boxes.Count - 2; i >= 0; i--) // (the last one is the window itself)
+                list.Add(new Rect(boxes[i].X0 + _screenPx.Left, boxes[i].Y0 + _screenPx.Top, boxes[i].W, boxes[i].H));
+        }
+        catch (Exception)
+        {
+            // (just the window)
+        }
+        return list;
     }
 
     /// <summary>Nothing drawn in it: the frozen picture is (almost) one colour inside the box (screen pixels).</summary>
@@ -228,6 +321,9 @@ public sealed partial class CaptureWindow
         if (r == _lit && _hover.Visibility == (r.IsEmpty ? Visibility.Collapsed : Visibility.Visible)) return;
         bool glide = !_lit.IsEmpty && !r.IsEmpty && _hover.Visibility == Visibility.Visible;
         _lit = r;
+#if DEBUG
+        LitChanged?.Invoke(r);
+#endif
         _spotDim ??= new CombinedGeometry(GeometryCombineMode.Exclude, new RectangleGeometry(new Rect(0, 0, Width, Height)), _spotHole);
         _dim.Data = _spotDim;
         if (r.IsEmpty)

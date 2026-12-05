@@ -172,8 +172,18 @@ public partial class MainWindow
     {
         var parts = new List<string>();
         if (t.BytesPerSecond is double s && s >= 1024) parts.Add(FormatBytes((long)s) + "/s");
+        // (the speed fades out a while after the file stops growing: no speed on a download means it's standing still)
+        else if (t.Kind == TransferKind.Download && t.Bytes > 0) parts.Add(Loc.T("xfer.stalled"));
         if (t.Kind == TransferKind.Download)
-            parts.Add(t.Total is long total ? Loc.F("xfer.of", FormatBytes(t.Bytes, total), FormatBytes(total)) : FormatBytes(t.Bytes));
+        {
+            // without its size, "2,9 MB" alone would read like a finished file
+            if (t.Total is long total) parts.Add(Loc.F("xfer.of", FormatBytes(t.Bytes, total), FormatBytes(total)));
+            else
+            {
+                parts.Add(Loc.F("xfer.got", FormatBytes(t.Bytes)));
+                parts.Add(Loc.T("xfer.unknown"));
+            }
+        }
         string eta = TransferEta(t);
         if (eta != "") parts.Add(eta);
         return string.Join("  ·  ", parts);
@@ -466,7 +476,7 @@ public partial class MainWindow
         if (kind != _dlPodInfoKind)
         {
             _dlPodInfoKind = kind;
-            DlPodPct.Visibility = kind == 0 ? Visibility.Visible : Visibility.Collapsed;
+            DlPodPctRow.Visibility = kind == 0 ? Visibility.Visible : Visibility.Collapsed;
             DlPodMid.Visibility = kind == 1 ? Visibility.Visible : Visibility.Collapsed;
             DlPodMark.Visibility = kind >= 2 ? Visibility.Visible : Visibility.Collapsed;
             DlPodMark.Data = kind == 3 ? PodCross : PodCheck;
@@ -603,7 +613,7 @@ public partial class MainWindow
         var files = t == null ? new List<DownloadFile>() : _transfers.Files.ToList();
         var history = _dlHistory.Entries;
         string key = string.Join("|", files.Select(f => f.PartialPath)) + "#" + string.Join("|", history.Select(h => h.Path)) +
-                     "#" + (_dlCanceling ?? "") + "#" + (_dlCleared != null);
+                     "#" + (_dlCanceling ?? "") + "#" + (_dlCleared != null) + "#" + _dlRemoved?.entry.Path;
         if (force || key != _dlTabKey)
         {
             _dlTabKey = key;
@@ -653,26 +663,34 @@ public partial class MainWindow
         _dlRows.Clear();
         _dlSel.Items.Clear();
         _dlSelectText = _dlAllText = null;
-        _dlAllLink = null;
+        _dlAllLink = _dlClearPill = _dlDragHint = null;
         double h = 0;
 
-        _dlEmpty = files.Count == 0 && history.Count == 0;
+        _dlEmpty = files.Count == 0 && history.Count == 0 && _dlRemoved == null;
         if (_dlCleared != null)
         {
             DownloadsList.Children.Add(ListGlide.Key(ClearedRow(), "undo"));
             h += DlUndoRowHeight;
         }
-        else if (files.Count == 0 && history.Count == 0)
+        else if (_dlEmpty)
         {
-            var empty = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 18, 0, 0) };
+            // centered in the whole page, so there's no gap under it
+            h = OnSide ? Math.Max(96, SidePageHeight) : TopPageHeight;
+            var empty = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 0, 8) };
             empty.Children.Add(SleepyCloud());
             empty.Children.Add(new TextBlock
             {
-                Text = Loc.T("dl.empty"), FontSize = 11.5, Margin = new Thickness(0, 6, 0, 0),
-                Foreground = new SolidColorBrush(Color.FromArgb(0x99, 255, 255, 255)), HorizontalAlignment = HorizontalAlignment.Center
+                Text = Loc.T("dl.empty"), FontSize = 12, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 8, 0, 0),
+                Foreground = new SolidColorBrush(Color.FromArgb(0xBF, 255, 255, 255)), HorizontalAlignment = HorizontalAlignment.Center
             });
-            DownloadsList.Children.Add(empty);
-            h = 96;
+            empty.Children.Add(new TextBlock
+            {
+                Text = Loc.T("dl.emptyhint"), FontSize = 10.5, Margin = new Thickness(0, 3, 0, 0), TextAlignment = TextAlignment.Center, TextWrapping = TextWrapping.Wrap,
+                Foreground = new SolidColorBrush(Color.FromArgb(0x80, 255, 255, 255)), HorizontalAlignment = HorizontalAlignment.Center
+            });
+            var fill = new Grid { Children = { empty } };
+            fill.SetBinding(HeightProperty, new System.Windows.Data.Binding(nameof(ScrollViewer.ViewportHeight)) { Source = DownloadsScroll });
+            DownloadsList.Children.Add(fill);
         }
         if (files.Count > 0)
         {
@@ -684,12 +702,23 @@ public partial class MainWindow
                 h += 58;
             }
         }
-        if (history.Count > 0)
+        if (history.Count > 0 || _dlRemoved != null)
         {
-            DownloadsList.Children.Add(ListGlide.Key(RecentTitle(history.Count), "recent"));
-            h += 26;
-            foreach (var e in history)
+            if (history.Count > 0)
             {
+                DownloadsList.Children.Add(ListGlide.Key(RecentTitle(history.Count), "recent"));
+                h += 26;
+            }
+            int removedAt = _dlRemoved is { } rm ? Math.Min(rm.at, history.Count) : -1;
+            for (int i = 0; i <= history.Count; i++)
+            {
+                if (i == removedAt)
+                {
+                    DownloadsList.Children.Add(ListGlide.Key(RemovedRow(_dlRemoved!.Value), "removed"));
+                    h += DlUndoRowHeight;
+                }
+                if (i == history.Count) break;
+                var e = history[i];
                 var row = HistoryRow(e);
                 _dlHistoryRows.Add(row);
                 row.Tag = new GlideKey("done:" + e.Path);
@@ -699,7 +728,7 @@ public partial class MainWindow
         }
         _dlSel.Sync();
         h = Math.Ceiling(h) + 4;
-        h = Math.Clamp(h, 96, DownloadsMaxHeight);
+        h = OnSide ? Math.Clamp(h, 96, Math.Max(DownloadsMaxHeight, _dlEmpty ? h : 0)) : TopPageHeight;
         if (Math.Abs(h - _dlTabHeight) > 0.5)
         {
             _dlTabHeight = h;
@@ -711,8 +740,8 @@ public partial class MainWindow
 
     private static TextBlock SectionTitle(string text) => new()
     {
-        Text = text, FontSize = 10,
-        Foreground = new SolidColorBrush(Color.FromArgb(0x77, 255, 255, 255)), Margin = new Thickness(4, 2, 0, 4), Height = 14
+        Text = text, FontSize = 10.5, FontWeight = FontWeights.SemiBold,
+        Foreground = new SolidColorBrush(Color.FromArgb(0xB3, 255, 255, 255)), Margin = new Thickness(4, 2, 0, 4), Height = 15
     };
 
     /// <summary>"Recentes", with "Selecionar" (and "Marcar todos" while selecting) on the right.</summary>
@@ -723,7 +752,14 @@ public partial class MainWindow
         // tall enough for the "Limpar" pill: overhanging, it was cut by the list's scroller at the top
         title.VerticalAlignment = VerticalAlignment.Center;
         var grid = new Grid { Height = 22, Margin = new Thickness(4, 0, 0, 4) };
-        grid.Children.Add(title);
+        // how many, in a little green pill beside the title
+        var countPill = new Border
+        {
+            CornerRadius = new CornerRadius(7.5), Height = 15, Padding = new Thickness(6, 0, 6, 0), Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center,
+            Background = new SolidColorBrush(Color.FromArgb(0x29, DoneGreen.R, DoneGreen.G, DoneGreen.B)),
+            Child = new TextBlock { Text = count.ToString(), FontSize = 9.5, FontWeight = FontWeights.Bold, Foreground = new SolidColorBrush(DoneGreen), VerticalAlignment = VerticalAlignment.Center }
+        };
+        grid.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Children = { title, countPill } });
 
         Border Link(Action click, out TextBlock text)
         {
@@ -751,6 +787,14 @@ public partial class MainWindow
         clear.Margin = new Thickness(6, 0, 0, 0);
         clear.Tag = "noselect";
         row.Children.Add(clear);
+        // while files are marked, "Limpar" (which empties the whole list) steps aside for what marking is for
+        _dlClearPill = clear;
+        _dlDragHint = new TextBlock
+        {
+            Text = Loc.T("dl.dragsel"), FontSize = 10, Margin = new Thickness(8, 0, 4, 0), VerticalAlignment = VerticalAlignment.Center,
+            Foreground = new SolidColorBrush(Color.FromArgb(0x99, 255, 255, 255)), Visibility = Visibility.Collapsed
+        };
+        row.Children.Add(_dlDragHint);
         grid.Children.Add(row);
         return grid;
     }
@@ -778,7 +822,14 @@ public partial class MainWindow
         var rows = _dlHistoryRows.ToList();
         for (int i = 0; i < rows.Count; i++) SlideRowAway(rows[i], TimeSpan.FromMilliseconds(i * stagger), TimeSpan.FromMilliseconds(fade));
         await Task.Delay((int)(rows.Count * stagger + fade));
+        _dlRemoved = null;
         _dlCleared = _dlHistory.Clear();
+        StartUndo();
+    }
+
+    /// <summary>One way back at a time (clearing the list or taking one file off it), for 5 s.</summary>
+    private void StartUndo()
+    {
         _dlUndoTimer?.Stop();
         _dlUndoUntil = DateTime.UtcNow.AddSeconds(DlUndoSeconds);
         _dlUndoTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(DlUndoSeconds) };
@@ -791,6 +842,7 @@ public partial class MainWindow
     {
         _dlUndoTimer?.Stop();
         _dlCleared = null;
+        _dlRemoved = null;
         UpdateDownloadsTab(force: true);
     }
 
@@ -800,19 +852,33 @@ public partial class MainWindow
         SlideRowAway(row, TimeSpan.Zero, time);
         Task.Delay(time).ContinueWith(_ => Dispatcher.BeginInvoke(() =>
         {
+            var list = _dlHistory.Entries;
+            int at = list.ToList().FindIndex(e => string.Equals(e.Path, path, StringComparison.OrdinalIgnoreCase));
+            if (at < 0) return;
+            _dlCleared = null;
+            _dlRemoved = (list[at], at);
             _dlHistory.Remove(path);
-            UpdateDownloadsTab(force: true);
+            StartUndo();
         }));
     }
 
-    /// <summary>"Lista limpa", a bar running out, and the way back.</summary>
-    private FrameworkElement ClearedRow()
+    /// <summary>The file just taken off the list and where it was: it waits there as "… saiu da lista · Desfazer".</summary>
+    private (DownloadEntry entry, int at)? _dlRemoved;
+
+    private FrameworkElement RemovedRow((DownloadEntry entry, int at) r) =>
+        UndoRow(Loc.F("dl.removed", System.IO.Path.GetFileName(r.entry.Path)), () => _dlHistory.Put(r.entry, r.at), indent: 45);
+
+    private FrameworkElement ClearedRow() => UndoRow(Loc.T("dl.cleared"), () => { if (_dlCleared is { } items) _dlHistory.Restore(items); });
+
+    /// <summary>"Lista limpa" (or one file gone), a bar running out, and the way back.</summary>
+    private FrameworkElement UndoRow(string text, Action undoIt, double indent = 4)
     {
-        var grid = new Grid { Height = DlUndoRowHeight - 4, Margin = new Thickness(4, 0, 2, 4) };
+        // (in the middle of the list, the text lines up with the file names around it)
+        var grid = new Grid { Height = DlUndoRowHeight - 4, Margin = new Thickness(indent, 0, 2, 4) };
         grid.ColumnDefinitions.Add(new ColumnDefinition());
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        left.Children.Add(new TextBlock { Text = Loc.T("dl.cleared"), FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White });
+        left.Children.Add(new TextBlock { Text = text, FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, TextTrimming = TextTrimming.CharacterEllipsis });
         var scale = new ScaleTransform(1, 1);
         left.Children.Add(new Border { Height = 3, CornerRadius = new CornerRadius(1.5), Margin = new Thickness(0, 6, 14, 0), Background = new SolidColorBrush(DoneGreen), RenderTransform = scale });
         // from where it really is: this row is drawn again whenever the tab is rebuilt (the island reopening, say)
@@ -821,7 +887,7 @@ public partial class MainWindow
         grid.Children.Add(left);
         var undo = ListPill("", Loc.T("dl.undo"), false, () =>
         {
-            if (_dlCleared is { } items) _dlHistory.Restore(items);
+            undoIt();
             EndUndo();
         });
         Grid.SetColumn(undo, 1);
@@ -847,6 +913,75 @@ public partial class MainWindow
             click();
         };
         return b;
+    }
+
+    private static readonly Color AlertRed = Color.FromRgb(0xFF, 0x6B, 0x6B);
+    private const double HoldToCancelMs = 800;
+
+    /// <summary>
+    /// The ✕ of a download in progress: held down for 0.8 s (a red ring fills around it) it cancels; let go sooner,
+    /// or slide off it, and it only shakes. Cancelling can't be undone, so one stray click must not do it.
+    /// </summary>
+    private FrameworkElement HoldToCancel(string partial)
+    {
+        var red = new SolidColorBrush(AlertRed);
+        var shake = new TranslateTransform();
+        var glyph = new TextBlock { FontFamily = (FontFamily)FindResource("IconFont"), Text = "", FontSize = 12, RenderTransform = shake };
+        var b = new Button
+        {
+            Style = (Style)FindResource("IconButton"), Content = glyph, Padding = new Thickness(7, 5, 7, 5),
+            VerticalAlignment = VerticalAlignment.Center, ToolTip = Loc.T("dl.cancel"), IsEnabled = _dlCanceling == null
+        };
+        var ring = new System.Windows.Shapes.Rectangle
+        {
+            RadiusX = 12, RadiusY = 12, Stroke = red, StrokeThickness = 1.5, IsHitTestVisible = false,
+            StrokeDashArray = new DoubleCollection { 0, 1000 }
+        };
+        var cell = new Grid { Margin = new Thickness(2, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        cell.Children.Add(b);
+        cell.Children.Add(ring);
+
+        int hold = 0;
+        bool holding = false;
+        double len = 0;
+        void Start()
+        {
+            if (_dlCanceling != null) return;
+            int id = ++hold;
+            holding = true;
+            // the dash pattern counts in stroke widths: one dash the length of the whole rounded outline
+            double w = ring.ActualWidth - 1.5, h = ring.ActualHeight - 1.5, r = Math.Min(12, h / 2);
+            len = (2 * (w + h) - (8 - 2 * Math.PI) * r) / 1.5;
+            ring.StrokeDashArray = new DoubleCollection { len, len };
+            glyph.Foreground = red;
+            var fill = new DoubleAnimation(len, 0, TimeSpan.FromMilliseconds(HoldToCancelMs));
+            fill.Completed += (_, _) =>
+            {
+                if (id != hold || !holding || !b.IsPressed) return;
+                holding = false;
+                SoundService.Play(Sfx.Click);
+                CancelDownload(partial);
+            };
+            ring.BeginAnimation(System.Windows.Shapes.Shape.StrokeDashOffsetProperty, fill);
+        }
+        void Stop()
+        {
+            if (!holding) return;
+            holding = false;
+            hold++;
+            glyph.ClearValue(TextBlock.ForegroundProperty);
+            ring.BeginAnimation(System.Windows.Shapes.Shape.StrokeDashOffsetProperty, new DoubleAnimation(len, TimeSpan.FromMilliseconds(Dur(150))));
+            var k = new DoubleAnimationUsingKeyFrames { Duration = TimeSpan.FromMilliseconds(Dur(300)) };
+            foreach (var (x, t) in new[] { (-3.0, 0.25), (3.0, 0.6), (0.0, 1.0) })
+                k.KeyFrames.Add(new EasingDoubleKeyFrame(x, KeyTime.FromPercent(t)));
+            shake.BeginAnimation(TranslateTransform.XProperty, k);
+        }
+        b.PreviewMouseLeftButtonDown += (_, _) => Start();
+        b.PreviewMouseLeftButtonUp += (_, _) => Stop();
+        b.LostMouseCapture += (_, _) => Stop();
+        // sliding off while held: the button stops being pressed (it keeps the mouse, so moves still come here)
+        b.MouseMove += (_, _) => { if (!b.IsPressed) Stop(); };
+        return cell;
     }
 
     private FrameworkElement ActiveRow(DownloadFile f)
@@ -884,9 +1019,7 @@ public partial class MainWindow
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         string partial = f.PartialPath;
         buttons.Children.Add(SmallButton("", Loc.T("dl.folder"), () => ShowInFolder(partial)));
-        var cancel = SmallButton("", Loc.T("dl.cancel"), () => CancelDownload(partial));
-        cancel.IsEnabled = _dlCanceling == null;
-        buttons.Children.Add(cancel);
+        buttons.Children.Add(HoldToCancel(partial));
         Grid.SetColumn(buttons, 3);
         grid.Children.Add(buttons);
 
@@ -962,7 +1095,8 @@ public partial class MainWindow
         grid.Children.Add(texts);
         string path = e.Path;
         var folder = SmallButton("", Loc.T("dl.folder"), () => ShowInFolder(path));
-        // the folder sits at the right edge, like the last button of the other lists; the X shows left of it on hover
+        // the folder sits at the right edge, like the last button of the other lists; both it and the eraser show only on hover
+        folder.Visibility = Visibility.Hidden;
         Grid.SetColumn(folder, 3);
         grid.Children.Add(folder);
 
@@ -971,7 +1105,7 @@ public partial class MainWindow
             Child = grid, CornerRadius = new CornerRadius(10), Padding = new Thickness(8.5, 2.5, 6.5, 2.5), Margin = new Thickness(0, 0, 0, 2),
             BorderThickness = new Thickness(1.5), BorderBrush = Brushes.Transparent, Background = Brushes.Transparent, Cursor = Cursors.Hand, Height = 38, ToolTip = Loc.T("dl.open")
         };
-        var remove = SmallButton("", Loc.T("dl.remove"), () => RemoveDownload(path, row));
+        var remove = SmallButton("", Loc.T("dl.remove"), () => RemoveDownload(path, row));
         remove.Visibility = Visibility.Collapsed;
         Grid.SetColumn(remove, 2);
         grid.Children.Add(remove);
@@ -979,8 +1113,8 @@ public partial class MainWindow
         void Tint() => row.Background = isMarked
             ? new SolidColorBrush(Color.FromArgb(0x1C, DoneGreen.R, DoneGreen.G, DoneGreen.B))
             : hovering ? new SolidColorBrush(Color.FromArgb(0x12, 255, 255, 255)) : Brushes.Transparent;
-        row.MouseEnter += (_, _) => { hovering = true; remove.Visibility = Visibility.Visible; Tint(); };
-        row.MouseLeave += (_, _) => { hovering = false; remove.Visibility = Visibility.Collapsed; Tint(); };
+        row.MouseEnter += (_, _) => { hovering = true; remove.Visibility = folder.Visibility = Visibility.Visible; Tint(); };
+        row.MouseLeave += (_, _) => { hovering = false; remove.Visibility = Visibility.Collapsed; folder.Visibility = Visibility.Hidden; Tint(); };
         _dlSel.Items.Add(new SelItem
         {
             Path = path,
@@ -1057,13 +1191,19 @@ public sealed class DownloadHistory
     private const int Max = 10;
     private static readonly string FilePath = System.IO.Path.Combine(AppSettings.Folder, "downloads.json");
     private List<DownloadEntry> _list = new();
+    private DateTime _checked;
+
+    private static bool DriveThere(string path) => System.IO.Path.GetPathRoot(path) is { Length: > 0 } root && Directory.Exists(root);
 
     public IReadOnlyList<DownloadEntry> Entries
     {
         get
         {
+            // (read many times a second: the disk is asked at most every 10 s; a drive not there now — unplugged — drops nothing)
+            if ((DateTime.UtcNow - _checked).TotalSeconds < 10) return _list;
+            _checked = DateTime.UtcNow;
             int before = _list.Count;
-            _list = _list.Where(e => File.Exists(e.Path)).ToList();
+            _list = _list.Where(e => File.Exists(e.Path) || !DriveThere(e.Path)).ToList();
             if (_list.Count != before) Save();
             return _list;
         }
@@ -1071,14 +1211,8 @@ public sealed class DownloadHistory
 
     public void Load()
     {
-        try
-        {
-            if (File.Exists(FilePath)) _list = JsonSerializer.Deserialize<List<DownloadEntry>>(File.ReadAllText(FilePath)) ?? new();
-        }
-        catch
-        {
-            _list = new();
-        }
+        SafeFile.TryRead(FilePath, out List<DownloadEntry>? list);
+        _list = list ?? new();
     }
 
     public void Add(string path)
@@ -1104,6 +1238,15 @@ public sealed class DownloadHistory
         _list = new();
         Save();
         return old;
+    }
+
+    /// <summary>Puts one taken-off file back where it was.</summary>
+    public void Put(DownloadEntry entry, int at)
+    {
+        _list.RemoveAll(e => string.Equals(e.Path, entry.Path, StringComparison.OrdinalIgnoreCase));
+        _list.Insert(Math.Clamp(at, 0, _list.Count), entry);
+        if (_list.Count > Max) _list.RemoveRange(Max, _list.Count - Max);
+        Save();
     }
 
     /// <summary>Puts cleared items back, after anything that finished in the meantime.</summary>

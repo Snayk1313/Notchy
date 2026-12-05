@@ -1,4 +1,4 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 using System;
 using System.IO;
 using System.Text.Json;
@@ -52,6 +52,8 @@ public sealed class AppSettings
     public string FocusTask { get; set; } = "";
     /// <summary>Relógio tab: the length of the next timer, and which page was last open (true = alarms).</summary>
     public int TimerMinutes { get; set; } = 10;
+    /// <summary>3.0: how many times each length (minutes, as text) was started, for "Mais usados" in the Relógio.</summary>
+    public Dictionary<string, int> TimerUsage { get; set; } = new();
     public bool ClockOnAlarms { get; set; }
     public string LastSeenNotes { get; set; } = ""; // the version whose news (WhatsNew.cs) were already shown
     public bool FocusQuiet { get; set; } = true;
@@ -83,9 +85,17 @@ public sealed class AppSettings
     public bool NotifyOnlyNotchy { get; set; }
     /// <summary>The notification card still appears when the island is hidden by a full-screen game or video.</summary>
     public bool NotifyFullscreen { get; set; }
+    /// <summary>"Não perturbe": new notifications only go to the list (not shown on the island, no sound).</summary>
+    public bool NotifyQuiet { get; set; }
     /// <summary>Brazil's national holidays on the calendar; the date's outline already blinked once to show it can be clicked.</summary>
     public bool CalendarHolidays { get; set; } = true;
     public bool CalendarHintSeen { get; set; }
+    /// <summary>3.0: the home cards shown, in order (at most 4; empty = the first four).</summary>
+    public List<string> HomeCards { get; set; } = new();
+    /// <summary>3.0: the Dispositivos card as "bars" or "rings".</summary>
+    public string DevCardStyle { get; set; } = "bars";
+    /// <summary>3.0: the home widgets in order, with their size and variation (empty: made from HomeCards).</summary>
+    public List<WidgetSpec> Widgets { get; set; } = new();
     public List<string> NotifyMuted { get; set; } = new();
     public List<string> NotifyApps { get; set; } = new();
     public string WeatherCity { get; set; } = "";
@@ -102,7 +112,6 @@ public sealed class AppSettings
     public bool LivelyEyes { get; set; } = true;
     /// <summary>The drop → light → waking eyes animation when Notchy opens.</summary>
     public bool IntroAnimation { get; set; } = true;
-    public bool ScrollVolume { get; set; } = true;
     public bool ShelfEnabled { get; set; } = true;
     /// <summary>Copiados: what you copy is kept (aba própria na ilha).</summary>
     public bool ClipEnabled { get; set; } = true;
@@ -150,16 +159,8 @@ public sealed class AppSettings
     public static AppSettings Load()
     {
         WasFirstRun = !File.Exists(FilePath);
-        try
-        {
-            if (File.Exists(FilePath))
-                return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath)) ?? new AppSettings();
-        }
-        catch
-        {
-            // defaults
-        }
-        return new AppSettings();
+        SafeFile.TryRead(FilePath, out AppSettings? s);
+        return s ?? new AppSettings();
     }
 
     public void Save()
@@ -169,9 +170,9 @@ public sealed class AppSettings
             Directory.CreateDirectory(Folder);
             SafeFile.Write(FilePath, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
         }
-        catch
+        catch (Exception ex)
         {
-            // ignore
+            App.Log(ex); // (disk full, the file held by an antivirus...: the change stays in memory, at least it's on record)
         }
     }
 
@@ -180,6 +181,13 @@ public sealed class AppSettings
     {
         Current.Save();
         Changed?.Invoke();
+    }
+
+    /// <summary>Settings brought from a backup (or the undo of one): saved, and everyone told.</summary>
+    public static void Replace(AppSettings s)
+    {
+        Current = s;
+        Commit();
     }
 
     public static void ResetAll()
@@ -219,6 +227,29 @@ public static class StartupManager
 /// <summary>Writes a file all at once: a crash or power cut mid-write leaves the old file intact, never half of one.</summary>
 public static class SafeFile
 {
+    /// <summary>
+    /// Reads a JSON file (none there: true, with nothing). One that can't be read — damaged, or from a version whose
+    /// format changed — is copied aside as "name.bad-date" first, so starting empty never saves over the user's data; false then.
+    /// </summary>
+    public static bool TryRead<T>(string path, out T? value) where T : class
+    {
+        value = null;
+        if (!File.Exists(path)) return true;
+        try
+        {
+            value = JsonSerializer.Deserialize<T>(File.ReadAllText(path));
+            return true;
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            App.Log(ex);
+            try { File.Copy(path, $"{path}.bad-{DateTime.Now:yyyyMMdd-HHmmss}", overwrite: true); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            return false;
+        }
+    }
+
     public static void Write(string path, string text)
     {
         string tmp = path + ".tmp";

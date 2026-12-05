@@ -10,6 +10,9 @@ namespace Notchy;
 public partial class App : Application
 {
     internal const string SingleInstanceName = "Notchy.SingleInstance";
+
+    /// <summary>Running the snapshot tests (test builds): what they change stays in memory, never on disk (the user's own Notchy may be open).</summary>
+    public static bool IsSnapshot { get; private set; }
     private Mutex? _mutex;
     private static System.Windows.Forms.NotifyIcon? _tray;
     private static SettingsWindow? _settingsWindow, _setupWindow;
@@ -109,6 +112,58 @@ public partial class App : Application
             return;
         }
 
+#if DEBUG
+        int diagBlock = Array.IndexOf(e.Args, "--diagblock");
+        if (diagBlock >= 0 && diagBlock + 4 < e.Args.Length)
+        {
+            // debug: the block of text at a screen point of the page in window "<title>…", even under other windows
+            base.OnStartup(e);
+            string title = e.Args[diagBlock + 1], outFile = e.Args[diagBlock + 4];
+            var pt = new System.Windows.Point(int.Parse(e.Args[diagBlock + 2]), int.Parse(e.Args[diagBlock + 3]));
+            _ = System.Threading.Tasks.Task.Run(() =>
+            {
+                string result;
+                try
+                {
+                    // "proc:Name" = that app's main window, whatever its title
+                    var win = System.Linq.Enumerable.First(System.Diagnostics.Process.GetProcesses(), p => p.MainWindowHandle != IntPtr.Zero &&
+                        (title.StartsWith("proc:") ? p.ProcessName == title[5..] : p.MainWindowTitle.StartsWith(title))).MainWindowHandle;
+                    var doc = System.Windows.Automation.AutomationElement.FromHandle(win).FindFirst(System.Windows.Automation.TreeScope.Descendants,
+                        new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.ControlTypeProperty, System.Windows.Automation.ControlType.Document));
+                    ScreenContext.BlockTrace = new System.Text.StringBuilder();
+                    // (the window may be covered, so no "element at this point": the visible text piece holding it)
+                    var under = System.Linq.Enumerable.FirstOrDefault(System.Linq.Enumerable.OrderBy(System.Linq.Enumerable.Where(
+                        System.Linq.Enumerable.Cast<System.Windows.Automation.AutomationElement>(doc.FindAll(System.Windows.Automation.TreeScope.Descendants,
+                        new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.ControlTypeProperty, System.Windows.Automation.ControlType.Text))),
+                        t => t.Current.BoundingRectangle.Contains(pt)), t => t.Current.BoundingRectangle.Width * t.Current.BoundingRectangle.Height));
+                    ScreenContext.BlockTrace.AppendLine("under=" + (under == null ? "none" : $"'{under.Current.Name[..Math.Min(20, under.Current.Name.Length)]}' {under.Current.BoundingRectangle}"));
+                    var (text, lines) = ScreenContext.BlockAt((System.Windows.Automation.TextPattern)doc.GetCurrentPattern(System.Windows.Automation.TextPattern.Pattern), pt, under);
+                    result = text + "\r\nlines=" + string.Join(" ; ", lines);
+                    // the highlighter for these lines, as an image + where it goes on screen (the window itself skips prints)
+                    result += Dispatcher.Invoke(() =>
+                    {
+                        if (lines.Length == 0) return "";
+                        var marker = new TextMarker();
+                        marker.Mark(lines, 0);
+                        marker.UpdateLayout();
+                        var rtb = new System.Windows.Media.Imaging.RenderTargetBitmap((int)Math.Ceiling(marker.Width), (int)Math.Ceiling(marker.Height), 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
+                        rtb.Render((System.Windows.Media.Visual)marker.Content);
+                        var png = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                        png.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(rtb));
+                        using (var f = File.Create(outFile + ".png")) png.Save(f);
+                        string at = $"\r\nmarker={marker.Left:0},{marker.Top:0}";
+                        marker.Close();
+                        return at;
+                    });
+                }
+                catch (Exception ex) { result = "ERROR " + ex.Message; }
+                System.IO.File.WriteAllText(outFile, result + "\r\n---\r\n" + ScreenContext.BlockTrace);
+                Dispatcher.Invoke(Shutdown);
+            });
+            return;
+        }
+#endif
+
         int lens = Array.IndexOf(e.Args, "--lens");
         if (lens >= 0 && lens + 1 < e.Args.Length)
         {
@@ -127,6 +182,7 @@ public partial class App : Application
 #if DEBUG
         int snap = Array.IndexOf(e.Args, "--snapshot");
         bool snapshot = snap >= 0 && snap + 1 < e.Args.Length;
+        IsSnapshot = snapshot;
 
         if (!snapshot)
 #endif
@@ -180,7 +236,14 @@ public partial class App : Application
 #if DEBUG
         if (snapshot)
         {
-            _ = window.SnapshotAsync(e.Args[snap + 1]);
+            string folder = e.Args[snap + 1];
+            // a test that breaks halfway writes why and closes (left open, it would stay on the screen next to the real one)
+            window.SnapshotAsync(folder).ContinueWith(t =>
+            {
+                if (t.Exception is not { } failed) return;
+                try { System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "erro.txt"), failed.ToString()); } catch { }
+                Shutdown(1);
+            }, System.Threading.Tasks.TaskScheduler.FromCurrentSynchronizationContext());
             return;
         }
         int rt = Array.IndexOf(e.Args, "--replacetest");

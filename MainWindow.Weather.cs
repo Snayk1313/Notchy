@@ -67,11 +67,14 @@ public partial class MainWindow
             return;
         }
         HomeWeatherBig.Text = $"{Math.Round(w.Temp)}°";
-        HomeWeatherSub.Text = $"{Math.Round(w.TodayMax)}° / {Math.Round(w.TodayMin)}°";
+        if (w.City.Length > 0) HomeWeatherLabel.Text = w.City; // (3.0: the city it's showing, in place of "Clima")
+        // (3.0: ↑ max ↓ min shows with the mouse; under the temperature, the sky, or when it'll rain today)
+        var rain = w.Hours.FirstOrDefault(h => h.Time > DateTime.Now && h.Time.Date == DateTime.Today && h.Sky is Sky.Rain or Sky.Storm);
+        HomeWeatherSub.Text = rain != null ? "\U0001F327 " + Loc.F("card.rain", $"{rain.Time.Hour}h") : SkyName(w.Sky, w.Day);
+        UpdateCardActions();
         SetSkyIcon(HomeWeatherIcon, w.Sky, w.Day);
         var (top, bottom) = SkyCardColors(w.Sky, w.Day);
         HomeWeatherCard.Background = CardGradient(top, bottom);
-        HomeWeatherCard.ToolTip = (w.City.Length > 0 ? w.City + " · " : "") + SkyName(w.Sky, w.Day);
         if (_nav.Count > 0) CardGlow(HomeWeatherCard, WeatherGlowColor(w)); // the halo follows the sky too
     }
 
@@ -150,7 +153,7 @@ public partial class MainWindow
 
     private FrameworkElement WeatherPage()
     {
-        var page = new StackPanel { Margin = new Thickness(0, 2, 0, 8) };
+        var page = new StackPanel { Margin = new Thickness(0, 2, 0, OnSide ? 8 : 2) }; // (3.0: at the top it fits the 214 of the tabs)
         var w = _weather.Current;
         if (w == null)
         {
@@ -197,7 +200,7 @@ public partial class MainWindow
             icon.HorizontalAlignment = HorizontalAlignment.Center;
             cell.Children.Add(icon);
             cell.Children.Add(new TextBlock { Text = $"{Math.Round(h.Temp)}°", FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center });
-            hours.Add(new Border { Child = cell, CornerRadius = new CornerRadius(10), Background = White(0x0A), Padding = new Thickness(0, 6, 0, 6), Margin = new Thickness(3, 0, 3, 0) });
+            hours.Add(new Border { Child = cell, CornerRadius = new CornerRadius(10), Background = White(0x0A), Padding = new Thickness(0, OnSide ? 6 : 3, 0, OnSide ? 6 : 3), Margin = new Thickness(3, 0, 3, 0) });
         }
         hours.Grid.Margin = new Thickness(1, 8, 1, 0);
         page.Children.Add(hours.Grid);
@@ -207,7 +210,7 @@ public partial class MainWindow
         var days = new StackPanel { Margin = new Thickness(4, 6, 4, 0) };
         foreach (var d in w.Days.Skip(1).Take(OnSide ? 4 : 3)) // (standing on a side the island is taller: one more day)
         {
-            var row = new Grid { Height = 22 };
+            var row = new Grid { Height = OnSide ? 22 : 19 };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(44) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(24) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(30) });

@@ -99,17 +99,65 @@ public sealed class ClaudeRunner : IChatRunner
         }
     }
 
-    public void Cancel()
+    /// <summary>Claude Code's own words for "never signed in" or "the sign-in ran out" (both fixed by Entrar in Settings).</summary>
+    internal static bool IsLoginError(string text) =>
+        new[] { "Not logged in", "/login", "auth login", "Failed to authenticate", "authentication_error", "OAuth token", "Invalid API key" }
+            .Any(k => text.Contains(k, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>"claude auth login" with no window: it opens the browser itself and ends once you have signed in there.</summary>
+    public static Task<Process?> StartLoginAsync() => Task.Run(() =>
     {
-        _runId++;
+        var exe = FindClaude();
+        if (exe == null) return null;
+        var psi = new ProcessStartInfo(exe)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true, // (its "paste code here" prompt then never waits on a console)
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        psi.ArgumentList.Add("auth");
+        psi.ArgumentList.Add("login");
+        psi.Environment["NOTCHY_CHAT"] = "1";
         try
         {
-            if (_proc is { HasExited: false }) _proc.Kill(true);
+            var p = Process.Start(psi)!;
+            p.OutputDataReceived += (_, _) => { }; // (read so a full pipe never stalls it)
+            p.ErrorDataReceived += (_, _) => { };
+            p.BeginOutputReadLine();
+            p.BeginErrorReadLine();
+            return p;
         }
         catch
         {
-            // ignore
+            return (Process?)null;
         }
+    });
+
+    /// <summary>Their settings stay only when the login may depend on them (an API key helper, a gateway in "env").</summary>
+    private static bool UserSettingsNeeded()
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(ClaudeHooks.SettingsPath));
+            foreach (var key in new[] { "env", "apiKeyHelper", "awsAuthRefresh", "awsCredentialExport" })
+                if (doc.RootElement.TryGetProperty(key, out _)) return true;
+            return false;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { return false; }
+    }
+
+    public void Cancel()
+    {
+        _runId++;
+        // (ending it and its children takes a moment: not on the UI thread)
+        if (_proc is { } old)
+            _ = Task.Run(() =>
+            {
+                try { if (!old.HasExited) old.Kill(true); }
+                catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException) { }
+            });
         _proc = null;
         Busy = false;
     }
@@ -121,133 +169,171 @@ public sealed class ClaudeRunner : IChatRunner
         Cancel();
         int id = ++_runId;
         Busy = true;
-
-        var exe = FindClaude();
-        if (exe == null)
+        void Fail(string message) => _ = _ui.InvokeAsync(() =>
         {
+            if (id != _runId) return;
             Busy = false;
-            Finished?.Invoke(Loc.T("chat.err.noclaude"), true);
-            return;
-        }
+            Finished?.Invoke(message, true);
+        });
 
-        Directory.CreateDirectory(WorkDir);
-        var psi = new ProcessStartInfo(exe)
+        // finding claude and starting it took ~120 ms on the UI thread (the island hitched on the click): all off it now
+        _ = Task.Run(() =>
         {
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8,
-            StandardInputEncoding = new UTF8Encoding(false),
-            WorkingDirectory = WorkDir
-        };
-        foreach (var a in new[]
-                 {
-                     "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-                     "--max-turns", "4", "--allowedTools", "Read", "--append-system-prompt", systemPrompt
-                 })
-            psi.ArgumentList.Add(a);
-        if (followUp) psi.ArgumentList.Add("--continue");
-        psi.Environment["NOTCHY_CHAT"] = "1"; // our own hook ignores these requests
+            var exe = FindClaude();
+            if (exe == null)
+            {
+                Fail(Loc.T("chat.err.noclaude"));
+                return;
+            }
 
-        Process proc;
-        try
-        {
-            proc = Process.Start(psi)!;
-        }
-        catch (Exception ex)
-        {
-            Busy = false;
-            Finished?.Invoke(Loc.T("chat.err.start") + " " + ex.Message, true);
-            return;
-        }
-        _proc = proc;
+            Directory.CreateDirectory(WorkDir);
+            var psi = new ProcessStartInfo(exe)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8,
+                StandardInputEncoding = new UTF8Encoding(false),
+                WorkingDirectory = WorkDir
+            };
+            // a chat needs none of the user's Claude Code setup: their plugins, skills, MCP connectors and hooks made
+            // the first letter wait ~4 s (and every request ~14x the tokens); ~2 s now
+            foreach (var a in new[]
+                     {
+                         "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+                         "--max-turns", "4", "--tools", "Read", "--allowedTools", "Read", "--append-system-prompt", systemPrompt,
+                         "--strict-mcp-config", "--disable-slash-commands", "--no-chrome",
+                         "--setting-sources", UserSettingsNeeded() ? "user" : ""
+                     })
+                psi.ArgumentList.Add(a);
+            if (followUp) psi.ArgumentList.Add("--continue");
+            psi.Environment["NOTCHY_CHAT"] = "1"; // our own hook ignores these requests
 
-        _ = Task.Run(async () =>
-        {
-            var text = new StringBuilder();
-            string? final = null;
-            bool isError = false;
-            var lastPush = DateTime.MinValue;
-            var stderr = proc.StandardError.ReadToEndAsync();
+            Process proc;
             try
             {
-                await proc.StandardInput.WriteAsync(prompt);
-                proc.StandardInput.Close();
-
-                string? line;
-                while ((line = await proc.StandardOutput.ReadLineAsync()) != null)
-                {
-                    if (id != _runId) return;
-                    if (line.Length == 0 || line[0] != '{') continue;
-                    using var doc = JsonDocument.Parse(line);
-                    var root = doc.RootElement;
-                    string type = root.TryGetProperty("type", out var t) ? t.GetString() ?? "" : "";
-
-                    if (type == "stream_event" && root.TryGetProperty("event", out var ev))
-                    {
-                        string evType = ev.TryGetProperty("type", out var et) ? et.GetString() ?? "" : "";
-                        if (evType == "message_start" && text.Length > 0) text.Append("\n\n");
-                        if (evType == "content_block_delta" && ev.TryGetProperty("delta", out var delta) &&
-                            delta.TryGetProperty("text", out var dt))
-                        {
-                            text.Append(dt.GetString());
-                            if ((DateTime.Now - lastPush).TotalMilliseconds > 50)
-                            {
-                                lastPush = DateTime.Now;
-                                string snapshot = text.ToString();
-                                _ = _ui.InvokeAsync(() => { if (id == _runId) TextChanged?.Invoke(snapshot); });
-                            }
-                        }
-                    }
-                    else if (type == "assistant" && text.Length == 0 && root.TryGetProperty("message", out var msg) &&
-                             msg.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Array)
-                    {
-                        foreach (var part in content.EnumerateArray())
-                            if (part.TryGetProperty("type", out var pt) && pt.GetString() == "text" && part.TryGetProperty("text", out var tx))
-                                text.Append(tx.GetString());
-                    }
-                    else if (type == "result")
-                    {
-                        final = root.TryGetProperty("result", out var r) && r.ValueKind == JsonValueKind.String ? r.GetString() : null;
-                        isError = root.TryGetProperty("is_error", out var ie) && ie.ValueKind == JsonValueKind.True;
-                    }
-                }
-                await proc.WaitForExitAsync();
+                proc = Process.Start(psi)!;
             }
             catch (Exception ex)
             {
-                if (final == null)
-                {
-                    final = ex.Message;
-                    isError = true;
-                }
+                Fail(Loc.T("chat.err.start") + " " + ex.Message);
+                return;
             }
-
-            string err = "";
-            try { err = await stderr; } catch { }
-            if (string.IsNullOrWhiteSpace(final))
-            {
-                final = text.Length > 0 ? text.ToString() : err.Trim();
-                if (text.Length == 0) isError = true;
-            }
-            if (final!.Contains("Not logged in", StringComparison.OrdinalIgnoreCase) ||
-                final.Contains("/login", StringComparison.OrdinalIgnoreCase))
-            {
-                final = Loc.T("chat.err.login");
-                isError = true;
-            }
-
-            string done = final.Trim();
+            // (cancelled or asked again while it was starting: this one goes)
             _ = _ui.InvokeAsync(() =>
             {
-                if (id != _runId) return;
-                Busy = false;
-                _proc = null;
-                Finished?.Invoke(done, isError);
+                if (id == _runId) _proc = proc;
+                else try { proc.Kill(true); } catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
             });
+
+            _ = Task.Run(async () =>
+            {
+                var text = new StringBuilder();
+                string? final = null;
+                bool isError = false, finished = false;
+                int messageStart = 0;
+                var lastPush = DateTime.MinValue;
+                var stderr = proc.StandardError.ReadToEndAsync();
+                try
+                {
+                    await proc.StandardInput.WriteAsync(prompt);
+                    proc.StandardInput.Close();
+
+                    string? line;
+                    while ((line = await proc.StandardOutput.ReadLineAsync()) != null)
+                    {
+                        if (id != _runId) return;
+                        if (line.Length == 0 || line[0] != '{') continue;
+                        using var doc = JsonDocument.Parse(line);
+                        var root = doc.RootElement;
+                        string type = root.TryGetProperty("type", out var t) ? t.GetString() ?? "" : "";
+
+                        if (type == "stream_event" && root.TryGetProperty("event", out var ev))
+                        {
+                            string evType = ev.TryGetProperty("type", out var et) ? et.GetString() ?? "" : "";
+                            if (evType == "message_start")
+                            {
+                                if (text.Length > 0) text.Append("\n\n");
+                                messageStart = text.Length;
+                            }
+                            // the answer is complete here: Claude Code still writes a summary of the turn (~2 s)
+                            // before its "result", and the answer sat there waiting for it. It keeps running to
+                            // save the conversation for a follow-up; only the reading goes on.
+                            if (evType == "message_delta" && !finished && ev.TryGetProperty("delta", out var md) &&
+                                md.TryGetProperty("stop_reason", out var sr) && sr.ValueKind == JsonValueKind.String &&
+                                sr.GetString() != "tool_use" && text.Length > messageStart)
+                            {
+                                finished = true;
+                                Finish(text.ToString(messageStart, text.Length - messageStart), false);
+                            }
+                            if (evType == "content_block_delta" && ev.TryGetProperty("delta", out var delta) &&
+                                delta.TryGetProperty("text", out var dt))
+                            {
+                                text.Append(dt.GetString());
+                                if ((DateTime.Now - lastPush).TotalMilliseconds > 50)
+                                {
+                                    lastPush = DateTime.Now;
+                                    string snapshot = text.ToString();
+                                    _ = _ui.InvokeAsync(() => { if (id == _runId) TextChanged?.Invoke(snapshot); });
+                                }
+                            }
+                        }
+                        else if (type == "assistant" && text.Length == 0 && root.TryGetProperty("message", out var msg) &&
+                                 msg.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Array)
+                        {
+                            foreach (var part in content.EnumerateArray())
+                                if (part.TryGetProperty("type", out var pt) && pt.GetString() == "text" && part.TryGetProperty("text", out var tx))
+                                    text.Append(tx.GetString());
+                        }
+                        else if (type == "result")
+                        {
+                            final = root.TryGetProperty("result", out var r) && r.ValueKind == JsonValueKind.String ? r.GetString() : null;
+                            isError = root.TryGetProperty("is_error", out var ie) && ie.ValueKind == JsonValueKind.True;
+                        }
+                    }
+                    await proc.WaitForExitAsync();
+                }
+                catch (Exception ex)
+                {
+                    if (final == null)
+                    {
+                        final = ex.Message;
+                        isError = true;
+                    }
+                }
+
+                if (finished) return;
+                string err = "";
+                try { err = await stderr; } catch { }
+                if (string.IsNullOrWhiteSpace(final))
+                {
+                    final = text.Length > 0 ? text.ToString() : err.Trim();
+                    if (text.Length == 0) isError = true;
+                }
+                Finish(final!, isError);
+            });
+
+            void Finish(string final, bool isError)
+            {
+                // (an answer that only talks about logging in stays an answer: just errors, or the old bare "Not logged in")
+                if (isError ? IsLoginError(final) : final.TrimStart().StartsWith("Not logged in", StringComparison.OrdinalIgnoreCase))
+                {
+                    final = Loc.T("chat.err.login");
+                    isError = true;
+                }
+
+                string done = final.Trim();
+                _ = _ui.InvokeAsync(() =>
+                {
+                    if (id != _runId) return;
+                    Busy = false;
+                    _proc = null; // (finished early: a new question must not end it while it saves the conversation)
+                    Finished?.Invoke(done, isError);
+                });
+            }
         });
     }
 }

@@ -35,6 +35,14 @@ public static class Program
             return 0;
         }
 
+        // files for the shelf ("--prateleira", also Explorer's "Enviar para"): to the running Notchy, or kept for this one
+        if (args.Length > 0 && ShelfSend.IsCommand(args[0]))
+        {
+            var paths = ShelfSend.Paths(args);
+            if (paths.Length == 0 || ShelfSend.ToRunning(paths)) return 0;
+            ShelfSend.Pending = paths;
+        }
+
         // install / update / uninstall events from the installer, then keep hooks + autostart on this exe
         Updater.Bootstrap();
         Updater.FixPaths();

@@ -29,6 +29,8 @@ public sealed class SpotifyState
     public bool SupportsVolume { get; init; }
     public SpotifyDevice? Device { get; init; }
     public string? ContextUri { get; init; }
+    /// <summary>The song's cover (the biggest), for when Windows gets none from Spotify.</summary>
+    public string? ImageUrl { get; init; }
 }
 
 /// <summary>
@@ -304,13 +306,18 @@ public sealed class SpotifyService
             if (device.SupportsVolume && d.TryGetProperty("volume_percent", out var v) && v.ValueKind == JsonValueKind.Number)
                 volume = v.GetInt32();
         }
-        string? trackId = null, trackName = "";
+        string? trackId = null, trackName = "", imageUrl = null;
         string? contextUri = r.TryGetProperty("context", out var cx) && cx.ValueKind == JsonValueKind.Object &&
                              cx.TryGetProperty("uri", out var cu) ? cu.GetString() : null;
         if (r.TryGetProperty("item", out var item) && item.ValueKind == JsonValueKind.Object)
         {
             trackId = item.TryGetProperty("id", out var id) ? id.GetString() : null;
             trackName = item.TryGetProperty("name", out var nm) ? nm.GetString() ?? "" : "";
+            // (a song: its album's pictures; an episode: its own) - the first is the biggest
+            JsonElement images = default;
+            if (item.TryGetProperty("album", out var al) && al.TryGetProperty("images", out var ai)) images = ai;
+            else if (item.TryGetProperty("images", out var ii)) images = ii;
+            if (images.ValueKind == JsonValueKind.Array && images.GetArrayLength() > 0 && images[0].TryGetProperty("url", out var iu)) imageUrl = iu.GetString();
         }
         return new SpotifyState
         {
@@ -321,6 +328,7 @@ public sealed class SpotifyService
             Repeat = r.TryGetProperty("repeat_state", out var rp) ? rp.GetString() ?? "off" : "off",
             Volume = volume,
             ContextUri = contextUri,
+            ImageUrl = imageUrl,
             SupportsVolume = device?.SupportsVolume ?? false,
             Device = device
         };
@@ -359,6 +367,19 @@ public sealed class SpotifyService
     public async Task<bool> NextAsync() => Ok(await Call(HttpMethod.Post, "/me/player/next"));
 
     // Spotify moved "Liked Songs" to the /me/library endpoints; the old /me/tracks ones answer 403 for new apps.
+    /// <summary>A picture from Spotify's image server (no login needed for it).</summary>
+    public static async Task<byte[]?> ImageAsync(string url)
+    {
+        try
+        {
+            return await Http.GetByteArrayAsync(url);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     public async Task<bool?> IsLikedAsync(string trackId)
     {
         var (status, body) = await Call(HttpMethod.Get, $"/me/library/contains?uris=spotify:track:{trackId}");

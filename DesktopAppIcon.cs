@@ -17,7 +17,7 @@ namespace Notchy;
 /// </summary>
 internal static class DesktopAppIcon
 {
-    private const int IconSize = 96, AccentSampleSize = 32, AccentHues = 12;
+    private const int IconSize = 128, AccentSampleSize = 32, AccentHues = 12;
     private const double AccentMinBrightness = 0.85;
 
     public static BitmapSource? Find(string appId, string appName) =>
@@ -165,14 +165,17 @@ internal static class DesktopAppIcon
         }
     }
 
-    private static BitmapSource? FromShell(string parsingName)
+    /// <summary>A file's, folder's or program's icon as Windows draws it at <paramref name="size"/> pixels (sharp at any scale).</summary>
+    public static BitmapSource? ShellImage(string path, int size = 256) => FromShell(path, size);
+
+    private static BitmapSource? FromShell(string parsingName, int size = IconSize)
     {
         IntPtr bitmap = IntPtr.Zero;
         try
         {
             var iid = typeof(IShellItemImageFactory).GUID;
             SHCreateItemFromParsingName(parsingName, IntPtr.Zero, ref iid, out var item);
-            ((IShellItemImageFactory)item).GetImage(new NativeSize { Width = IconSize, Height = IconSize }, IconOnly | BiggerSizeOk, out bitmap);
+            ((IShellItemImageFactory)item).GetImage(new NativeSize { Width = size, Height = size }, IconOnly | BiggerSizeOk, out bitmap);
             return ToBitmapSource(bitmap);
         }
         catch

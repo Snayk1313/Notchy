@@ -764,7 +764,7 @@ public sealed partial class SettingsWindow
             {
                 "bell" => S.NotifyEnabled,
                 "clip" => S.ClipEnabled,
-                "volume" => S.ScrollVolume && S.VolumeOsd,
+                "volume" => false, // (3.0: no wheel volume on the island any more)
                 "shelf" => S.ShelfEnabled,
                 _ => true
             };

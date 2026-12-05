@@ -5,7 +5,9 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Media.Imaging;
 using System.Windows.Media.Media3D;
+using System.Windows.Shapes;
 
 namespace Notchy;
 
@@ -36,8 +38,37 @@ public partial class MainWindow
     }
 
     private readonly List<Tilt> _tilts = new();
+    private DateTime _homeTiltBlockedUntil;
+
+    /// <summary>The home widgets don't tilt while being edited, or while they slide to another page.</summary>
+    private bool HomeTiltBlocked(Tilt t) => t != _artTilt && (_editingWidgets || _tiltOffForTest || DateTime.Now < _homeTiltBlockedUntil);
+
+    /// <summary>
+    /// Every home widget flat again at once: its 3D plane is drawn on a layer that stays where it is, so a widget
+    /// sliding to another page under the mouse would leave its picture behind.
+    /// </summary>
+    private void FlattenHomeTilts(TimeSpan blockFor)
+    {
+        _homeTiltBlockedUntil = DateTime.Now + blockFor;
+        foreach (var t in _tilts)
+        {
+            if (t == _artTilt) continue;
+            t.TargetHover = t.Hover = 0;
+            t.TargetX = t.TargetY = t.X = t.Y = 0;
+            if (t.Shine != null) t.Shine.Opacity = 0;
+            if (t.View is { } view)
+            {
+                view.BeginAnimation(OpacityProperty, null);
+                t.Layer.Children.Remove(view);
+                t.View = null;
+                t.Leaving = false;
+                HideFlat(t, false);
+            }
+        }
+    }
     private bool _tiltRunning;
     private Canvas? _tiltLayer;
+    private bool _tiltOffForTest; // (snapshot tests: a print can't draw the 3D plane)
 
     private const double TiltDegrees = 7;      // max turn at the card's edge
     private const double TiltDistance = 520;   // camera distance in pixels: lower = stronger perspective
@@ -52,7 +83,7 @@ public partial class MainWindow
         Panel.SetZIndex(_tiltLayer, 10);
         HomeTab.Children.Add(_tiltLayer);
 
-        foreach (var card in new[] { HomeClaudeCard, HomeMusicCard, HomeFocusCard, HomeWeatherCard })
+        foreach (var card in System.Linq.Enumerable.Select(_homeCards, c => c.Card))
         {
             // the card sits in the button directly, or in a grid with its glow (MainWindow.Glow.cs)
             var picture = card.Parent is Grid g ? (FrameworkElement)g : card;
@@ -102,7 +133,7 @@ public partial class MainWindow
 
     private void HookTilt(Tilt t)
     {
-        t.Button.MouseEnter += (_, e) => { t.TargetHover = 1; Aim(t, e); };
+        t.Button.MouseEnter += (_, e) => { if (HomeTiltBlocked(t)) return; t.TargetHover = 1; Aim(t, e); };
         t.Button.MouseMove += (_, e) => Aim(t, e);
         t.Button.MouseLeave += (_, _) =>
         {
@@ -116,7 +147,7 @@ public partial class MainWindow
     private void Aim(Tilt t, MouseEventArgs e)
     {
         double w = t.Button.ActualWidth, h = t.Button.ActualHeight;
-        if (w < 1 || h < 1) return;
+        if (w < 1 || h < 1 || HomeTiltBlocked(t)) return;
         var p = e.GetPosition(t.Button);
         t.TargetX = Math.Clamp(p.X / w * 2 - 1, -1, 1);
         t.TargetY = Math.Clamp(p.Y / h * 2 - 1, -1, 1);
@@ -166,6 +197,7 @@ public partial class MainWindow
             }
             if (t.Shine != null) t.Shine.Opacity = t.Hover;
             if (t == _artTilt && _artBadge != null) _artBadge.Opacity = t.Hover;
+            if (t == _artTilt) ArtBackdrop(t);
 
             if (!settling && t.Hover == 0 && t.View != null && !t.Leaving) Exit3D(t); // flat again: back to the crisp 2D card
         }
@@ -183,7 +215,9 @@ public partial class MainWindow
         if (w < 1 || h < 1) return;
         double m = TiltGlowMargin;
         double qw = w + 2 * m, qh = h + 2 * m;
-        double vw = qw + 2 * TiltPad, vh = qh + 2 * TiltPad;
+        // (the cover grows a lot from its top-left corner: the drawing area must hold the grown size too, or its right and bottom get cut)
+        double pad = t == _artTilt ? Math.Max(TiltPad, Math.Max(w, h) * ArtGrow + m) : TiltPad;
+        double vw = qw + 2 * pad, vh = qh + 2 * pad;
 
         // Only the card turns 3D: its coloured glow (the layer behind it) stays the real 2D one, lit the whole
         // time, so the glow never changes when the card switches between 2D and 3D.
@@ -296,12 +330,16 @@ public partial class MainWindow
     //      its corner, and a click brings that app (Spotify, the browser...) to the front
 
     private Tilt? _artTilt;
+    private Grid? _artScrim;
+    private Image? _artAmbient;
+    private Ellipse? _artGlow;
+    private ImageSource? _artAmbientFor;
     private Border? _artBadge;
     private Image? _artBadgeIcon;
     private string? _artBadgeFor;
 
     /// <summary>How much the cover grows: it's bigger on a side, so a bit less there (it stays inside the island).</summary>
-    private double ArtGrow => OnSide ? 0.25 : 0.35;
+    private double ArtGrow => _musicPoster ? 0.15 : OnSide ? 0.25 : 0.35; // (the big cover of a song without lyrics: a little, or it covers the page)
 
     private void InitArtTilt()
     {
@@ -340,6 +378,20 @@ public partial class MainWindow
         MusicTab.Children.Add(layer);
 
         _artTilt = new Tilt { Card = face, Picture = face, Button = host, Layer = layer, Flat = host };
+
+        // 3.0: behind the grown cover, the page darkens, tinted with the cover's colours, and a soft glow of its main colour
+        // sits behind it. No live blur or shadow effect (heavy on this window): the cover blurred once per song into a
+        // small picture, under a dark layer (so it only tints, never lights the page up), and a round gradient.
+        _artAmbient = new Image { Stretch = Stretch.UniformToFill, Opacity = 0.75 };
+        RenderOptions.SetBitmapScalingMode(_artAmbient, BitmapScalingMode.HighQuality);
+        _artScrim = new Grid { IsHitTestVisible = false, Opacity = 0, Visibility = Visibility.Collapsed, Margin = new Thickness(-30, -60, -30, -60),
+            Children = { _artAmbient, new Rectangle { Fill = new SolidColorBrush(Color.FromArgb(0xB8, 0x0B, 0x07, 0x12)) } } };
+        Grid.SetColumnSpan(_artScrim, Math.Max(1, MusicTab.ColumnDefinitions.Count));
+        Grid.SetRowSpan(_artScrim, Math.Max(1, MusicTab.RowDefinitions.Count));
+        Panel.SetZIndex(_artScrim, 9); // (over the page, under the cover's plane)
+        MusicTab.Children.Add(_artScrim);
+        _artGlow = new Ellipse { IsHitTestVisible = false, Opacity = 0, Visibility = Visibility.Collapsed };
+        layer.Children.Insert(0, _artGlow); // (under the plane, which comes in later)
         _tilts.Add(_artTilt);
         // The mouse is "on the cover" by the cover's size on screen: grown, the whole bigger cover counts (moving onto
         // its grown part mustn't count as leaving it). So the island watches the mouse, not the cover's own box (nor
@@ -353,6 +405,12 @@ public partial class MainWindow
             if (!_media.HasSession) return;
             SoundService.Play(Sfx.Click);
             _media.ActivateSourceApp();
+            // the app comes to the front: the island closes, and stays closed though the mouse is still on it (as a notification's click)
+            ArtMouse(null);
+            _hoverTimer.Stop();
+            _hoverRequested = false;
+            _ignoreHoverUntil = DateTime.UtcNow.AddMilliseconds(LeftForAppMs);
+            Collapse();
         };
     }
 
@@ -377,6 +435,7 @@ public partial class MainWindow
             if (t.TargetHover <= 0)
             {
                 UpdateArtBadge();
+                UpdateArtBackdrop();
                 host.ToolTip = _media.SourceName.Length > 0 ? Loc.F("music.openin", _media.SourceName) : null;
                 Island.Cursor = Cursors.Hand;
             }
@@ -394,6 +453,72 @@ public partial class MainWindow
         t.TargetX = t.TargetY = 0;
         Island.Cursor = null;
         StartTilt();
+    }
+
+    /// <summary>The backdrop's colours for this cover: the ambient picture (once per cover) and the glow's colour.</summary>
+    private void UpdateArtBackdrop()
+    {
+        if (_artAmbient == null || _artGlow == null) return;
+        if (!ReferenceEquals(_media.Art, _artAmbientFor))
+        {
+            _artAmbientFor = _media.Art;
+            _artAmbient.Source = _media.Art is BitmapSource b && b.PixelWidth > 0 ? BlurredOnce(b) : null;
+        }
+        // (a light cover's colour would glow almost white: kept no lighter than a mid tone)
+        var c = Bright(_musicAccent);
+        double lum = (0.299 * c.R + 0.587 * c.G + 0.114 * c.B) / 255;
+        if (lum > 0.6) c = Color.FromRgb((byte)(c.R * 0.6 / lum), (byte)(c.G * 0.6 / lum), (byte)(c.B * 0.6 / lum));
+        _artGlow.Fill = new RadialGradientBrush(new GradientStopCollection
+        {
+            new(Color.FromArgb(0xB0, c.R, c.G, c.B), 0),
+            new(Color.FromArgb(0x50, c.R, c.G, c.B), 0.45),
+            new(Color.FromArgb(0x00, c.R, c.G, c.B), 1)
+        });
+    }
+
+    /// <summary>
+    /// The cover, really blurred, as a small picture (made once per song: the blur runs once, not on every frame).
+    /// Drawn bigger than the picture so the blur has no faded edges; stretching it then stays smooth (a few raw pixels
+    /// stretched showed bands and a hard line).
+    /// </summary>
+    private static BitmapSource BlurredOnce(BitmapSource cover)
+    {
+        const int size = 48;
+        var small = new TransformedBitmap(cover, new ScaleTransform(96.0 / cover.PixelWidth, 96.0 / cover.PixelHeight));
+        var picture = new Image { Source = small, Width = size * 2, Height = size * 2, Stretch = Stretch.Fill,
+            Effect = new System.Windows.Media.Effects.BlurEffect { Radius = 22, KernelType = System.Windows.Media.Effects.KernelType.Gaussian } };
+        var frame = new Canvas { Width = size, Height = size, ClipToBounds = true, Children = { picture } };
+        Canvas.SetLeft(picture, -size / 2.0);
+        Canvas.SetTop(picture, -size / 2.0);
+        frame.Measure(new Size(size, size));
+        frame.Arrange(new Rect(0, 0, size, size));
+        var rtb = new RenderTargetBitmap(size, size, 96, 96, PixelFormats.Pbgra32);
+        rtb.Render(frame);
+        rtb.Freeze();
+        return rtb;
+    }
+
+    /// <summary>Every frame of the cover's hover: the dark layer and the glow follow how far it's grown.</summary>
+    private void ArtBackdrop(Tilt t)
+    {
+        if (_artScrim == null || _artGlow == null) return;
+        double h = t.Hover;
+        var shown = h > 0.002 ? Visibility.Visible : Visibility.Collapsed;
+        _artScrim.Visibility = _artGlow.Visibility = shown;
+        if (shown == Visibility.Collapsed) return;
+        // it covers the whole island: the page's own edges plus what's around it (the header, the tabs' bar under it or,
+        // on a side, the tabs' column beside it)
+        var at = MusicTab.TranslatePoint(new Point(0, 0), Island);
+        _artScrim.Margin = new Thickness(-at.X - 2, -at.Y - 2, -(Island.ActualWidth - at.X - MusicTab.ActualWidth) - 2, -(Island.ActualHeight - at.Y - MusicTab.ActualHeight) - 2);
+        _artScrim.Opacity = h;
+        _artGlow.Opacity = h;
+        // the glow: centred on the grown cover (it grows from its top-left corner), leaning a little away from the mouse
+        var host = t.Button;
+        double g = 1 + ArtGrow * h, w = host.ActualWidth * g, ht = host.ActualHeight * g, size = Math.Max(w, ht) * 1.9;
+        var centre = host.TranslatePoint(new Point(w / 2 - t.X * 8 * h, ht / 2 + 10 * h - t.Y * 6 * h), t.Layer);
+        _artGlow.Width = _artGlow.Height = size;
+        Canvas.SetLeft(_artGlow, centre.X - size / 2);
+        Canvas.SetTop(_artGlow, centre.Y - size / 2);
     }
 
     /// <summary>The playing app's icon (from its program), looked up once per app.</summary>

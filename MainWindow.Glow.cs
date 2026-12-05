@@ -134,7 +134,7 @@ public partial class MainWindow
 
     private void InitCardGlow()
     {
-        foreach (var card in new[] { HomeClaudeCard, HomeMusicCard, HomeFocusCard, HomeWeatherCard })
+        foreach (var card in System.Linq.Enumerable.Select(_homeCards, c => c.Card))
         {
             if (card.Parent is not Button button) continue;
             var halo = new Border { CornerRadius = card.CornerRadius, IsHitTestVisible = false };
@@ -171,7 +171,7 @@ public partial class MainWindow
         var tabColor = TabColor(_tab);
         // the glow goes on a copy of the word underneath: text drawn through an effect is anti-aliased a little
         // differently each time something nearby repaints (it seemed to shake), so the word itself stays plain and crisp
-        if (_tab == Tab.Home) NoGlow(HeaderBGlow); else Glow(HeaderBGlow, tabColor);
+        Glow(HeaderBGlow, _tab == Tab.Home ? Color.FromRgb(0xFF, 0xB0, 0x60) : tabColor); // (the home's "chy" is orange, not its tab colour)
         foreach (var (t, _) in _nav)
             if (_navContent.TryGetValue(t, out var content)) GlowUnder(content, TabColor(t), t == _tab && t != Tab.Home);
 
@@ -194,5 +194,6 @@ public partial class MainWindow
         CardGlow(HomeMusicCard, music);
         CardGlow(HomeFocusCard, FocusColor);
         CardGlow(HomeWeatherCard, WeatherGlowColor(_weather.Current));
+        foreach (var c in _homeCards) if (c.Big != null) CardGlow(c.Card, c.Color());
     }
 }

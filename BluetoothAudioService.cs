@@ -30,7 +30,6 @@ public sealed class BluetoothAudioService : IDisposable
     private readonly ConcurrentDictionary<string, BudsInfo> _devices = new();
     private readonly ConcurrentDictionary<string, int> _warned = new(); // lowest level already warned about, per device
     private readonly HashSet<string> _notAudio = new();
-    private System.Threading.Timer? _poll;
 
     public event Action<BudsInfo>? Connected, Disconnected, BatteryLow;
 
@@ -70,8 +69,7 @@ public sealed class BluetoothAudioService : IDisposable
             _watcher.Removed += (w, u) => _devices.TryRemove(u.Id, out var gone);
             _watcher.EnumerationCompleted += (_, _) => _enumerated = true;
             _watcher.Start();
-            // the battery changes slowly: check the connected ones now and then
-            _poll = new System.Threading.Timer(_ => _ = PollBatteryAsync(), null, TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(60));
+            // (the battery of the connected ones is checked every minute along with the other devices: ReadPeripheralsAsync)
         }
         catch (Exception ex)
         {
@@ -137,18 +135,6 @@ public sealed class BluetoothAudioService : IDisposable
         CheckLow(info);
     }
 
-    private async Task PollBatteryAsync()
-    {
-        foreach (var info in _devices.Values.Where(d => d.Connected).ToList())
-        {
-            int? b = await ReadBatteryAsync(info.Name);
-            if (b == null || b == info.Battery) continue;
-            var now = info with { Battery = b };
-            _devices[info.Id] = now;
-            CheckLow(now);
-        }
-    }
-
     /// <summary>Warns once at 15% and once more at 5%.</summary>
     private void CheckLow(BudsInfo info)
     {
@@ -196,6 +182,56 @@ public sealed class BluetoothAudioService : IDisposable
         }
     }
 
+    /// <summary>
+    /// Paired Bluetooth devices that aren't audio (mice, keyboards… of any brand) connected now, with the battery Windows
+    /// keeps for them (the same number its Bluetooth settings show). The connected earbuds' battery is refreshed in the
+    /// same go: looking through every device is the heavy part, so it's done once a minute for both.
+    /// </summary>
+    public async Task<List<HidBattery.Peripheral>> ReadPeripheralsAsync()
+    {
+        var list = new List<HidBattery.Peripheral>();
+        var buds = _devices.Values.Where(d => d.Connected).ToList();
+        try
+        {
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                foreach (var selector in new[] { BluetoothLEDevice.GetDeviceSelectorFromPairingState(true), BluetoothDevice.GetDeviceSelectorFromPairingState(true) })
+                    foreach (var d in await DeviceInformation.FindAllAsync(selector, new[] { ConnectedKey }, DeviceInformationKind.AssociationEndpoint))
+                        if (d.Properties.TryGetValue(ConnectedKey, out var c) && c is true && d.Name.Length > 0
+                            && !_devices.Values.Any(a => a.Name.Equals(d.Name, StringComparison.OrdinalIgnoreCase)))
+                            names.Add(d.Name);
+            }
+            catch (Exception ex)
+            {
+                Trace("peripherals list failed: " + ex.Message); // (the earbuds' battery below still gets read)
+            }
+            if (names.Count == 0 && buds.Count == 0) return list;
+            var nodes = await DeviceInformation.FindAllAsync("", new[] { BatteryKey }, DeviceInformationKind.Device);
+            foreach (var info in buds)
+            {
+                int? b = Best(nodes, info.Name);
+                if (b == null || b == info.Battery) continue;
+                var now = info with { Battery = b };
+                _devices[info.Id] = now;
+                CheckLow(now);
+            }
+            foreach (var n in names)
+                if (Best(nodes, n) is int b) list.Add(new HidBattery.Peripheral(n, b, false, PeripheralKind(n)));
+        }
+        catch (Exception ex)
+        {
+            Trace("peripherals read failed: " + ex.Message);
+        }
+        return list;
+    }
+
+    /// <summary>A mouse or a keyboard, by its name ("MX Master 3S", "MX Keys", "Magic Mouse", "K380"…).</summary>
+    internal static DeviceKind PeripheralKind(string name) =>
+        System.Text.RegularExpressions.Regex.IsMatch(name, @"mouse|mx (master|anywhere|ergo|vertical)|trackball|\blift\b|\bm\d{3}\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase) ? DeviceKind.Mouse
+        : System.Text.RegularExpressions.Regex.IsMatch(name, @"keyboard|teclado|\bkeys\b|\bk\d{3}\b|pop keys|craft", System.Text.RegularExpressions.RegexOptions.IgnoreCase) ? DeviceKind.Keyboard
+        : DeviceKind.Other;
+
     private static int? Best(IReadOnlyList<DeviceInformation> nodes, string name)
     {
         int? best = null;
@@ -214,7 +250,6 @@ public sealed class BluetoothAudioService : IDisposable
 
     public void Dispose()
     {
-        _poll?.Dispose();
         try
         {
             _watcher?.Stop();

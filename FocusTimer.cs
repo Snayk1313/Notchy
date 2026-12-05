@@ -186,15 +186,8 @@ public sealed class FocusStats
 
     public static FocusStats Load()
     {
-        try
-        {
-            if (File.Exists(FilePath)) return JsonSerializer.Deserialize<FocusStats>(File.ReadAllText(FilePath)) ?? new FocusStats();
-        }
-        catch
-        {
-            // ignore
-        }
-        return new FocusStats();
+        SafeFile.TryRead(FilePath, out FocusStats? s);
+        return s ?? new FocusStats();
     }
 
     private void Save()

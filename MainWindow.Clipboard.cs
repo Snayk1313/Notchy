@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -33,7 +33,8 @@ public partial class MainWindow
     private Border? _clipClear;
     private ClipKind? _clipPillAt;
     private bool _clipPillPlaced;
-    private Border _clipPause = null!;
+    private Border _clipPause = null!;      // ⏸ inside the search box
+    private Border _clipHotkeyTag = null!;  // the shortcut, written small at the search box's end
     private DockPanel _clipTop = null!;
     private Canvas _clipOver = null!;        // the bigger picture on hover
     private List<ClipItem>? _clipCleared;
@@ -49,6 +50,7 @@ public partial class MainWindow
     private TextBox _clipBox = null!;
     private TextBlock _clipKeysHint = null!;
     private readonly List<(ClipItem item, Border row, Border pin)> _clipRows = new();
+    private readonly Dictionary<Border, Action<bool>> _clipRowKeys = new(); // the chosen row's line below: its keys (on) or its own text again
     private int _clipSel = -1;
     private bool _clipKeys;
     private IntPtr _clipTarget;
@@ -74,15 +76,44 @@ public partial class MainWindow
             _clipQuery = box.Text.Trim();
             if (_clipKeys) _clipSel = 0;
             RenderClip();
+            // the best results are at the top: a list left scrolled down would hide them
+            if (_clipScroller != null) (_clipScroller as ScrollViewer ?? FindScroller(_clipScroller))?.ScrollToTop();
         };
         box.PreviewKeyDown += ClipKey;
         _clipTop = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
-        _clipPause = new Border();
         var search = SearchField(box, Loc.T("clip.search"));
         search.VerticalAlignment = VerticalAlignment.Center;
-        _clipKeysHint = new TextBlock { Text = Loc.T("clip.keys"), FontSize = 10, Foreground = White(0x66), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 10, 0), IsHitTestVisible = false, Visibility = Visibility.Collapsed };
-        ((Grid)search.Child).Children.Add(_clipKeysHint);
+        // where the keys go: outlined in the tab's colour while it has them (as the name boxes)
+        search.BorderThickness = new Thickness(1.3);
+        search.BorderBrush = Brushes.Transparent;
+        box.GotKeyboardFocus += (_, _) => search.BorderBrush = new SolidColorBrush(ClipColor);
+        box.LostKeyboardFocus += (_, _) => search.BorderBrush = Brushes.Transparent;
+        box.Padding = new Thickness(box.Padding.Left, box.Padding.Top, 110, box.Padding.Bottom); // (the text stops before the shortcut and ⏸)
+        _clipKeysHint = new TextBlock { Text = Loc.T("clip.keys"), FontSize = 10, Foreground = White(0x66), VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 6, 0), IsHitTestVisible = false, Visibility = Visibility.Collapsed };
+        _clipHotkeyTag = new Border
+        {
+            BorderBrush = White(0x2A), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(5), Padding = new Thickness(5, 0, 5, 1), Margin = new Thickness(0, 0, 4, 0),
+            VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false,
+            Child = new TextBlock { FontSize = 9.5, FontWeight = FontWeights.SemiBold, Foreground = White(0x77) }
+        };
+        _clipPause = new Border { Width = 22, Height = 22, CornerRadius = new CornerRadius(11), Cursor = Cursors.Hand, Margin = new Thickness(0, 0, 3, 0), VerticalAlignment = VerticalAlignment.Center,
+            Background = Brushes.Transparent, Child = new TextBlock { FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 10, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } };
+        _clipPause.MouseEnter += (_, _) => { if (!S.ClipPaused) _clipPause.Background = White(0x18); };
+        _clipPause.MouseLeave += (_, _) => { if (!S.ClipPaused) _clipPause.Background = Brushes.Transparent; };
+        _clipPause.MouseLeftButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            SoundService.Play(Sfx.Click);
+            S.ClipPaused = !S.ClipPaused;
+            AppSettings.Commit();
+            RenderClip();
+        };
+        var ends = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+        ends.Children.Add(_clipKeysHint);
+        ends.Children.Add(_clipHotkeyTag);
+        ends.Children.Add(_clipPause);
+        ((Grid)search.Child).Children.Add(ends);
         _clipTop.Children.Add(search);
         grid.Children.Add(_clipTop);
 
@@ -113,7 +144,7 @@ public partial class MainWindow
             // another app in front (a click outside, Alt+Tab, or the paste going back): the keyboard session is over
             if (_clipTakingFront) return; // (taking the front from Explorer flickers through a deactivation)
             _clipKeys = false;
-            _clipKeysHint.Visibility = Visibility.Collapsed;
+            ShowClipKeysHint(false);
         };
         try { _clip.Start(); }
         catch (Exception ex) { App.Log(ex); }
@@ -143,25 +174,29 @@ public partial class MainWindow
     {
         _clipOver.Children.Clear();
 
-        // the top line's pills (their text follows pause and language)
-        _clipTop.Children.Remove(_clipPause);
-        _clipPause = ListPill(S.ClipPaused ? "" : "", Loc.T(S.ClipPaused ? "clip.resume" : "clip.pause"), S.ClipPaused, () =>
-        {
-            S.ClipPaused = !S.ClipPaused;
-            AppSettings.Commit();
-            RenderClip();
-        });
-        _clipPause.Margin = new Thickness(6, 0, 0, 0);
-        DockPanel.SetDock(_clipPause, Dock.Right);
-        _clipTop.Children.Insert(0, _clipPause);
+        // ⏸ in the search box: lit while paused; the shortcut written beside it (when it works)
+        var pauseGlyph = (TextBlock)_clipPause.Child;
+        pauseGlyph.Text = S.ClipPaused ? "" : "";
+        pauseGlyph.Foreground = S.ClipPaused ? new SolidColorBrush(Color.FromRgb(0x11, 0x11, 0x14)) : White(0xCC);
+        _clipPause.Background = S.ClipPaused ? new SolidColorBrush(ClipColor) : Brushes.Transparent;
+        _clipPause.ToolTip = Loc.T(S.ClipPaused ? "clip.resume" : "clip.pause");
+        ((TextBlock)_clipHotkeyTag.Child).Text = S.ClipHotkey;
+        ShowClipKeysHint(_clipKeysHint.Visibility == Visibility.Visible);
 
         // the filters: built once; the white highlight slides under the chosen one
         if (_clipChipList.Count == 0)
         {
-            foreach (var (kind, key) in new (ClipKind?, string)[] { (null, "clip.f.all"), (ClipKind.Text, "clip.f.text"), (ClipKind.Image, "clip.f.image"), (ClipKind.Link, "clip.f.link"), (ClipKind.Files, "clip.f.files") })
+            foreach (var (kind, key) in new (ClipKind?, string)[] { (null, "clip.f.all"), (ClipKind.Text, "clip.f.text"), (ClipKind.Image, "clip.f.image"), (ClipKind.Link, "clip.f.link"), (ClipKind.Files, "clip.f.files"), (ClipKind.Color, "clip.f.color") })
             {
                 var text = new TextBlock { FontSize = 10.5, FontWeight = FontWeights.SemiBold };
                 var chip = new Border { CornerRadius = new CornerRadius(7), Padding = new Thickness(9, 2, 9, 3), Margin = new Thickness(0, 0, 5, 0), Cursor = Cursors.Hand, VerticalAlignment = VerticalAlignment.Center, Child = text };
+                if (kind == ClipKind.Color)
+                {
+                    // colours: a little rainbow dot instead of a word (the row has no room for one more)
+                    chip.Child = RainbowDot();
+                    chip.Padding = new Thickness(6, 2, 6, 3);
+                    chip.ToolTip = Loc.T(key);
+                }
                 var k = kind;
                 chip.MouseLeftButtonUp += (_, e) =>
                 {
@@ -185,15 +220,21 @@ public partial class MainWindow
         Dispatcher.BeginInvoke(() => MoveClipPill(filterChanged), System.Windows.Threading.DispatcherPriority.Loaded);
         if (filterChanged) _clipList.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(Dur(180))));
 
+        // the search: word by word, any order, no capitals or accents; what was copied as text first, then the pictures
+        // the words were read in; within each, the closest first, then the newest
+        var words = ClipSearch.Words(_clipQuery);
+        var shown = _clip.Items.Where(KindShown).Select(x => (x, rank: ClipSearch.Rank(ClipHay(x), words))).Where(t => t.rank >= 0)
+            .OrderBy(t => words.Length > 0 && t.x.Kind == ClipKind.Image ? 1 : 0).ThenBy(t => t.rank).Select(t => t.x).ToList();
+
+        // Limpar clears only what the list shows (the filter and the search), never the pinned ones
         if (_clipClear != null) _clipChips.Children.Remove(_clipClear);
         _clipClear = null;
-        if (_clip.Unpinned.Count > 0)
+        var clearable = shown.Where(x => !x.Pinned).ToList();
+        if (clearable.Count > 0)
         {
-            _clipClear = ListPill("\uE74D", Loc.T("clip.clear"), false, () =>
-            {
-                var gone = _clip.Unpinned;
-                ClearClip(gone, Loc.F("clip.cleared", gone.Count));
-            });
+            string label = words.Length > 0 ? Loc.F("clip.clear.n", clearable.Count)
+                : Loc.T(_clipFilter switch { ClipKind.Text => "clip.clear.text", ClipKind.Image => "clip.clear.image", ClipKind.Link => "clip.clear.link", ClipKind.Files => "clip.clear.files", ClipKind.Color => "clip.clear.color", _ => "clip.clear" });
+            _clipClear = ListPill("\uE74D", label, false, () => ClearClip(clearable, clearable.Count == 1 ? Loc.T("clip.deleted") : Loc.F("clip.cleared", clearable.Count)));
             _clipClear.Padding = new Thickness(8, 2, 9, 3);
             _clipClear.Margin = new Thickness(8, 0, 0, 0);
             _clipChips.Children.Add(_clipClear); // (after the chips, a little apart)
@@ -201,12 +242,19 @@ public partial class MainWindow
 
         _clipList.Children.Clear();
         _clipRows.Clear();
+        _clipRowKeys.Clear();
         if (_clipCleared != null) _clipList.Children.Add(ListGlide.Key(ClipUndoRow(), "undo"));
-        var shown = _clip.Items.Where(Matches).ToList();
+        if (S.ClipPaused && shown.Count > 0)
+            _clipList.Children.Add(ListGlide.Key(new TextBlock { Text = Loc.T("clip.paused"), FontSize = 10.5, Foreground = new SolidColorBrush(ClipColor), TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(6, 2, 6, 6) }, "paused"));
         if (shown.Count == 0)
         {
-            string key = S.ClipPaused ? "clip.paused" : _clip.Items.Count == 0 ? "clip.empty" : "clip.none";
-            _clipList.Children.Add(new TextBlock { Text = Loc.T(key), FontSize = 11.5, Foreground = White(0x80), TextAlignment = TextAlignment.Center, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(20, 30, 20, 0) });
+            bool keyWorks = S.ClipHotkey.Length > 0 && !_clip.HotkeyTaken;
+            string text = S.ClipPaused ? Loc.T("clip.paused") : _clip.Items.Count > 0 ? Loc.T("clip.none")
+                : keyWorks ? Loc.F("clip.empty.key", S.ClipHotkey) : Loc.T("clip.empty");
+            bool art = !S.ClipPaused && _clip.Items.Count == 0;
+            if (art) _clipList.Children.Add(ClipEmptyArt());
+            _clipList.Children.Add(new TextBlock { Text = text, FontSize = 11.5, Foreground = White(0x80), TextAlignment = TextAlignment.Center, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(20, art ? 10 : 30, 20, 0) });
             return;
         }
         var pinned = shown.Where(x => x.Pinned).ToList();
@@ -221,13 +269,125 @@ public partial class MainWindow
         MarkClipSel(scroll: false);
     }
 
-    private bool Matches(ClipItem x)
+    /// <summary>Opened by the shortcut: the keys hint takes the shortcut tag's place (the tag only shows a shortcut that works).</summary>
+    private void ShowClipKeysHint(bool on)
     {
-        if (_clipFilter is ClipKind f && !(x.Kind == f || f == ClipKind.Text && x.Kind == ClipKind.Color)) return false;
-        return _clipQuery.Length == 0 || x.Text.Contains(_clipQuery, StringComparison.CurrentCultureIgnoreCase) || x.App.Contains(_clipQuery, StringComparison.CurrentCultureIgnoreCase)
-               || ClipTitle(x).Contains(_clipQuery, StringComparison.CurrentCultureIgnoreCase)
-               || (x.Ocr ?? "").Contains(_clipQuery, StringComparison.CurrentCultureIgnoreCase);
+        _clipKeysHint.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+        _clipHotkeyTag.Visibility = !on && S.ClipHotkey.Length > 0 && !_clip.HotkeyTaken ? Visibility.Visible : Visibility.Collapsed;
     }
+
+    private bool KindShown(ClipItem x) => _clipFilter is not ClipKind f || x.Kind == f;
+
+    // ---------------------------------------------------------------- empty: a sheet drops onto the clipboard
+
+    private UIElement? _clipEmptySheet;
+    private TranslateTransform? _clipEmptySheetY;
+    private ScaleTransform? _clipEmptyBite;
+    private double _clipEmptyStart = -1;
+
+    /// <summary>The clipboard drawing over the empty list (no eyes: the open island has its pair already).</summary>
+    private FrameworkElement ClipEmptyArt()
+    {
+        var line = White(0x99);
+        var accent = new SolidColorBrush(ClipColor);
+        var art = new Canvas { Width = 40, Height = 44, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 34, 0, 0), IsHitTestVisible = false,
+            LayoutTransform = new ScaleTransform(1.4, 1.4) };
+        // the board, open at the top where the clip holds it
+        art.Children.Add(new System.Windows.Shapes.Path { Data = Geometry.Parse("M14,6 H10 A4,4 0 0 0 6,10 V36 A4,4 0 0 0 10,40 H30 A4,4 0 0 0 34,36 V10 A4,4 0 0 0 30,6 H26"),
+            Stroke = line, StrokeThickness = 1.6, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round });
+        var sheet = new Canvas { Opacity = 0, RenderTransform = _clipEmptySheetY = new TranslateTransform(0, -26) };
+        var paper = new Rectangle { Width = 18, Height = 22, RadiusX = 2, RadiusY = 2, Fill = new SolidColorBrush(Color.FromArgb(0x33, ClipColor.R, ClipColor.G, ClipColor.B)), Stroke = accent, StrokeThickness = 1.4 };
+        Canvas.SetLeft(paper, 11);
+        Canvas.SetTop(paper, 13);
+        sheet.Children.Add(paper);
+        sheet.Children.Add(new System.Windows.Shapes.Path { Data = Geometry.Parse("M15,20 H25 M15,25 H22"), Stroke = accent, StrokeThickness = 1.2, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round });
+        art.Children.Add(_clipEmptySheet = sheet);
+        var clip = new Rectangle { Width = 12, Height = 7, RadiusX = 2, RadiusY = 2, Stroke = line, StrokeThickness = 1.6,
+            RenderTransform = _clipEmptyBite = new ScaleTransform(1, 1, 6, 4) };
+        Canvas.SetLeft(clip, 14);
+        Canvas.SetTop(clip, 3);
+        art.Children.Add(clip);
+        _clipEmptyStart = -1;
+        return art;
+    }
+
+    /// <summary>Every frame while the empty Copiados is in sight: the sheet falls, the clip bites, the sheet fades (then again).</summary>
+    private void UpdateClipEmpty()
+    {
+        if (_clipEmptySheet == null || _clipEmptySheetY == null || _clipEmptyBite == null) return;
+        if (_state != IslandState.Expanded || _tab != Tab.Clip || !_clipEmptySheet.IsVisible)
+        {
+            _clipEmptyStart = -1;
+            return;
+        }
+        double t = AnimNow;
+        if (_clipEmptyStart < 0) _clipEmptyStart = t;
+        double c = (t - _clipEmptyStart) % 3.2;
+        _clipEmptySheetY.Y = Keys(c, (0, -26), (0.5, -26), (1.75, 2), (2.0, 0), (3.2, 0));
+        _clipEmptySheet.Opacity = Keys(c, (0, 0), (0.5, 0), (1.1, 1), (2.7, 1), (3.2, 0));
+        _clipEmptyBite.ScaleY = Keys(c, (0, 1), (1.66, 1), (1.86, 0.8), (2.1, 1), (3.2, 1));
+    }
+
+    /// <summary>The colours filter's sign: a dot in six colours, like a colour wheel.</summary>
+    private static FrameworkElement RainbowDot()
+    {
+        var wheel = new DrawingGroup();
+        var colors = new[] { 0xFF6B6B, 0xFFD166, 0x5ED67D, 0x7FD0FF, 0xB79CFF, 0xFF8FD8 };
+        for (int i = 0; i < colors.Length; i++)
+        {
+            double a0 = (i * 60 - 90) * Math.PI / 180, a1 = ((i + 1) * 60 - 90) * Math.PI / 180;
+            var wedge = new PathFigure { StartPoint = new Point(5, 5), IsClosed = true };
+            wedge.Segments.Add(new LineSegment(new Point(5 + 5 * Math.Cos(a0), 5 + 5 * Math.Sin(a0)), false));
+            wedge.Segments.Add(new ArcSegment(new Point(5 + 5 * Math.Cos(a1), 5 + 5 * Math.Sin(a1)), new Size(5, 5), 0, false, SweepDirection.Clockwise, false));
+            int c = colors[i];
+            wheel.Children.Add(new GeometryDrawing(new SolidColorBrush(Color.FromRgb((byte)(c >> 16), (byte)(c >> 8), (byte)c)), null, new PathGeometry(new[] { wedge })));
+        }
+        var img = new DrawingImage(wheel);
+        img.Freeze();
+        return new Image { Source = img, Width = 10, Height = 10, Margin = new Thickness(0, 2, 0, 2), VerticalAlignment = VerticalAlignment.Center };
+    }
+
+    // what the search looks through, folded once per item (again only when its text or the text read in it changed)
+    private readonly Dictionary<Guid, (int text, int ocr, string hay)> _clipHay = new();
+
+    private string ClipHay(ClipItem x)
+    {
+        int ocr = x.Ocr?.Length ?? -1;
+        if (_clipHay.TryGetValue(x.Id, out var h) && h.text == x.Text.Length && h.ocr == ocr) return h.hay;
+        if (_clipHay.Count > _clip.Items.Count * 2 + 50) _clipHay.Clear(); // (items gone: their entries go too)
+        // the text (files: their paths, so their names), the app, the title shown (a link's page) and the text read in a picture
+        string hay = ClipSearch.Fold(string.Join("\n", x.Text, x.App, ClipTitle(x), x.Ocr ?? ""));
+        _clipHay[x.Id] = (x.Text.Length, ocr, hay);
+        return hay;
+    }
+
+    /// <summary>The title, with what the search found lit up and its emojis in colour.</summary>
+    private TextBlock ClipTitleText(ClipItem x)
+    {
+        string title = ClipTitle(x);
+        // one line, cut with "…": only its start can show (a long copied text needn't be looked through for emojis)
+        if (title.Length > ClipTitleShown) title = title[..(char.IsHighSurrogate(title[ClipTitleShown - 1]) ? ClipTitleShown - 1 : ClipTitleShown)]; // (not half an emoji)
+        var tb = new TextBlock { FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, TextTrimming = TextTrimming.CharacterEllipsis };
+        var words = ClipSearch.Words(_clipQuery);
+        var spans = words.Length == 0 ? new() : ClipSearch.Spans(ClipSearch.Fold(title), words);
+        if (spans.Count == 0)
+        {
+            SetEmojiText(tb, title);
+            return tb;
+        }
+        var lit = new SolidColorBrush(Color.FromArgb(0x66, ClipColor.R, ClipColor.G, ClipColor.B));
+        int at = 0;
+        foreach (var (start, length) in spans)
+        {
+            if (start > at) AddEmojiText(tb.Inlines, title[at..start], tb.FontSize);
+            AddEmojiText(tb.Inlines, title.Substring(start, length), tb.FontSize, words => new System.Windows.Documents.Run(words) { Background = lit });
+            at = start + length;
+        }
+        if (at < title.Length) AddEmojiText(tb.Inlines, title[at..], tb.FontSize);
+        return tb;
+    }
+
+    private const int ClipTitleShown = 300; // (characters of a copied text's title: more than a line ever shows)
 
     private static TextBlock ClipSection(string text) =>
         new() { Text = text, FontSize = 10, Foreground = White(0x77), Margin = new Thickness(6, 6, 0, 3) };
@@ -250,27 +410,51 @@ public partial class MainWindow
             : t.ToString("d MMM", Loc.Culture);
     }
 
-    /// <summary>The little square before each item: the picture, the colour, or the kind's sign.</summary>
+    // the icons of the apps things were copied from, by program (null: it has none Notchy can read)
+    private readonly Dictionary<string, ImageSource?> _clipAppIcons = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Text, links and files: the icon of the app they came from (null when it isn't known: the kind's sign then).</summary>
+    private ImageSource? ClipAppIcon(ClipItem x)
+    {
+        if (x.Kind is ClipKind.Image or ClipKind.Color || x.AppPath.Length == 0) return null;
+        if (!_clipAppIcons.TryGetValue(x.AppPath, out var icon))
+        {
+            try { icon = File.Exists(x.AppPath) ? DesktopAppIcon.ShellImage(x.AppPath, 64) : null; }
+            catch { icon = null; }
+            _clipAppIcons[x.AppPath] = icon;
+        }
+        return icon;
+    }
+
+    /// <summary>The little square before each item: the picture, the colour, the app it came from, or the kind's sign.</summary>
     private FrameworkElement ClipThumb(ClipItem x)
     {
-        var box = new Border { Width = 30, Height = 30, CornerRadius = new CornerRadius(8), VerticalAlignment = VerticalAlignment.Center, Background = White(0x12), ClipToBounds = true };
+        var box = new Border { Width = 26, Height = 26, CornerRadius = new CornerRadius(7), VerticalAlignment = VerticalAlignment.Center, Background = White(0x12), ClipToBounds = true };
+        if (ClipAppIcon(x) is { } app)
+        {
+            box.Child = new Image { Source = app, Width = 18, Height = 18, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            RenderOptions.SetBitmapScalingMode(box.Child, BitmapScalingMode.HighQuality);
+            if (x.App.Length > 0) box.ToolTip = x.App;
+            return box;
+        }
         string glyph = "";
         switch (x.Kind)
         {
             case ClipKind.Image when x.Thumb is { } thumb:
                 box.Background = new ImageBrush(thumb) { Stretch = Stretch.UniformToFill };
                 break;
+            case ClipKind.Image: glyph = ""; break; // (its picture is gone or unreadable)
             case ClipKind.Color:
                 var c = ClipColorOf(x.Text);
                 box.Background = White(0x12);
-                box.Child = new Ellipse { Width = 16, Height = 16, Fill = new SolidColorBrush(c), Stroke = White(0x50), StrokeThickness = 1.5 };
+                box.Child = new Ellipse { Width = 14, Height = 14, Fill = new SolidColorBrush(c), Stroke = White(0x50), StrokeThickness = 1.5 };
                 break;
             case ClipKind.Link: glyph = ""; box.Background = new SolidColorBrush(Color.FromArgb(0x40, ClipColor.R, ClipColor.G, ClipColor.B)); break;
             case ClipKind.Files: glyph = x.Files.Length == 1 && Directory.Exists(x.Files[0]) ? "" : ""; break;
             default: glyph = ""; break; // (text)
         }
         if (glyph.Length > 0)
-            box.Child = new TextBlock { Text = glyph, FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 13, Foreground = White(0xDD), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            box.Child = new TextBlock { Text = glyph, FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 12, Foreground = White(0xDD), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         return box;
     }
 
@@ -290,11 +474,15 @@ public partial class MainWindow
 
     private Border ClipRow(ClipItem x)
     {
-        var texts = new StackPanel { Margin = new Thickness(10, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
-        texts.Children.Add(new TextBlock { Text = ClipTitle(x), FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, TextTrimming = TextTrimming.CharacterEllipsis });
-        string kind = Loc.T(x.Kind switch { ClipKind.Image => "clip.k.image", ClipKind.Link => "clip.k.link", ClipKind.Color => "clip.k.color", ClipKind.Files => "clip.k.files", _ => "clip.k.text" });
+        var texts = new StackPanel { Margin = new Thickness(9, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
+        texts.Children.Add(ClipTitleText(x));
+        // the square already says where it came from (the app's icon) or what it is (picture, colour): the line below
+        // only adds what it can't show. Without an icon (older copies): the app's name stays in words.
+        bool hasIcon = ClipAppIcon(x) != null;
+        string kind = x.Kind switch { ClipKind.Image => Loc.T("clip.k.image"), ClipKind.Color => Loc.T("clip.k.color"), _ => "" };
         string withText = x.Kind == ClipKind.Image && !string.IsNullOrWhiteSpace(x.Ocr) ? Loc.T("clip.hastext") : "";
-        var sub = new TextBlock { Text = string.Join(" · ", new[] { kind, withText, x.App, ClipAgo(x.Time) }.Where(s => s.Length > 0)), FontSize = 10, Foreground = White(0x80), TextTrimming = TextTrimming.CharacterEllipsis };
+        string from = hasIcon || x.Kind is ClipKind.Image or ClipKind.Color ? "" : x.App;
+        var sub = new TextBlock { Text = string.Join(" · ", new[] { kind, withText, from, ClipAgo(x.Time) }.Where(s => s.Length > 0)), FontSize = 10, Foreground = White(0x80), TextTrimming = TextTrimming.CharacterEllipsis };
         texts.Children.Add(sub);
 
         // pin: always shown when pinned, otherwise on hover
@@ -323,21 +511,52 @@ public partial class MainWindow
         grid.Children.Add(ClipThumb(x));
         grid.Children.Add(texts);
         grid.Children.Add(pin);
-        var row = new Border { Child = grid, Padding = new Thickness(6, 5, 6, 5), Margin = new Thickness(0, 0, 0, 2), CornerRadius = new CornerRadius(12),
+        var row = new Border { Child = grid, Padding = new Thickness(6, 3, 6, 3), Margin = new Thickness(0, 0, 0, 2), CornerRadius = new CornerRadius(12),
             Background = Brushes.Transparent, Cursor = Cursors.Hand,
-            ToolTip = x.Kind is ClipKind.Text && x.Text.Length > 60 ? x.Text[..Math.Min(400, x.Text.Length)]
-                : x.Kind is ClipKind.Image && !string.IsNullOrWhiteSpace(x.Ocr) ? x.Ocr[..Math.Min(400, x.Ocr.Length)] : null };
+            // (a long text in full, wrapped; a picture has none: hovering it already shows the picture big, and its
+            // read text only searches)
+            ToolTip = x.Kind is ClipKind.Text && x.Text.Length > 60
+                ? new TextBlock { Text = x.Text[..Math.Min(400, x.Text.Length)], MaxWidth = 360, TextWrapping = TextWrapping.Wrap, Foreground = Brushes.White }
+                : null };
         _clipRows.Add((x, row, pin));
         row.Tag = new GlideKey(x);
         bool Selected() => _clipSel >= 0 && _clipSel < _clipRows.Count && _clipRows[_clipSel].row == row;
+        // on hover the line below says what the row does (only over its own text: a "Copiado" or an error stays)
+        string normal = sub.Text, hint = "";
+        // chosen with the keys (opened by the shortcut): the line below says which keys act on it
+        _clipRowKeys[row] = on =>
+        {
+            string keys = Loc.T(_clipTarget != IntPtr.Zero ? "clip.sel.paste" : "clip.sel.copy");
+            if (on && sub.Text == normal)
+            {
+                sub.Text = keys;
+                sub.Foreground = new SolidColorBrush(ClipColor);
+            }
+            else if (!on && sub.Text == keys)
+            {
+                sub.Text = normal;
+                sub.Foreground = White(0x80);
+            }
+        };
         row.MouseEnter += (_, _) =>
         {
+            if (sub.Text == normal)
+            {
+                hint = Loc.T(_clipKeys && _clipTarget != IntPtr.Zero ? "clip.hint.paste" : "clip.hint"); // (opened by the shortcut: a click pastes)
+                sub.Text = hint;
+                sub.Foreground = new SolidColorBrush(ClipColor);
+            }
             if (!Selected()) row.Background = White(0x0E);
             if (!x.Pinned) pin.Opacity = 1;
             if (x.Kind == ClipKind.Image) ShowClipPicture(x, row);
         };
         row.MouseLeave += (_, _) =>
         {
+            if (hint.Length > 0 && sub.Text == hint)
+            {
+                sub.Text = normal;
+                sub.Foreground = White(0x80);
+            }
             row.Background = Selected() ? White(0x1C) : Brushes.Transparent;
             if (!x.Pinned && !Selected()) pin.Opacity = 0;
             _clipOver.Children.Clear();
@@ -388,8 +607,10 @@ public partial class MainWindow
         };
         var at = row.TranslatePoint(new Point(0, 0), _clipOver);
         double top = at.Y + row.ActualHeight / 2 - h / 2;
-        top = Math.Clamp(top, 0, Math.Max(0, ClipTabHeight - h));
-        Canvas.SetLeft(big, Math.Min(ActualWidth, 480) - w - 70);
+        top = Math.Clamp(top, 0, Math.Max(0, ClipTab.ActualHeight - h));
+        // to the left of the row's pin (always shown on the row chosen with the keys)
+        double rowRight = row.TranslatePoint(new Point(row.ActualWidth, 0), _clipOver).X;
+        Canvas.SetLeft(big, Math.Max(0, rowRight - 40 - w));
         Canvas.SetTop(big, top);
         _clipOver.Children.Add(big);
         var d = TimeSpan.FromMilliseconds(Dur(180));
@@ -544,7 +765,7 @@ public partial class MainWindow
         UpdateState();
         if (_tab != Tab.Clip) SelectTab(Tab.Clip, animate: false);
         RenderClip();
-        _clipKeysHint.Visibility = Visibility.Visible;
+        ShowClipKeysHint(true);
         // which control had the focus is read before the island takes it (a short wait at most)
         if (field != null && await System.Threading.Tasks.Task.WhenAny(field, System.Threading.Tasks.Task.Delay(250)) == field) _clipField = field.Result;
         if (!_clipKeys) return; // (closed meanwhile)
@@ -564,7 +785,7 @@ public partial class MainWindow
         _clipTarget = IntPtr.Zero;
         _clipField = null;
         _clipSel = -1;
-        _clipKeysHint.Visibility = Visibility.Collapsed;
+        ShowClipKeysHint(false);
         Keyboard.ClearFocus();
         if (_hwnd != IntPtr.Zero) Native.SetActivatable(_hwnd, false);
         Collapse();
@@ -593,7 +814,7 @@ public partial class MainWindow
                 break;
             case Key.Tab:
                 // the next (Shift: previous) filter
-                ClipKind?[] order = { null, ClipKind.Text, ClipKind.Image, ClipKind.Link, ClipKind.Files };
+                ClipKind?[] order = { null, ClipKind.Text, ClipKind.Image, ClipKind.Link, ClipKind.Files, ClipKind.Color };
                 int i = Array.IndexOf(order, _clipFilter);
                 _clipFilter = order[(i + ((Keyboard.Modifiers & ModifierKeys.Shift) != 0 ? order.Length - 1 : 1)) % order.Length];
                 _clipSel = 0;
@@ -615,13 +836,19 @@ public partial class MainWindow
     private void MarkClipSel(bool scroll)
     {
         if (_clipKeys && _clipRows.Count > 0) _clipSel = Math.Clamp(_clipSel, 0, _clipRows.Count - 1);
+        if (_clipKeys) _clipOver.Children.Clear(); // (the picture of the row chosen before)
         for (int i = 0; i < _clipRows.Count; i++)
         {
             var (item, row, pin) = _clipRows[i];
             bool on = i == _clipSel;
             row.Background = on ? White(0x1C) : Brushes.Transparent;
             pin.Opacity = on || item.Pinned ? 1 : 0;
+            if (_clipRowKeys.TryGetValue(row, out var keys)) keys(on && _clipKeys);
             if (on && scroll) row.BringIntoView(new Rect(0, -6, row.ActualWidth, row.ActualHeight + 12));
+            // chosen with the keys, a picture shows big as on hover (once the list has scrolled to it)
+            int at = i; // (the loop's i is shared by every lambda)
+            if (on && _clipKeys && item.Kind == ClipKind.Image)
+                Dispatcher.BeginInvoke(() => { if (_clipKeys && _clipSel == at && _clipRows.Count > at && _clipRows[at].row == row) ShowClipPicture(item, row); }, DispatcherPriority.ContextIdle);
         }
     }
 

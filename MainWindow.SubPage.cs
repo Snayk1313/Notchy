@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
@@ -30,7 +30,11 @@ public partial class MainWindow
     private bool _moreOpen;
     private FrameworkElement _headerCenter = null!;
 
-    private double SubPageHeight => 34 + 40 + 2 + _subHeight;
+    /// <summary>3.0: at the top a sub-page is at least as tall as the tabs; a taller one (an editor, the calendar) still grows.</summary>
+    /// <summary>3.0: how tall a page's content is - the same tabs, a bit taller standing on a side.</summary>
+    private double PageContentHeight => OnSide ? SidePageHeight - SidePageBottom : TopPageHeight;
+
+    private double SubPageHeight => 34 + 40 + 2 + (OnSide ? _subHeight : Math.Max(_subHeight, TopPageHeight));
 
     /// <summary>A sub-page opened from another one ("Escolher cidade" from "Clima"): "‹" goes back there.</summary>
     private (string title, Func<FrameworkElement> build, Action? leaving)? _subParent;
@@ -105,6 +109,7 @@ public partial class MainWindow
 
     private void ApplySubPageTexts()
     {
+        foreach (var c in _homeCards) if (c.Label != null) c.Label.Text = Loc.T(c.NameKey);
         foreach (var chip in _moreChips.Children.OfType<Border>())
             if (chip.Child is StackPanel sp && sp.Children[1] is TextBlock tb && tb.Tag is string key) tb.Text = Loc.T(key);
     }
@@ -228,8 +233,28 @@ public partial class MainWindow
     {
         if (!_subOpen) return;
         var before = _subPage.Children.Count > 0 && _state == IslandState.Expanded ? ListGlide.Snap(_subPage) : null;
+        // the list stays where it was scrolled to (a notification cleared down the list: back at the top, you'd scroll down again)
+        double scrolled = FindScroller(_subPage)?.VerticalOffset ?? 0;
         OpenSubPage(_subTitle.Text, build, _subRefresh, slide: 0);
+        if (scrolled > 0 && FindScroller(_subPage) is { } sv)
+        {
+            _subPage.UpdateLayout();
+            sv.ScrollToVerticalOffset(scrolled);
+            sv.UpdateLayout(); // (before the glide reads where everything is now)
+        }
         if (before != null) ListGlide.Play(_subPage, before, Dur(300));
+    }
+
+    /// <summary>The first scrolling list under <paramref name="root"/> (a page's own, from <see cref="Scroller"/>).</summary>
+    private static ScrollViewer? FindScroller(DependencyObject root)
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var c = VisualTreeHelper.GetChild(root, i);
+            if (c is ScrollViewer sv) return sv;
+            if (FindScroller(c) is { } found) return found;
+        }
+        return null;
     }
 
     /// <summary>The page before goes out to one side while the new one comes in from the other.</summary>

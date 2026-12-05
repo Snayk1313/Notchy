@@ -1,4 +1,5 @@
-using System;
+﻿using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -6,6 +7,7 @@ using System.Threading.Tasks;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using Microsoft.Win32;
 using Windows.Media.Control;
 
 namespace Notchy;
@@ -41,17 +43,39 @@ public sealed class MediaService
         _fake = true;
         _basePos = Position;
         _baseStamp = DateTime.UtcNow;
-        Title = title;
+        Title = CleanTitle(title);
         Artist = artist;
         IsPlaying = playing;
         Duration = TimeSpan.FromMinutes(4);
         if (newSong) MediaChanged?.Invoke(); // (a pause alone is only a playback change, like a real player's)
         PlaybackChanged?.Invoke();
     }
+
+    /// <summary>Snapshot tests: a made-up cover for the made-up song.</summary>
+    public void FakeArt(BitmapSource? art)
+    {
+        Art = art;
+        MediaChanged?.Invoke();
+    }
 #else
     private const bool Faked = false;
 #endif
     public string Title { get; private set; } = "";
+
+    public const int MaxTitle = 80;
+
+    /// <summary>
+    /// A post on X gives its whole text as the title (several lines, hundreds of letters): only its first line, and
+    /// at most ~80 letters, cut between words with "…". A song's name stays as it is.
+    /// </summary>
+    internal static string CleanTitle(string? raw)
+    {
+        string t = (raw ?? "").Split('\n', '\r').Select(l => l.Trim()).FirstOrDefault(l => l.Length > 0) ?? "";
+        t = System.Text.RegularExpressions.Regex.Replace(t, @"\s+", " ");
+        if (t.Length <= MaxTitle) return t;
+        int cut = t.LastIndexOf(' ', MaxTitle);
+        return t[..(cut > MaxTitle / 2 ? cut : MaxTitle)].TrimEnd(' ', ',', ';', ':', '-', '—') + "…";
+    }
     public string Artist { get; private set; } = "";
     public string Album { get; private set; } = "";
     public string SourceAppId { get; private set; } = "";
@@ -216,7 +240,7 @@ public sealed class MediaService
         }
         if (version != _mediaVersion || p == null) return;
 
-        string title = p.Title ?? "";
+        string title = CleanTitle(p.Title);
         string artist = string.IsNullOrWhiteSpace(p.Artist) ? p.AlbumArtist ?? "" : p.Artist;
         bool trackChanged = title != Title || artist != Artist;
         Title = title;
@@ -237,13 +261,51 @@ public sealed class MediaService
         }
         if (version != _mediaVersion) return;
 
-        if (art != null || trackChanged)
+        // the cover shown is always this song's: a new one, or none (never the last song's when this one's failed)
+        string key = title + "\n" + artist;
+        if (trackChanged) _artTries = 0;
+        if (art != null)
         {
             Art = art;
-            ArtColor = art != null ? ColorUtil.Dominant(art) : null;
+            ArtColor = ColorUtil.Dominant(art);
+            _artFor = key;
+            _artTries = 0;
+        }
+        else if (trackChanged || _artFor != key)
+        {
+            Art = null;
+            ArtColor = null;
         }
         MediaChanged?.Invoke();
+
+        // no cover yet: the player often gives the title before its cover (or an empty picture), and some (Spotify) don't
+        // say again once it's there - ask again a few times, until it comes (a song that has none: a few seconds, then quiet)
+        if (art == null && title.Length > 0 && _artTries < ArtRetryMs.Length)
+        {
+            int wait = ArtRetryMs[_artTries++];
+            _ = Task.Delay(wait).ContinueWith(_ => _ui.InvokeAsync(() =>
+            {
+                if (_session == s && Title == title && Artist == artist && Art == null) _ = RefreshMediaAsync();
+            }));
+        }
     }
+
+    private static readonly int[] ArtRetryMs = { 300, 800, 1500, 3000, 6000 };
+
+    /// <summary>
+    /// A cover from elsewhere (Spotify's own servers) for a song Windows gave none for - Spotify sometimes leaves it out
+    /// altogether. Only while that song is still the one playing and still has none.
+    /// </summary>
+    public void SetArtFallback(string title, string artist, BitmapSource art)
+    {
+        if (Title != title || Artist != artist || Art != null) return;
+        Art = art;
+        ArtColor = ColorUtil.Dominant(art);
+        _artFor = title + "\n" + artist;
+        MediaChanged?.Invoke();
+    }
+    private string _artFor = "";
+    private int _artTries;
 
     private static async Task<BitmapSource?> LoadThumbnailAsync(Windows.Storage.Streams.IRandomAccessStreamReference reference)
     {
@@ -395,10 +457,52 @@ public sealed class MediaService
         if (l.Contains("vlc")) return "VLC";
         if (l.Contains("foobar")) return "foobar2000";
         if (l.Contains("musicbee")) return "MusicBee";
+        if (RegisteredName(id) is { } registered) return registered;
 
         string name = id.Contains('!') ? id[(id.IndexOf('!') + 1)..] : id;
         name = Path.GetFileNameWithoutExtension(name);
         return name.Length > 0 ? char.ToUpper(name[0]) + name[1..] : id;
+    }
+
+    private static readonly Dictionary<string, string?> RegisteredNames = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The name Windows knows for an app id that is only a code (Firefox-based browsers such as Zen use a hash of their
+    /// install folder, e.g. "F0DC299D809B9700"): the notifications' registration (AppUserModelId\…-id → DisplayName),
+    /// or Mozilla's TaskBarIDs (install folder → id). "Zen Browser" is shown as "Zen". Looked up once per id.
+    /// </summary>
+    private static string? RegisteredName(string id)
+    {
+        if (RegisteredNames.TryGetValue(id, out var known)) return known;
+        string? found = null;
+        try
+        {
+            using (var ids = Registry.CurrentUser.OpenSubKey(@"Software\Classes\AppUserModelId"))
+                foreach (var key in ids?.GetSubKeyNames() ?? Array.Empty<string>())
+                {
+                    if (!key.Equals(id, StringComparison.OrdinalIgnoreCase) && !key.EndsWith("-" + id, StringComparison.OrdinalIgnoreCase)) continue;
+                    using var k = ids!.OpenSubKey(key);
+                    if (k?.GetValue("DisplayName") is string d && d.Length > 0 && !d.StartsWith('@')) { found = d; break; }
+                }
+            if (found == null)
+                foreach (var hive in new[] { Registry.CurrentUser, Registry.LocalMachine })
+                {
+                    using var bar = hive.OpenSubKey(@"Software\Mozilla\Firefox\TaskBarIDs");
+                    foreach (var folder in bar?.GetValueNames() ?? Array.Empty<string>())
+                        if (string.Equals(bar!.GetValue(folder) as string, id, StringComparison.OrdinalIgnoreCase)) { found = Path.GetFileName(folder.TrimEnd('\\')); break; }
+                    if (found != null) break;
+                }
+        }
+        catch
+        {
+            // no access: the id stays as it is
+        }
+        if (found != null)
+        {
+            if (found.EndsWith(" Browser", StringComparison.OrdinalIgnoreCase)) found = found[..^8];
+            if (found.StartsWith("Mozilla ", StringComparison.OrdinalIgnoreCase)) found = found[8..];
+        }
+        return RegisteredNames[id] = found;
     }
 }
 

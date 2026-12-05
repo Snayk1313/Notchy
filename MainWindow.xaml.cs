@@ -78,6 +78,8 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        // (every picture on the island shrinks smoothly: icons and covers are read big, and WPF's default shrinks them jagged)
+        RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.HighQuality);
 
         _media = new MediaService(Dispatcher);
         _media.MediaChanged += OnMediaChanged;
@@ -103,6 +105,7 @@ public partial class MainWindow : Window
 
         Island.SizeChanged += (_, _) => { UpdateIslandShape(); UpdatePodPosition(); };
         InitFileSelect();
+        InitShelfActions();
         InitAlarmHint();
         InitExtras();
         InitChat();
@@ -110,6 +113,7 @@ public partial class MainWindow : Window
         InitFace();
         InitAudioOut();
         InitUpdates();
+        InitHomeCards();
         InitCardGlow();
         InitCardTilt();
         InitArtTilt();
@@ -180,7 +184,25 @@ public partial class MainWindow : Window
             }
         };
 
-        Microsoft.Win32.SystemEvents.DisplaySettingsChanged += (_, _) => Dispatcher.InvokeAsync(PositionWindow);
+        // the screen changed (resolution, scale, a driver update blinking it): placed again now and as it settles; and
+        // every 2 s a look that it's still where it should be (whatever moved it)
+        Microsoft.Win32.SystemEvents.DisplaySettingsChanged += (_, _) => Dispatcher.InvokeAsync(() =>
+        {
+            PositionWindow();
+            foreach (int ms in new[] { 400, 1500, 4000 })
+            {
+                var again = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) };
+                again.Tick += (_, _) => { again.Stop(); PositionWindow(); };
+                again.Start();
+            }
+        });
+        var keepPlaced = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+        keepPlaced.Tick += (_, _) =>
+        {
+            var (left, top) = WindowPlace();
+            if (Math.Abs(Left - left) > 0.5 || Math.Abs(Top - top) > 0.5) PositionWindow();
+        };
+        keepPlaced.Start();
     }
 
     protected override void OnSourceInitialized(EventArgs e)
@@ -188,19 +210,43 @@ public partial class MainWindow : Window
         base.OnSourceInitialized(e);
         _hwnd = new WindowInteropHelper(this).Handle;
         Native.MakeOverlayWindow(_hwnd);
+#if DEBUG
+        if (Environment.GetEnvironmentVariable("NOTCHY_RENDER") == "cpu") SetCpuRender(true);
+#endif
     }
 
     private void PositionWindow()
     {
+        var (left, top) = WindowPlace();
+        Left = left;
+        Top = top;
+    }
+
+    /// <summary>Where the window goes: centred at the top of the main screen, or by its side.</summary>
+    private (double left, double top) WindowPlace()
+    {
         if (OnSide)
         {
-            var wa = SystemParameters.WorkArea;
-            Left = PlaceRight ? wa.Right - Width : wa.Left;
-            Top = SideWindowTop();
-            return;
+            var wa = PrimaryWorkArea;
+            return (PlaceRight ? wa.Right - Width : wa.Left, SideWindowTop());
         }
-        Left = (SystemParameters.PrimaryScreenWidth - Width) / 2;
-        Top = 0;
+        var screen = PrimaryScreenArea;
+        return (screen.Left + (screen.Width - Width) / 2, screen.Top);
+    }
+
+    /// <summary>
+    /// The main screen, asked of Windows each time and turned into the island's units (WPF's own copy, read the moment
+    /// the screen changes, can still hold the old size: after a video driver update the island stayed off centre).
+    /// </summary>
+    private Rect PrimaryScreenArea => ScreenRect(Native.PrimaryScreen()?.screen) ?? new Rect(0, 0, SystemParameters.PrimaryScreenWidth, SystemParameters.PrimaryScreenHeight);
+
+    private Rect PrimaryWorkArea => ScreenRect(Native.PrimaryScreen()?.work) ?? SystemParameters.WorkArea;
+
+    private Rect? ScreenRect(Native.RECT? r)
+    {
+        if (r is not { } px) return null;
+        var dpi = VisualTreeHelper.GetDpi(this);
+        return new Rect(px.Left / dpi.DpiScaleX, px.Top / dpi.DpiScaleY, (px.Right - px.Left) / dpi.DpiScaleX, (px.Bottom - px.Top) / dpi.DpiScaleY);
     }
 
     private double Dur(double ms) => ms * S.SpeedFactor;
@@ -222,6 +268,14 @@ public partial class MainWindow : Window
     // =====================================================================================
     // settings / language
     // =====================================================================================
+
+    /// <summary>The island coming back on top (every few seconds) would leave an open tooltip under it: tips go back above.</summary>
+    private void RaiseOpenTips()
+    {
+        foreach (PresentationSource s in PresentationSource.CurrentSources)
+            if (s is System.Windows.Interop.HwndSource h && h.Handle != _hwnd && h.RootVisual?.GetType().Name == "PopupRoot") // (WPF's popup host: tips)
+                Native.BringToTopmost(h.Handle);
+    }
 
     private void ApplySettings()
     {
@@ -331,7 +385,6 @@ public partial class MainWindow : Window
         ringing |= _noticeShown != null && _transient == CompactMode.Notice && DateTime.UtcNow < _transientUntil;
         ringing |= CalNoticeHolds;
         if (_forcedState is { } forced) next = forced;
-        else if (!ringing && WheelVolumeHolds) next = IslandState.Volume; // (Shift + wheel on the open island: the bar, for a moment)
         else if (!ringing && _hoverActive && !FullscreenHidesIsland || _clickOpened && !FullscreenHidesIsland || _holdOpenAfterPill || _menu.IsOpen || _devicesMenuOpen?.IsOpen == true || _dragOver || _lassoing || ChatKeepsOpen || ClipKeepsOpen) next = IslandState.Expanded;
         else if (!ringing && DateTime.UtcNow < _volumeOsdUntil || !ringing && (_state == IslandState.Volume && (_volHover || _outMenuOpen?.IsOpen == true)))
             next = IslandState.Volume;
@@ -360,10 +413,13 @@ public partial class MainWindow : Window
         IslandState.Idle => new Size(IdleWidth, 30),
         IslandState.Volume => LevelSize(),
         IslandState.Expanded => new Size(480 + (OnSide ? RailWidth : 0), ExpandedHeight(_subOpen ? SubPageHeight : TabHeight(_tab))),
-        _ => new Size(CompactWidth(_compactMode), _compactMode == CompactMode.TimerRing ? RingHeight : _compactMode == CompactMode.Notice ? NoticeHeight : _compactMode == CompactMode.CalNotice ? CalNoticeHeight : IsTransferMode(_compactMode) ? TransferHeight : 34)
+        _ => new Size(CompactWidth(_compactMode), _compactMode == CompactMode.TimerRing ? RingHeight : _compactMode == CompactMode.Notice ? NoticeCardHeight : _compactMode == CompactMode.CalNotice ? CalNoticeHeight : IsTransferMode(_compactMode) ? TransferHeight : 34)
     };
 
-    private double TabHeight(Tab t) => 34 + 40 + 2 + t switch
+    /// <summary>At the top every tab is this tall (3.0: one size, the empty Chat's); on a side the pages keep their own heights.</summary>
+    private const double TopPageHeight = 214;
+
+    private double TabHeight(Tab t) => 34 + 40 + 2 + (!OnSide ? TopPageHeight : t switch
     {
         Tab.Home => 118,
         Tab.Claude => 150,
@@ -376,14 +432,14 @@ public partial class MainWindow : Window
         Tab.News => 186,
         Tab.Chat => ChatContentHeight,
         _ => 128
-    };
+    });
 
     private double CompactWidth(CompactMode m) => m switch
     {
         CompactMode.Music => _musicCompactWidth,
-        CompactMode.MusicPaused => 300,
+        CompactMode.MusicPaused => 300 + CompactMoonExtra(m),
         CompactMode.Claude or CompactMode.ClaudeDone or CompactMode.ClaudeAttention => ClaudeIslandWidth,
-        CompactMode.Focus or CompactMode.Timer => 190,
+        CompactMode.Focus or CompactMode.Timer => 190 + CompactMoonExtra(m),
         CompactMode.TimerRing => RingWidth,
         CompactMode.Buds or CompactMode.BudsLow => BudsWidth,
         CompactMode.BudsOff => BudsOffWidth,
@@ -417,7 +473,7 @@ public partial class MainWindow : Window
             System.IO.File.AppendAllText(System.IO.Path.Combine(AppSettings.Folder, "debug.log"), $"{DateTime.Now:HH:mm:ss.fff} {prev} -> {state}" + Environment.NewLine);
 #endif
 
-        if (prev == IslandState.Expanded && !expanding) ResetFileSelection();
+        if (prev == IslandState.Expanded && !expanding) { ResetFileSelection(); ExitWidgetEdit(); }
         if (expanding && prev != IslandState.Expanded)
         {
             Tab target;
@@ -431,7 +487,6 @@ public partial class MainWindow : Window
             else if (S.TransferProgress && _compactMode == CompactMode.Transfer && ActiveTransfer?.Kind == TransferKind.Download)
                 target = Tab.Downloads;
             else if (_claude.Active?.NeedsAttention == true) target = Tab.Claude;
-            else if (_returnTab is Tab back) target = back; // (back from the volume bar: the tab it was on)
             else if (_userTab is Tab ut && (ut != Tab.Shelf || S.ShelfEnabled)) target = ut;
             else target = SmartTab();
             // back within a moment: the page it was on (notifications, calendar…) is still there; later, the tab as usual
@@ -439,7 +494,6 @@ public partial class MainWindow : Window
             _podOpenRequest = false;
             _dlOpenRequest = false;
             _shelfUnseen = false;
-            _returnTab = null;
             if (!backToPage && !_reapplyingState)
             {
                 if (!_dragOver) SelectTab(target, animate: false); // (closes the page left open)
@@ -549,11 +603,14 @@ public partial class MainWindow : Window
     private void Fade(UIElement panel, bool visible)
     {
         panel.IsHitTestVisible = visible;
-        panel.BeginAnimation(OpacityProperty, new DoubleAnimation(visible ? 1 : 0,
-            TimeSpan.FromMilliseconds(Dur(visible ? 240 : 90)))
+        if (visible) panel.Visibility = Visibility.Visible;
+        var fade = new DoubleAnimation(visible ? 1 : 0, TimeSpan.FromMilliseconds(Dur(visible ? 240 : 90)))
         {
             BeginTime = TimeSpan.FromMilliseconds(Dur(visible ? 110 : 0))
-        });
+        };
+        // gone, not just see-through: WPF still works on what's inside a transparent panel (and its loops keep going)
+        if (!visible) fade.Completed += (_, _) => { if (!panel.IsHitTestVisible) panel.Visibility = Visibility.Hidden; };
+        panel.BeginAnimation(OpacityProperty, fade);
     }
 
     private void UpdateIslandShape()
@@ -599,11 +656,11 @@ public partial class MainWindow : Window
     private void StartSpinners()
     {
         var spin = new DoubleAnimation(0, 360, TimeSpan.FromSeconds(2.4)) { RepeatBehavior = RepeatBehavior.Forever };
-        ClaudeSpin.BeginAnimation(RotateTransform.AngleProperty, spin);
+        LoopWhileVisible(CompactClaudeGlyph, ClaudeSpin, RotateTransform.AngleProperty, spin);
 
         var pulse = new DoubleAnimation(1, 0.25, TimeSpan.FromSeconds(0.8)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever };
-        CompactAlertDot.BeginAnimation(OpacityProperty, pulse);
-        HeaderClaudeDot.BeginAnimation(OpacityProperty, pulse);
+        LoopWhileVisible(CompactAlertDot, CompactAlertDot, OpacityProperty, pulse);
+        LoopWhileVisible(HeaderClaudeDot, HeaderClaudeDot, OpacityProperty, pulse);
     }
 
     /// <summary>Eyes glance around now and then.</summary>
@@ -681,10 +738,12 @@ public partial class MainWindow : Window
         if (_slowTick && _tick % 30 == 0) PollTransfers();
         UpdateTransferLight();
         UpdateClaudeFace();
+        UpdateChatLight();
         if (_slowTick && _tick % 15 == 0 && IsTransferMode(_compactMode)) UpdateTransferPanel();
         UpdateTransferEyes();
         UpdateEyeTrip();
         UpdateShelfFace();
+        UpdateClipEmpty();
         UpdateClipLight();
         UpdateNavActivity();
         UpdateFocusFrame();
@@ -702,8 +761,13 @@ public partial class MainWindow : Window
             _media.PickSession();
             _audio.EnsureDevice();
             UpdateOutputIcon();
-            if (_hwnd != IntPtr.Zero && !_menu.IsOpen && _devicesMenuOpen?.IsOpen != true && _outMenuOpen?.IsOpen != true) Native.BringToTopmost(_hwnd);
+            if (_hwnd != IntPtr.Zero && !_menu.IsOpen && _devicesMenuOpen?.IsOpen != true && _outMenuOpen?.IsOpen != true)
+            {
+                Native.BringToTopmost(_hwnd);
+                RaiseOpenTips();
+            }
         }
+        SyncShelfKeys();
 
         UpdateState();
         PaceLoop();
@@ -737,7 +801,8 @@ public partial class MainWindow : Window
 
     private void CheckFullscreen()
     {
-        if (_hwnd == IntPtr.Zero || !S.GameMode) return;
+        // (prints: whatever is full screen on your PC right now must not hide the island being tested; the full-screen tests fake it)
+        if (_hwnd == IntPtr.Zero || !S.GameMode || App.IsSnapshot) return;
         bool fullscreen = Native.IsForegroundFullscreen(_hwnd);
         if (fullscreen != _hiddenForFullscreen) SetFullscreen(fullscreen);
     }
@@ -779,7 +844,7 @@ public partial class MainWindow : Window
         {
             FontSize = 11.5,
             FontWeight = FontWeights.SemiBold,
-            Margin = new Thickness(6, 0, 0, 0),
+            Padding = new Thickness(6, 0, 0, 0), // (inside its width: it opens from nothing, gap included)
             VerticalAlignment = VerticalAlignment.Center,
             Visibility = Visibility.Collapsed
         };
@@ -827,6 +892,7 @@ public partial class MainWindow : Window
     {
         CloseSubPage(animate: false);
         SetMoreOpen(false);
+        if (tab != Tab.Home) ExitWidgetEdit();
         var old = _tab;
         if (old != tab) ResetFileSelection();
         _tab = tab;
@@ -840,7 +906,8 @@ public partial class MainWindow : Window
         foreach (var (t, (button, label)) in _nav)
         {
             bool sel = t == tab;
-            label.Visibility = sel && !OnSide ? Visibility.Visible : Visibility.Collapsed; // (the column of tabs on a side: icons only)
+            // (icons only, at the top too: the header already says which tab it is, and the icons never move under the mouse)
+            NavLabel(label, sel && !OnSide && NavNames, animate && old != tab && _state == IslandState.Expanded && !OnSide);
             button.Foreground = sel ? new SolidColorBrush(TabColor(t)) : (Brush)new SolidColorBrush(Color.FromArgb(0x8C, 255, 255, 255));
         }
 
@@ -941,6 +1008,83 @@ public partial class MainWindow : Window
         ApplyGlowEffects();
     }
 
+    /// <summary>
+    /// A tab's name in the row of tabs: it opens from nothing (a little spring), pushing the icons beside it along, and
+    /// the one left closes at the same time; without animation it's just there or not.
+    /// </summary>
+    // 3.0: the tab's name in the row of tabs (opening, pushing the icons along) - off: quick clicks lost their target
+    private const bool NavNames = false;
+
+    private void NavLabel(TextBlock label, bool show, bool animate)
+    {
+        if (!animate)
+        {
+            label.BeginAnimation(WidthProperty, null);
+            label.BeginAnimation(OpacityProperty, null);
+            label.Width = double.NaN;
+            label.Opacity = 1;
+            label.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+            return;
+        }
+        bool Shown() => _nav.TryGetValue(_tab, out var n) && n.label == label && !OnSide;
+        if (show)
+        {
+            label.BeginAnimation(WidthProperty, null);
+            label.Width = double.NaN;
+            label.Visibility = Visibility.Visible;
+            label.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            double from = label.ActualWidth > 0 && label.Opacity > 0.05 ? label.ActualWidth : 0; // (coming back while closing: from where it is)
+            var grow = new DoubleAnimation(from, label.DesiredSize.Width, TimeSpan.FromMilliseconds(Dur(360)))
+            {
+                EasingFunction = new BackEase { Amplitude = 0.25, EasingMode = EasingMode.EaseOut }
+            };
+            grow.Completed += (_, _) =>
+            {
+                if (!Shown()) return;
+                label.BeginAnimation(WidthProperty, null);
+                label.Width = double.NaN; // (its own size again: a new language's word fits)
+            };
+            label.BeginAnimation(WidthProperty, grow);
+            label.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(Dur(240))) { BeginTime = TimeSpan.FromMilliseconds(Dur(60)) });
+        }
+        else if (label.Visibility == Visibility.Visible)
+        {
+            var shrink = new DoubleAnimation(label.ActualWidth, 0, TimeSpan.FromMilliseconds(Dur(280))) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseInOut } };
+            shrink.Completed += (_, _) =>
+            {
+                if (Shown()) return;
+                label.Visibility = Visibility.Collapsed;
+                label.BeginAnimation(WidthProperty, null);
+                label.Width = double.NaN;
+            };
+            label.BeginAnimation(WidthProperty, shrink);
+            label.BeginAnimation(OpacityProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(Dur(150))));
+        }
+    }
+
+    // the highlight follows the chosen tab's button every frame while the names open and close (its own move would
+    // aim at where the button ends up and miss it on the way)
+    private double _pillFollowUntil, _pillStart, _pillFromX, _pillFromW;
+    private Tab _pillTab;
+    private bool _pillFollowing;
+
+    private void FollowNavPill(object? sender, EventArgs e)
+    {
+        // (the tab this slide aims at, not the current one: a tab picked a moment later starts its own slide, from here)
+        if (AnimNow > _pillFollowUntil || OnSide || !_nav.TryGetValue(_pillTab, out var nav) || nav.button.ActualWidth <= 0)
+        {
+            CompositionTarget.Rendering -= FollowNavPill;
+            _pillFollowing = false;
+            return;
+        }
+        // from where it was to the button (which is still moving), along an ease-out with a touch of spring
+        var p = nav.button.TranslatePoint(new Point(0, 0), NavBar);
+        double k = Math.Clamp((AnimNow - _pillStart) / Math.Max(0.001, _pillFollowUntil - _pillStart - 0.06), 0, 1);
+        double eased = new BackEase { Amplitude = 0.3, EasingMode = EasingMode.EaseOut }.Ease(k);
+        NavPillX.X = _pillFromX + (p.X - _pillFromX) * eased;
+        NavPill.Width = _pillFromW + (nav.button.ActualWidth - _pillFromW) * eased;
+    }
+
     private void MoveNavPill(bool animate)
     {
         if (!_nav.TryGetValue(_tab, out var nav)) return;
@@ -973,10 +1117,22 @@ public partial class MainWindow : Window
             NavPill.Width = w;
             return;
         }
-        var ease = new BackEase { Amplitude = 0.3, EasingMode = EasingMode.EaseOut };
-        var d = TimeSpan.FromMilliseconds(Dur(380));
-        NavPillX.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(x, d) { EasingFunction = ease });
-        NavPill.BeginAnimation(WidthProperty, new DoubleAnimation(w, d) { EasingFunction = ease });
+        // (it rides along with the button while the names open and close)
+        // (from where it shows now: a tab picked while it's still moving goes on from there)
+        _pillFromX = NavPillX.X;
+        _pillFromW = NavPill.ActualWidth > 0 ? NavPill.ActualWidth : w;
+        NavPillX.BeginAnimation(TranslateTransform.XProperty, null);
+        NavPill.BeginAnimation(WidthProperty, null);
+        NavPillX.X = _pillFromX;
+        NavPill.Width = _pillFromW;
+        _pillStart = AnimNow;
+        _pillTab = _tab;
+        _pillFollowUntil = AnimNow + Dur(460) / 1000;
+        if (!_pillFollowing)
+        {
+            _pillFollowing = true;
+            CompositionTarget.Rendering += FollowNavPill;
+        }
     }
 
     private Color TabColor(Tab t) => t switch
@@ -1006,16 +1162,17 @@ public partial class MainWindow : Window
             Tab.Chat => ("Notchy", " Chat"),
             Tab.News => (Loc.T("news.title"), " " + WhatsNew.Version),
             Tab.Clock => ("", Loc.T("tab.clock")), // (on a side: a plain title, the Timer and the Alarmes are both on the page)
-            _ => ("Notchy", "")
+            _ => ("Not", "chy") // (the home: the name itself, its second half lit like the other tabs' titles)
         };
         // Relógio at the top: "Timer · Alarmes" in place of the title, it switches between them (MainWindow.Clock.cs)
-        bool clock = _tab == Tab.Clock && !OnSide;
+        bool clock = _tab == Tab.Clock; // (3.0: "Timer · Alarmes" on a side too)
         ((FrameworkElement)HeaderA.Parent).Visibility = clock ? Visibility.Collapsed : Visibility.Visible;
         _clockHeader.Visibility = clock ? Visibility.Visible : Visibility.Collapsed;
         if (clock) UpdateClockHeader();
         HeaderA.Text = a;
         HeaderB.Text = HeaderBGlow.Text = b;
-        HeaderB.Foreground = HeaderBGlow.Foreground = new SolidColorBrush(TabColor(_tab));
+        UpdateWidgetPencil();
+        HeaderB.Foreground = HeaderBGlow.Foreground = new SolidColorBrush(_tab == Tab.Home ? Color.FromRgb(0xFF, 0xB0, 0x60) : TabColor(_tab));
         if (_subOpen)
         {
             // a sub-page has its own "‹ title"
@@ -1214,9 +1371,21 @@ public partial class MainWindow : Window
     {
         if (text == _compactShown) return;
         _compactShown = text;
-        CompactText.Text = text;
+        CapSideTitle();
+        SetEmojiText(CompactText, text); // (a lyric line or a song's name: emojis in colour)
         SlideIn(CompactText);
         FitCompactText();
+    }
+
+    /// <summary>
+    /// On a side the pill grows with its text: a song's (or a video's) name stops at 3 lines with "…". A lyric line is
+    /// never cut, it always shows whole.
+    /// </summary>
+    private void CapSideTitle()
+    {
+        bool cap = OnSide && _compactMode == CompactMode.Music && _compactShown.Length > 0 && _compactShown == _musicTitleText;
+        CompactText.MaxHeight = cap ? Math.Ceiling(3 * CompactText.FontSize * CompactText.FontFamily.LineSpacing) + 1 : double.PositiveInfinity;
+        CompactText.TextTrimming = cap ? TextTrimming.CharacterEllipsis : TextTrimming.None;
     }
 
     // ---- long lyric lines: grow the island, then slide the text if it still doesn't fit
@@ -1239,7 +1408,7 @@ public partial class MainWindow : Window
             if (_state == IslandState.Compact) AnimateIslandSize(TargetSize(IslandState.Compact), bigMove: false);
             return;
         }
-        double textW = MeasureText(CompactText, CompactText.Text);
+        double textW = MeasureText(CompactText, ShownText(CompactText));
         // everything around the text in the music layout: margins, cover art, visualizer
         double musicChrome = 16 + 22 + 20 + 28 + 14 + 10 + CompactAlarmExtra;
 
@@ -1268,12 +1437,12 @@ public partial class MainWindow : Window
             anim.KeyFrames.Add(new EasingDoubleKeyFrame(-overflow, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(1.4 + slide)), ease));
             anim.KeyFrames.Add(new DiscreteDoubleKeyFrame(-overflow, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(2.8 + slide))));
             anim.KeyFrames.Add(new EasingDoubleKeyFrame(0, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(3.5 + slide)), ease));
-            tt.BeginAnimation(TranslateTransform.XProperty, anim);
+            LoopWhileVisible(CompactText, tt, TranslateTransform.XProperty, anim);
         }
         else
         {
             CompactTextHost.HorizontalAlignment = HorizontalAlignment.Center;
-            tt.BeginAnimation(TranslateTransform.XProperty, null);
+            LoopWhileVisible(CompactText, tt, TranslateTransform.XProperty, null);
             tt.X = 0;
         }
     }
@@ -1284,7 +1453,7 @@ public partial class MainWindow : Window
         bool two = MeasureText(LyricCurrent, LyricCurrent.Text) > 440 - 2;
         if (two == _lyricTwoLines) return;
         _lyricTwoLines = two;
-        MusicTab.Height = 186 + (two ? LyricExtraHeight : 0);
+        MusicTab.Height = TabHeight(Tab.Music) - 76;
         if (_state == IslandState.Expanded && _tab == Tab.Music)
             AnimateIslandSize(TargetSize(IslandState.Expanded), bigMove: false);
     }
@@ -1312,7 +1481,7 @@ public partial class MainWindow : Window
         SourceButton.Visibility = _media.HasSession ? Visibility.Visible : Visibility.Collapsed;
 
         SwapText(HomeMusicTitle, has ? _media.Title : Loc.T("music.nothing.short"));
-        HomeMusicSub.Text = has ? (_media.IsPlaying ? _media.Artist : Loc.T("music.paused")) : "—";
+        SetEmojiText(HomeMusicSub, has ? (_media.IsPlaying ? _media.Artist : Loc.T("music.paused")) : "—");
         HomeMusicPlay.Visibility = _media.HasSession ? Visibility.Visible : Visibility.Collapsed;
 
         Brush art = _media.Art != null
@@ -1325,6 +1494,7 @@ public partial class MainWindow : Window
         SwapArt(HomeMusicArt, _media.Art != null ? art : new SolidColorBrush(Color.FromArgb(0x33, 255, 255, 255)), newArt);
 
         SetMusicAccent(_media.ArtColor ?? ColorUtil.Fallback);
+        if (has && _media.Art == null) _ = FillArtFromSpotifyAsync(); // (Windows gave no cover: Spotify's own, if it's Spotify)
         if (_spTimer != null)
         {
             UpdateSpotifyControls();
@@ -1349,7 +1519,7 @@ public partial class MainWindow : Window
         SwapGlyph(HomeMusicPlay, glyph);
         UpdateEyeColor();
         bool has = _media.HasSession && !string.IsNullOrEmpty(_media.Title);
-        HomeMusicSub.Text = has ? (_media.IsPlaying ? _media.Artist : Loc.T("music.paused")) : "—";
+        SetEmojiText(HomeMusicSub, has ? (_media.IsPlaying ? _media.Artist : Loc.T("music.paused")) : "—");
         UpdateState();
     }
 
@@ -1478,6 +1648,11 @@ public partial class MainWindow : Window
             if (_compactMode == CompactMode.Music) ShowCompactFace(instrumental && !_islandFaceBlocked);
         }
 
+        // no lyrics for this song (or lyrics off): the cover takes their room, a poster (while still searching, the usual layout)
+        bool poster = has && (!S.LyricsEnabled || _lines == null && !_lyricsLoading);
+        if (poster != _musicPoster) SetMusicPoster(poster, animate: _state == IslandState.Expanded && _tab == Tab.Music);
+        if (poster) _posterNote!.Text = Loc.T(S.LyricsEnabled ? "lyrics.none.short" : "lyrics.off");
+
         LyricNext.Text = next;
         if (current != _lyricShown)
         {
@@ -1496,6 +1671,36 @@ public partial class MainWindow : Window
     // =====================================================================================
     // Claude
     // =====================================================================================
+
+    // ---- a song without lyrics: the cover grows into the lyrics' room ("pôster"), a small note under the artist
+    private bool _musicPoster;
+    private TextBlock? _posterNote;
+    private const double PosterArt = 150, NormalArt = 96, NormalArtRow = 106;
+
+    private void SetMusicPoster(bool on, bool animate)
+    {
+        _musicPoster = on;
+        if (_posterNote == null && TitleText.Parent is StackPanel texts)
+        {
+            _posterNote = new TextBlock { FontSize = 11.5, Foreground = new SolidColorBrush(Color.FromArgb(0x77, 255, 255, 255)), Margin = new Thickness(0, 10, 0, 0), Visibility = Visibility.Collapsed };
+            texts.Children.Add(_posterNote);
+        }
+        var lyrics = (FrameworkElement)LyricCurrent.Parent;
+        // the art row takes the lyrics' row (the page keeps its height: the bar and the buttons stay where they are)
+        double room = MusicTab.ActualHeight > 0 ? MusicTab.ActualHeight : MusicTab.Height;
+        double artRow = on && room > 0 ? Math.Max(NormalArtRow, room - MusicTab.RowDefinitions[2].Height.Value - MusicTab.RowDefinitions[3].Height.Value) : NormalArtRow;
+        double art = on ? Math.Min(PosterArt, artRow - 8) : NormalArt;
+        MusicTab.RowDefinitions[0].Height = new GridLength(artRow);
+        lyrics.Visibility = on ? Visibility.Collapsed : Visibility.Visible;
+        _posterNote!.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+        TitleText.FontSize = on ? 24 : 20;
+        ExpandedArt.CornerRadius = new CornerRadius(on ? 18 : 14);
+        var time = TimeSpan.FromMilliseconds(animate ? Dur(380) : 0);
+        var ease = new BackEase { Amplitude = 0.3, EasingMode = EasingMode.EaseOut };
+        foreach (var dp in new[] { WidthProperty, HeightProperty })
+            ExpandedArt.BeginAnimation(dp, animate ? new DoubleAnimation(art, time) { EasingFunction = ease } : null);
+        if (!animate) ExpandedArt.Width = ExpandedArt.Height = art;
+    }
 
     private void BuildSteps()
     {
@@ -1637,7 +1842,7 @@ public partial class MainWindow : Window
                     TextWrapping = TextWrapping.Wrap
                 });
             }
-            foreach (var job in _claude.Recent.GetRange(0, Math.Min(OnSide ? 7 : 3, _claude.Recent.Count))) // (standing: room for more)
+            foreach (var job in _claude.Recent.GetRange(0, Math.Min(5, _claude.Recent.Count))) // (3.0: the same 5 at the top and on a side)
                 ClaudeRecentList.Children.Add(RecentRow(job));
             UpdateClaudeWeek();
             return;
@@ -1647,6 +1852,7 @@ public partial class MainWindow : Window
         ClaudeStatus.Text = ClaudeLongStatus(c);
         ClaudeStatus.Foreground = c.NeedsAttention ? (Brush)FindResource("ClaudeOrange") : new SolidColorBrush(Color.FromArgb(0xB3, 255, 255, 255));
         UpdateClaudeTimer();
+        UpdateClaudeRing(c);
 
         // open where the session lives; a question waiting for permission takes the right side
         ClaudeOpenText.Text = Loc.T("claude.open");
@@ -1688,14 +1894,9 @@ public partial class MainWindow : Window
                 ? new SolidColorBrush(Color.FromRgb(0x5E, 0xD6, 0x7D))
                 : Brushes.White;
             if (phases[i] == ClaudePhase.Done && seen) Glow(_stepFills[i], Color.FromRgb(0x5E, 0xD6, 0x7D)); else NoGlow(_stepFills[i]);
-            if (current)
-                _stepFills[i].BeginAnimation(OpacityProperty,
-                    new DoubleAnimation(1, 0.45, TimeSpan.FromSeconds(0.7)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever });
-            else
-            {
-                _stepFills[i].BeginAnimation(OpacityProperty, null);
-                _stepFills[i].Opacity = 1;
-            }
+            LoopWhileVisible(_stepFills[i], _stepFills[i], OpacityProperty,
+                current ? new DoubleAnimation(1, 0.45, TimeSpan.FromSeconds(0.7)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever } : null);
+            if (!current) _stepFills[i].Opacity = 1;
             _stepLabels[i].Foreground = new SolidColorBrush(current || seen ? Colors.White : Color.FromArgb(0x66, 255, 255, 255));
         }
     }
@@ -1878,6 +2079,7 @@ public partial class MainWindow : Window
 
     private void UpdateHomeLive()
     {
+        UpdateExtraCards();
         var c = _claude.Active;
         if (c is { IsWorking: true })
         {
@@ -1933,8 +2135,15 @@ public partial class MainWindow : Window
             am = mute;
         }
         if (!VolumeSlider.IsDragging) VolumeSlider.Value = am ? 0 : av;
-        MuteButton.Content = VolumeGlyph(av, am);
+        SetMuteGlyph(av, am);
         MuteButton.ToolTip = appVol ? Loc.F("music.appvolume", _media.SourceName) : null;
+    }
+
+    /// <summary>The Music tab's speaker icon, swapped only when it changes (a new content rebuilds the button and redraws the island ~5 times a second).</summary>
+    private void SetMuteGlyph(float vol, bool mute)
+    {
+        string glyph = VolumeGlyph(vol, mute);
+        if (MuteButton.Content as string != glyph) MuteButton.Content = glyph;
     }
 
     private static string VolumeGlyph(float vol, bool mute) =>
@@ -2021,6 +2230,12 @@ public partial class MainWindow : Window
 
     private void Island_MouseLeave(object sender, MouseEventArgs e)
     {
+        if (_ignoreHoverTillLeave)
+        {
+            // off the island after opening a notification: back on it is on purpose, it opens right away
+            _ignoreHoverTillLeave = false;
+            _ignoreHoverUntil = DateTime.MinValue;
+        }
         if (_volHover)
         {
             _volHover = false;
@@ -2315,6 +2530,15 @@ public partial class MainWindow : Window
     {
         System.IO.Directory.CreateDirectory(folder);
         await Task.Delay(2500);
+        // the notifications' tests alone (quick): straight to them, without the tour of every tab and setting before
+        bool noticeTests = new[] { "NOTCHY_CHEVRONTEST", "NOTCHY_UNDOHERETEST", "NOTCHY_EMOJIMUSICTEST", "NOTCHY_BELLTEST", "NOTCHY_EMOJIPERFTEST", "NOTCHY_NOTIFCLEARTEST", "NOTCHY_TELEGRAMOPENTEST", "NOTCHY_TELEGRAMTWICETEST", "NOTCHY_BELLPERFTEST", "NOTCHY_STACKOPENTEST" }
+            .Any(v => Environment.GetEnvironmentVariable(v) == "1");
+        string? settingsOnly = null; // (set further down; declared here so the jump below skips no declaration)
+        if (noticeTests)
+        {
+            await Task.Delay(2500); // (the hello wave at start holds the island closed)
+            goto NoticeTests;
+        }
         // only Dispositivos with the real devices (quick): the first reading, the page, then a made-up low HyperX warning and its click
         if (Environment.GetEnvironmentVariable("NOTCHY_DEVREALTEST") == "1")
         {
@@ -2532,6 +2756,29 @@ public partial class MainWindow : Window
         }
         // only the header's right side at its fullest (quick): update ready, the music shortcut, a laptop battery, the bell, the
         // devices battery, the ••• pills and the sub-pages; top and right; logs anything that overlaps
+        // the tab title on each tab (quick): its real scale and font, and a print of it
+        if (Environment.GetEnvironmentVariable("NOTCHY_TITLEFONTTEST") == "1")
+        {
+            await Task.Delay(5000);
+            _forcedState = IslandState.Expanded; UpdateState(); await Task.Delay(900);
+            var log = new System.Text.StringBuilder();
+            foreach (var t in new[] { Tab.Home, Tab.Claude, Tab.Music, Tab.Shelf, Tab.Home })
+            {
+                SelectTab(t, false); await Task.Delay(900);
+                var m = HeaderA.TransformToAncestor(this).Transform(new Point(100, 0)) - HeaderA.TransformToAncestor(this).Transform(new Point(0, 0));
+                log.AppendLine($"{t}: '{HeaderA.Text}|{HeaderB.Text}' escala={m.X / 100:0.000} fonte={HeaderA.FontSize}/{HeaderB.FontSize} familia={HeaderA.FontFamily}/{HeaderB.FontFamily} peso={HeaderA.FontWeight}/{HeaderB.FontWeight} alt={HeaderA.ActualHeight:0.0}/{HeaderB.ActualHeight:0.0} y={HeaderA.TransformToAncestor(this).Transform(new Point(0, 0)).Y:0.0}/{HeaderB.TransformToAncestor(this).Transform(new Point(0, 0)).Y:0.0} modo={TextOptions.GetTextFormattingMode(HeaderA)}/{TextOptions.GetTextRenderingMode(HeaderA)}");
+                var tl = HeaderA.PointToScreen(new Point(-6, -6));
+                var r = new System.Drawing.Rectangle((int)tl.X, (int)tl.Y, 130, 32);
+                using var bmp = new System.Drawing.Bitmap(r.Width, r.Height);
+                using (var g = System.Drawing.Graphics.FromImage(bmp)) g.CopyFromScreen(r.Left, r.Top, 0, 0, bmp.Size);
+                using var big = new System.Drawing.Bitmap(r.Width * 4, r.Height * 4);
+                using (var g = System.Drawing.Graphics.FromImage(big)) { g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.NearestNeighbor; g.DrawImage(bmp, 0, 0, big.Width, big.Height); }
+                big.Save(System.IO.Path.Combine(folder, $"titulo-{log.ToString().Split('\n').Length - 1}-{t}.png"));
+            }
+            System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "titulo.txt"), log.ToString());
+            Application.Current.Shutdown();
+            return;
+        }
         if (Environment.GetEnvironmentVariable("NOTCHY_HEADERFITTEST") == "1")
         {
             var log = new System.Text.StringBuilder();
@@ -2541,7 +2788,8 @@ public partial class MainWindow : Window
             void Check(string tag)
             {
                 var parts = new List<(string, Rect)> { ("centro", B(_headerCenter)), ("titulo", B(_subHeader)), ("titulo-aba", B((FrameworkElement)HeaderA.Parent)) };
-                foreach (FrameworkElement c in right.Children) parts.Add((c == _devChip ? "bateria" : c == _bell ? "sino" : c == _headerWave ? "wave" : c == _updateButton || c is Panel pu && pu.Children.Contains(_updateButton) ? "atualizar" : c == BatteryText ? "bat-pc" : c == MoreButton ? "•••" : c == _moreChips ? "pilulas" : "?", B(c)));
+                // (the status capsule: its pieces, one by one)
+                foreach (var c in right.Children.Cast<FrameworkElement>().SelectMany(c => c is Border { Child: StackPanel sp } && sp.Children.Contains(_bell) ? sp.Children.Cast<FrameworkElement>() : new[] { c })) parts.Add((c == _devChip ? "bateria" : c == _bell ? "sino" : c == _headerWave ? "wave" : c == _updateButton || c is Panel pu && pu.Children.Contains(_updateButton) ? "atualizar" : c == BatteryText ? "bat-pc" : c == MoreButton ? "•••" : c == _moreChips ? "pilulas" : "?", B(c)));
                 parts.RemoveAll(p => p.Item2.IsEmpty);
                 var bad = new List<string>();
                 for (int i = 0; i < parts.Count; i++)
@@ -3327,29 +3575,202 @@ public partial class MainWindow : Window
             return;
         }
         // how long a spelling fix takes through the chat's own runner (the same prompt the button builds)
-        if (Environment.GetEnvironmentVariable("NOTCHY_CHATSPEEDTEST") == "1" && _geminiRunner != null)
+        // (=claude: through Claude Code, then a follow-up that must remember the fix)
+        if (Environment.GetEnvironmentVariable("NOTCHY_CHATSPEEDTEST") is "1" or "claude" && _geminiRunner != null)
         {
+            bool viaClaude = Environment.GetEnvironmentVariable("NOTCHY_CHATSPEEDTEST") == "claude";
+            IChatRunner runner = viaClaude ? _claudeRunner : _geminiRunner;
             var log = new System.Text.StringBuilder();
             await Task.Delay(3000);
             string sample = "But I can send you the cuts I've alredy made, did you finis the other video yet? I think we shuold talk tomorow.";
             string prompt = Loc.T("chat.p.spelling") + "\n\n" + Loc.T("chat.p.content") + " (Discord):\n<<<\n" + sample + "\n>>>";
-            for (int i = 1; i <= 3; i++)
+            for (int i = 1; i <= (viaClaude ? 4 : 3); i++)
             {
+                bool followUp = viaClaude && i == 4;
                 var done = new TaskCompletionSource<(string, bool)>();
                 void Got(string text, bool err) => done.TrySetResult((text, err));
-                _geminiRunner.Finished += Got;
+                long firstText = -1;
                 var clock = System.Diagnostics.Stopwatch.StartNew();
+                void First(string _) { if (firstText < 0) firstText = clock.ElapsedMilliseconds; }
+                runner.Finished += Got;
+                runner.TextChanged += First;
                 _geminiRunner.Quick = true;
-                _geminiRunner.Run(prompt, FreeSystemPrompt, false, null);
+                if (followUp) runner.Run("Quantas palavras você corrigiu na última mensagem?", SystemPrompt, true, null);
+                else runner.Run(prompt, viaClaude ? SystemPrompt : FreeSystemPrompt, false, null);
                 var finished = await Task.WhenAny(done.Task, Task.Delay(60000));
-                _geminiRunner.Finished -= Got;
+                runner.Finished -= Got;
+                runner.TextChanged -= First;
                 var (answer, error) = finished == done.Task ? done.Task.Result : ("(sem resposta em 60 s)", true);
-                log.AppendLine($"correção {i}: {clock.ElapsedMilliseconds} ms · erro={error} · {answer.Trim()}");
+                log.AppendLine($"{(followUp ? "seguinte" : "correção " + i)}: 1ª letra {firstText} ms · fim {clock.ElapsedMilliseconds} ms · erro={error} · {answer.Trim()}");
                 await Task.Delay(800);
             }
             System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "log.txt"), log.ToString());
             Application.Current.Shutdown();
             return;
+        }
+        // the chat's states for a design review, with no model called (NOTCHY_CHATCRITTEST)
+        // the card rising from the start screen to the answer, frame by frame (NOTCHY_CHATRISETEST)
+        if (Environment.GetEnvironmentVariable("NOTCHY_CHATRISETEST") == "1")
+        {
+            await Task.Delay(5000);
+            _forcedState = IslandState.Expanded; UpdateState();
+            SelectTab(Tab.Chat, false);
+            await Task.Delay(1000);
+            foreach (var (name, sample) in new[] { ("curto", "I'll let Dash know"), ("longo", "I will work on the next one in the meantime, but I can send you the cuts I've already made so you can check them before tomorrow.") })
+            {
+                SetContext(new CapturedText(sample, "Discord", IntPtr.Zero, false));
+                await ShotAsync(folder, $"{name}_00_inicio", 1500);
+                _lastAction = "spelling"; _lastQuestion = "";
+                UpdateAnswerHeader();
+                _answerText.Inlines.Clear();
+                SetThinking(true);
+                SetChatView(ChatView.Answer);
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                for (int f = 1; clock.ElapsedMilliseconds < 700; f++)
+                    await ShotAsync(folder, $"{name}_{f:00}_{clock.ElapsedMilliseconds:000}ms", 16);
+                await ShotAsync(folder, $"{name}_99_fim", 600);
+                // the same rise held still at each step (a live frame takes ~150 ms to grab)
+                foreach (double y in new[] { 36.0, 27, 18, 9 })
+                {
+                    _ansCardMove.BeginAnimation(TranslateTransform.YProperty, null);
+                    _ansCardMove.Y = y;
+                    await ShotAsync(folder, $"{name}_passo_y{y:00}", 50);
+                }
+                _ansCardMove.Y = 0;
+                NewChat();
+                await Task.Delay(800);
+            }
+            _forcedState = null;
+            Application.Current.Shutdown();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("NOTCHY_CHATCRITTEST") == "1")
+        {
+            await Task.Delay(5000);
+            _forcedState = IslandState.Expanded; UpdateState();
+            SelectTab(Tab.Chat, false);
+            await ShotAsync(folder, "c1_inicio", 1200);
+            FlashSub(Loc.T("chat.needctx"));
+            await ShotAsync(folder, "c2_sem_contexto", 400);
+            SetContext(new CapturedText("Oi, tudo bem? Amanhã a gente se fala sobre o projeto novo, tá bom? Abraço!", "Discord", IntPtr.Zero, true));
+            await ShotAsync(folder, "c3_contexto", 3000);
+            _lastAction = "explain"; _lastQuestion = "";
+            UpdateAnswerHeader();
+            _answerText.Inlines.Clear();
+            SetThinking(true);
+            SetChatView(ChatView.Answer);
+            await ShotAsync(folder, "c4_pensando", 900);
+            OnChatFinished("**Resumo:** é uma mensagem curta e amigável.\n\n- Cumprimenta a pessoa\n- Marca a conversa sobre o `projeto novo` para amanhã\n- Termina com um abraço", false);
+            await ShotAsync(folder, "c5_resposta", 900);
+            _lastAction = "ask"; _lastQuestion = "e como eu respondo de um jeito curto?";
+            UpdateAnswerHeader();
+            OnChatFinished("Algumas opções:\n- **Fechado, até amanhã!**\n- Combinado, falamos amanhã", false);
+            await ShotAsync(folder, "c5b_continuacao", 900);
+            _lastAction = "spelling";
+            _ctxText = new CapturedText("eu nao sei oque fazer amanha, voce pode me ajuda?", "WhatsApp", (IntPtr)1, true);
+            UpdateAnswerHeader();
+            OnChatFinished("Eu não sei o que fazer amanhã, você pode me ajudar?", false);
+            await ShotAsync(folder, "c6_correcao", 900);
+            _ctxText = null; _ctxImage = null;
+            _lastAction = "ask"; _lastQuestion = "qual a capital da austrália?";
+            UpdateAnswerHeader();
+            OnChatFinished(Loc.T("chat.err.noclaude"), true);
+            await ShotAsync(folder, "c7_erro", 900);
+            _chatInput.Clear();
+            OnChatFinished(Loc.T("chat.err.gnet"), true);
+            await ShotAsync(folder, "c8_erro_rede", 900);
+            _chatInput.Clear();
+            _forcedState = null;
+            Application.Current.Shutdown();
+            return;
+        }
+        // a post on X as the media's title (quick): cut to one line and ~80 letters; on a side at most 3 lines
+        if (Environment.GetEnvironmentVariable("NOTCHY_LONGTITLETEST") == "1")
+        {
+            var log = new System.Text.StringBuilder();
+            foreach (var t in new[] { "Mr. Brightside", "Bohemian Rhapsody - Remastered 2011", "Is this Minecraft? 🧱\nYes, made inside the game.", new string('a', 120), "Symphony No. 9 in D minor, Op. 125 \"Choral\": IV. Presto - Allegro assai - Allegro ma non tanto" })
+                log.AppendLine($"'{t.Replace("\n", "\\n")}' -> '{MediaService.CleanTitle(t)}'");
+            await Task.Delay(5000);
+            const string post = "Is this Minecraft? 🧱 Yes, made inside the game. Building a full 3D animation studio in Minecraft: IK/FK rig within your player! Multi-camera cuts, motion paths, volumetric spotlights and a real-time timeline. Change a light's color and the whole scene reacts live. Early test. — Captain Ahoy";
+            var place0 = S.Place;
+            foreach (var place in new[] { IslandPlace.Top, IslandPlace.Right, IslandPlace.Left })
+            {
+                S.Place = place;
+                ApplySettings();
+                _media.Fake(post, "Captain Ahoy", true);
+                await Task.Delay(2500);
+                var tl = Island.PointToScreen(new Point(0, 0));
+                var br = Island.PointToScreen(new Point(Island.ActualWidth, Island.ActualHeight));
+                var r = new System.Drawing.Rectangle((int)tl.X - 10, (int)tl.Y - 10, (int)(br.X - tl.X) + 20, (int)(br.Y - tl.Y) + 20);
+                using (var bmp = new System.Drawing.Bitmap(r.Width, r.Height))
+                {
+                    using (var g = System.Drawing.Graphics.FromImage(bmp)) g.CopyFromScreen(r.Left, r.Top, 0, 0, bmp.Size);
+                    bmp.Save(System.IO.Path.Combine(folder, $"titulo_{place}.png"));
+                }
+                log.AppendLine($"{place}: ilha {Island.ActualWidth:0}x{Island.ActualHeight:0} · texto '{ShownText(CompactText)}' · altura do texto {CompactText.ActualHeight:0}");
+                _media.Fake("Outra", "Teste", true); // (a new song each time: its name shows again)
+                await Task.Delay(400);
+            }
+            S.Place = place0;
+            ApplySettings();
+            System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "log.txt"), log.ToString());
+            Application.Current.Shutdown();
+            return;
+        }
+        // the Chat when Claude Code's sign-in ran out (quick): Claude Code's own error becomes the how-to, with Abrir configurações
+        if (Environment.GetEnvironmentVariable("NOTCHY_CHATLOGINERRTEST") == "1")
+        {
+            await Task.Delay(5000);
+            _forcedState = IslandState.Expanded; UpdateState();
+            SelectTab(Tab.Chat, false); await Task.Delay(900);
+            const string raw = "Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again, or use `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN for unattended jobs";
+            _lastAction = "ask"; _lastQuestion = "oi";
+            SetChatView(ChatView.Answer);
+            OnChatFinished(ClaudeRunner.IsLoginError(raw) ? Loc.T("chat.err.login") : raw, true);
+            await Task.Delay(1200);
+            var tl = Island.PointToScreen(new Point(0, 0));
+            var br = Island.PointToScreen(new Point(Island.ActualWidth, Island.ActualHeight));
+            var r = new System.Drawing.Rectangle((int)tl.X - 10, (int)tl.Y - 10, (int)(br.X - tl.X) + 20, (int)(br.Y - tl.Y) + 20);
+            using (var bmp = new System.Drawing.Bitmap(r.Width, r.Height))
+            {
+                using (var g = System.Drawing.Graphics.FromImage(bmp)) g.CopyFromScreen(r.Left, r.Top, 0, 0, bmp.Size);
+                bmp.Save(System.IO.Path.Combine(folder, "login_erro.png"));
+            }
+            System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "log.txt"), $"reconhecido={ClaudeRunner.IsLoginError(raw)} botaoConfig={_settingsButton.Visibility}");
+            _chatInput.Clear();
+            _forcedState = null;
+            Application.Current.Shutdown();
+            return;
+        }
+        // text typed in the chat's box, then Corrigir ortografia (quick): the button fixes what was typed
+        if (Environment.GetEnvironmentVariable("NOTCHY_CHATTYPEDTEST") == "1")
+        {
+            var log = new System.Text.StringBuilder();
+            await Task.Delay(5000);
+            _forcedState = IslandState.Expanded; UpdateState();
+            SelectTab(Tab.Chat, false); await Task.Delay(900);
+            _chatInput.Text = "eu nao sei oque fazer amanha, voce pode me ajuda?";
+            await Task.Delay(300);
+            Grab("1_digitado");
+            RunChatAction("spelling", "");
+            await Task.Delay(1500);
+            for (int i = 0; i < 60 && _runner!.Busy; i++) await Task.Delay(500);
+            await Task.Delay(800);
+            log.AppendLine($"contexto='{_ctxText?.Text}' caixa='{_chatInput.Text}' rótulo='{_answerLabel.Text}' resposta='{_answer.Trim()}'");
+            Grab("2_corrigido");
+            System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "log.txt"), log.ToString());
+            _forcedState = null;
+            Application.Current.Shutdown();
+            return;
+            void Grab(string name)
+            {
+                var tl = Island.PointToScreen(new Point(0, 0));
+                var br = Island.PointToScreen(new Point(Island.ActualWidth, Island.ActualHeight));
+                var r = new System.Drawing.Rectangle((int)tl.X - 10, (int)tl.Y - 10, (int)(br.X - tl.X) + 20, (int)(br.Y - tl.Y) + 20);
+                using var bmp = new System.Drawing.Bitmap(r.Width, r.Height);
+                using (var g = System.Drawing.Graphics.FromImage(bmp)) g.CopyFromScreen(r.Left, r.Top, 0, 0, bmp.Size);
+                bmp.Save(System.IO.Path.Combine(folder, name + ".png"));
+            }
         }
         // the chat's box focused in a window that isn't active (the stuck-open bug): the island must close
         if (Environment.GetEnvironmentVariable("NOTCHY_CHATFOCUSTEST") == "1")
@@ -3399,8 +3820,7 @@ public partial class MainWindow : Window
                 await GrabIsland($"{place}_1_chat");
                 _answerLabel.Text = "Corrigir ortografia · Discord";
                 _answerText.Inlines.Clear();
-                _thinking.Text = Loc.T("chat.thinking");
-                _thinking.Visibility = Visibility.Visible;
+                SetThinking(true);
                 SetChatView(ChatView.Answer);
                 await GrabIsland($"{place}_2_pensando");
                 SetChatView(ChatView.Idle);
@@ -3861,6 +4281,1079 @@ public partial class MainWindow : Window
             return;
         }
         // Claude + music + download + a notification at once, on the left and on the right (quick)
+        if (Environment.GetEnvironmentVariable("NOTCHY_IDLEWATCH") == "1")
+        {
+            await IdleWatchAsync(folder);
+            Application.Current.Shutdown();
+            return;
+        }
+
+        // what the island costs at rest (CPU of this process), with parts of it switched off in turn
+        if (Environment.GetEnvironmentVariable("NOTCHY_IDLECOST") == "1")
+        {
+            await Task.Delay(1000);
+            var log = new System.Text.StringBuilder();
+            log.AppendLine($"estado={_state} vsync={_vsync} música={_media.HasSession}/{_media.IsPlaying} tab={_tab}");
+            async Task Cost(string name)
+            {
+                var me = System.Diagnostics.Process.GetCurrentProcess();
+                await Task.Delay(1500);
+                me.Refresh();
+                var c0 = me.TotalProcessorTime;
+                await Task.Delay(8000);
+                me.Refresh();
+                log.AppendLine($"{name}: {(me.TotalProcessorTime - c0).TotalMilliseconds / 80:0.0}% de um núcleo  (vsync={_vsync})");
+            }
+            for (int k = 0; k < 14; k++) await Cost($"{(DateTime.Now - System.Diagnostics.Process.GetCurrentProcess().StartTime).TotalSeconds:0}s após abrir");
+            _testNoFrame = true;
+            await Cost("sem OnFrame");
+            _testNoFrame = false;
+            Island.Visibility = Visibility.Hidden;
+            await Cost("ilha escondida");
+            Island.Visibility = Visibility.Visible;
+            Visibility = Visibility.Hidden;
+            await Cost("janela escondida");
+            Visibility = Visibility.Visible;
+            System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "idlecost.txt"), log.ToString());
+            Application.Current.Shutdown();
+            return;
+        }
+
+        // 3.0: every tab at the top at the one fixed height (NOTCHY_TOPALLTEST, NOTCHY_TOPALLTABS=Music,Chat to pick some)
+        if (Environment.GetEnvironmentVariable("NOTCHY_TOPALLTEST") == "1")
+        {
+            await Task.Delay(5000);
+            var place0 = S.Place;
+            S.Place = Environment.GetEnvironmentVariable("NOTCHY_TOPALLPLACE") switch { "Right" => IslandPlace.Right, "Left" => IslandPlace.Left, _ => IslandPlace.Top };
+            ApplySettings();
+            await Task.Delay(1500);
+            _claude.FakeWorking(true);
+            _media.Fake("Waking up", "Teste", true);
+            _transfers.Fake = new TransferInfo(TransferKind.Download, "filme.mp4", 1, 0.07, 70_000_000, 1_000_000_000, 8_000_000, TimeSpan.FromSeconds(70));
+            PollTransfers();
+            _forcedState = IslandState.Expanded;
+            UpdateState();
+            var only = Environment.GetEnvironmentVariable("NOTCHY_TOPALLTABS")?.Split(',');
+            var log = new System.Text.StringBuilder();
+            foreach (Tab t in Enum.GetValues(typeof(Tab)))
+            {
+                if (only != null && !only.Contains(t.ToString())) continue;
+                SelectTab(t, false);
+                await ShotAsync(folder, $"top_{(int)t}_{t}", 1200);
+                log.AppendLine($"{t}: ilha {Island.ActualHeight:0} página {TabElement(t).RenderSize.Height:0}");
+            }
+            if (only != null && only.Contains("HoverPage"))
+            {
+                // the mouse over a widget (3D on) while the page changes: no picture left behind (only in memory)
+                _widgetTestNoSave = true;
+                var saved = S.Widgets;
+                SelectTab(Tab.Home, false);
+                S.Widgets = new()
+                {
+                    new() { Id = "weather", W = 2, H = 1 }, new() { Id = "devices", W = 2, H = 1 }, new() { Id = "clock", W = 2, H = 1 }, new() { Id = "downloads", W = 2, H = 1 },
+                    new() { Id = "music", W = 2, H = 2 }
+                };
+                _widgetPage = 0;
+                ArrangeHomeCards();
+                await Task.Delay(1200);
+                foreach (int to in new[] { 1, 0 })
+                {
+                    var w = Card(to == 1 ? "devices" : "music");
+                    w.Button.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = Mouse.MouseEnterEvent });
+                    w.Button.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = Mouse.MouseMoveEvent });
+                    await Task.Delay(400);
+                    int planes = _tilts.Count(t => t.View != null);
+                    ShowWidgetPage(to);
+                    await ShotAsync(folder, $"h_{to}_meio", 120);
+                    int planesAfter = _tilts.Count(t => t.View != null && t != _artTilt);
+                    bool flatHidden = _tilts.Any(t => t != _artTilt && t.Flat.Opacity < 0.5);
+                    await ShotAsync(folder, $"h_{to}_fim", 500);
+                    log.AppendLine($"para a página {to + 1}: planos 3D antes {planes}, durante o deslize {planesAfter}, algum widget escondido sob o 3D: {flatHidden}");
+                }
+                S.Widgets = saved;
+                _widgetPage = 0;
+                ArrangeHomeCards();
+                _widgetTestNoSave = false;
+            }
+            if (only != null && only.Contains("Drag2"))
+            {
+                // the user's case: Música 2×2 on page 2 dragged to page 1, which has two 2×1; then one held in the list and
+                // dropped on the home page; the list's pictures (only in memory: nothing saved)
+                _widgetTestNoSave = true;
+                _tiltOffForTest = true;
+                var saved = S.Widgets;
+                SelectTab(Tab.Home, false);
+                S.Widgets = new() { new() { Id = "weather", W = 2, H = 1 }, new() { Id = "devices", W = 2, H = 1 }, new() { Id = "music", W = 2, H = 2 } };
+                _widgetPage = 1;
+                ArrangeHomeCards();
+                await Task.Delay(1200);
+                EnterWidgetEdit();
+                await ShotAsync(folder, "d_1_musica_na_pagina2", 500);
+                string Order() => string.Join(", ", PackWidgets(Widgets, out _).Select((a, i) => $"{Widgets[i].Id} {Widgets[i].W}x{Widgets[i].H} p{a.page + 1} l{a.row} c{a.col}"));
+                log.AppendLine("antes: " + Order());
+                var mc = Card("music");
+                var med = _widgetEditors["music"];
+                var r = _widgetRects["music"];
+                var p0 = new Point(r.X + r.Width / 2, r.Y + r.Height / 2);
+                BeginWidgetDrag(mc, med, p0, pickedUp: true);
+                for (int k = 1; k <= 8; k++) { DragWidget(mc, med, new Point(p0.X - k * (p0.X - 6) / 8, p0.Y)); await Task.Delay(40); }
+                var t0 = DateTime.Now;
+                while ((DateTime.Now - t0).TotalMilliseconds < 800)
+                {
+                    DragWidget(mc, med, new Point(6, p0.Y));
+                    log.AppendLine($"   borda: movendo={_dragMoving} arrastando={_draggingWidget?.Id} desde={(_dragEdgeSince == DateTime.MinValue ? "-" : ((int)(DateTime.Now - _dragEdgeSince).TotalMilliseconds).ToString())} captura={med.IsMouseCaptured} página={_widgetPage}");
+                    await Task.Delay(50);
+                }
+                log.AppendLine($"na borda esquerda: página {_widgetPage + 1}");
+                // held over the left half of page 1
+                for (int k = 0; k < 8; k++) { DragWidget(mc, med, new Point(40 + k * 10, 100)); await Task.Delay(60); }
+                await ShotAsync(folder, "d_2_arrastando_na_pagina1", 300);
+                DropWidget(mc, med);
+                await ShotAsync(folder, "d_3_soltou", 700);
+                log.AppendLine("depois: " + Order());
+                // from the list: Calendário 1×1 carried to the home page and dropped at the bottom right
+                OpenWidgetsList();
+                await Task.Delay(700);
+                PickFromList(Card("calendar"), 1, 1, 0);
+                await Task.Delay(400);
+                var cc = Card("calendar");
+                var ced = _widgetEditors["calendar"];
+                for (int k = 0; k < 10; k++) { DragWidget(cc, ced, new Point(300 + k * 8, 120 + k * 4)); await Task.Delay(60); }
+                await ShotAsync(folder, "d_4_trazido_da_lista", 200);
+                DropWidget(cc, ced);
+                await ShotAsync(folder, "d_5_soltou_da_lista", 700);
+                log.AppendLine("da lista: " + Order());
+                // the list's pictures
+                _openWidgetRow = "devices";
+                OpenWidgetsList();
+                await ShotAsync(folder, "d_6_lista_miniaturas", 1000);
+                CloseSubPage(animate: false);
+                _openWidgetRow = null;
+                ExitWidgetEdit();
+                S.Widgets = saved;
+                _widgetPage = 0;
+                ArrangeHomeCards();
+                _widgetTestNoSave = false;
+            }
+            if (only != null && only.Contains("PageAnim"))
+            {
+                // the page change, frame by frame (prints every 50 ms), forward and back, out of and in edit mode
+                _widgetTestNoSave = true;
+                _tiltOffForTest = true;
+                var saved = S.Widgets;
+                SelectTab(Tab.Home, false);
+                S.Widgets = new()
+                {
+                    new() { Id = "weather", W = 2, H = 1 }, new() { Id = "devices", W = 2, H = 1 }, new() { Id = "clock", W = 2, H = 1 }, new() { Id = "downloads", W = 2, H = 1 },
+                    new() { Id = "music", W = 2, H = 2 }, new() { Id = "claude", W = 1, H = 1 }
+                };
+                _widgetPage = 0;
+                ArrangeHomeCards();
+                await Task.Delay(1500);
+                foreach (bool editing in new[] { false, true })
+                {
+                    if (editing) { EnterWidgetEdit(); await Task.Delay(500); }
+                    foreach (int to in new[] { 1, 0 })
+                    {
+                        ShowWidgetPage(to);
+                        for (int k = 0; k < 9; k++) await ShotAsync(folder, $"pa_{(editing ? "ed" : "n")}_{to}_{k}", k == 0 ? 0 : 50);
+                        await Task.Delay(400);
+                    }
+                }
+                ExitWidgetEdit();
+                S.Widgets = saved;
+                _widgetPage = 0;
+                ArrangeHomeCards();
+                _widgetTestNoSave = false;
+            }
+            if (only != null && only.Contains("WidgetPerf"))
+            {
+                // editing, measured with the home page in sight: frames while wiggling, resizing, adding (a new page),
+                // changing page and dragging to the edge; prints half-way (only in memory: nothing saved)
+                _widgetTestNoSave = true;
+                _tiltOffForTest = true;
+                void Step(string text) => System.IO.File.AppendAllText(System.IO.Path.Combine(folder, "passos.txt"), $"{DateTime.Now:HH:mm:ss.fff} {text}" + Environment.NewLine);
+                Step("início");
+                var saved = S.Widgets;
+                SelectTab(Tab.Home, false);
+                S.Widgets = new()
+                {
+                    new() { Id = "music", W = 2, H = 1 }, new() { Id = "weather", W = 2, H = 1 }, new() { Id = "devices", W = 2, H = 1 }, new() { Id = "downloads", W = 2, H = 1 }
+                };
+                _widgetPage = 0;
+                ArrangeHomeCards();
+                await Task.Delay(1500);
+                async Task<string> Frames(string what, int ms, string? shot = null)
+                {
+                    var gaps = new List<double>();
+                    var clock = System.Diagnostics.Stopwatch.StartNew();
+                    double last = 0;
+                    EventHandler tick = (_, _) => { double now = clock.Elapsed.TotalMilliseconds; if (last > 0) gaps.Add(now - last); last = now; };
+                    CompositionTarget.Rendering += tick;
+                    if (shot != null) { await ShotAsync(folder, shot, 150); await Task.Delay(Math.Max(0, ms - 150)); }
+                    else await Task.Delay(ms);
+                    CompositionTarget.Rendering -= tick;
+                    gaps.Sort();
+                    return gaps.Count == 0 ? $"{what}: sem quadros" : $"{what}: {gaps.Count} quadros, média {gaps.Average():0.0} ms, pior {gaps[^1]:0} ms, 95% {gaps[(int)(gaps.Count * 0.95)]:0} ms";
+                }
+                Step("antes: " + nameof(Frames));log.AppendLine(await Frames("parado", 1500));
+                Step("EnterWidgetEdit();");
+                EnterWidgetEdit();
+                Step("antes: " + nameof(Frames));log.AppendLine(await Frames("tremendo", 2500));
+                await ShotAsync(folder, "p_1_tremendo", 0);
+                Step("redimensionar");
+                S.Widgets[0].W = 2; S.Widgets[0].H = 2;
+                LayoutWidgets(animate: true);
+                Step("antes: " + nameof(Frames));log.AppendLine(await Frames("redimensionando Música 2x1→2x2", 700, "p_2_redimensionando"));
+                Step("adicionar");
+                Widgets.Add(new WidgetSpec { Id = Environment.GetEnvironmentVariable("NOTCHY_PERFADD") ?? "clock", W = 2, H = 1 });
+                LayoutWidgets(animate: true);
+                UpdateExtraCards();
+                Step("antes: " + nameof(Frames));log.AppendLine(await Frames($"adicionando (agora {_widgetPageCount} páginas)", 700));
+                Step("ShowWidgetPage(1);");
+                ShowWidgetPage(1);
+                Step("antes: " + nameof(Frames));log.AppendLine(await Frames("indo para a página 2", 700, "p_3_meio_da_troca"));
+                await ShotAsync(folder, "p_4_pagina2", 0);
+                Step("ShowWidgetPage(0);");
+                ShowWidgetPage(0);
+                Step("antes: " + nameof(Frames));log.AppendLine(await Frames("voltando para a página 1", 700, "p_5_meio_da_volta"));
+                // dragging the Clima widget to the right edge: it goes to the next page
+                var wc = Card("weather");
+                var ed = _widgetEditors["weather"];
+                var r0 = _widgetRects["weather"];
+                var start = new Point(r0.X + r0.Width / 2, r0.Y + r0.Height / 2);
+                log.AppendLine($"Clima em {r0} · célula {CellW:0}x{CellH:0} · página {WidgetPageWidth:0}");
+                Step("BeginWidgetDrag(wc, ed, start, pickedUp: true);");
+                BeginWidgetDrag(wc, ed, start, pickedUp: true);
+                for (int k = 1; k <= 10; k++) { DragWidget(wc, ed, new Point(start.X + k * (WidgetPageWidth - 6 - start.X) / 10, start.Y)); await Task.Delay(40); }
+                await ShotAsync(folder, "p_6_arrastando", 100);
+                var t0 = DateTime.Now;
+                while ((DateTime.Now - t0).TotalMilliseconds < 900) { DragWidget(wc, ed, new Point(WidgetPageWidth - 6, start.Y)); await Task.Delay(50); }
+                log.AppendLine($"arrastar até a borda: agora na página {_widgetPage + 1} de {_widgetPageCount}");
+                DragWidget(wc, ed, new Point(WidgetPageWidth / 2, start.Y));
+                await Task.Delay(300);
+                Step("DropWidget(wc, ed);");
+                DropWidget(wc, ed);
+                Step("antes: " + nameof(Frames));log.AppendLine(await Frames("soltando", 700, "p_7_soltou"));
+                log.AppendLine("ordem: " + string.Join(", ", Widgets.Select(w => $"{w.Id} {w.W}x{w.H}")) + $" · página {_widgetPage + 1}");
+                Step("ExitWidgetEdit();");
+                ExitWidgetEdit();
+                Step("antes: " + nameof(Frames));log.AppendLine(await Frames("saindo da edição", 700));
+                await ShotAsync(folder, "p_8_fora", 0);
+                S.Widgets = saved;
+                _widgetPage = 0;
+                ArrangeHomeCards();
+                _widgetTestNoSave = false;
+            }
+            if (only != null && only.Contains("Perf"))
+            {
+                // open and close the island a few times drawn by the GPU, then by the processor: perf.log gets a line each
+                _claude.FakeWorking(false);
+                _transfers.Fake = null;
+                PollTransfers();
+                foreach (bool cpu in new[] { false, true })
+                {
+                    SetCpuRender(cpu);
+                    for (int i = 0; i < 4; i++)
+                    {
+                        _forcedState = IslandState.Idle;
+                        UpdateState();
+                        await Task.Delay(2600);
+                        _forcedState = IslandState.Expanded;
+                        UpdateState();
+                        await Task.Delay(900);
+                        SelectTab(i % 2 == 0 ? Tab.Music : Tab.Home, animate: true);
+                        await Task.Delay(900);
+                    }
+                }
+                _forcedState = IslandState.Idle;
+                UpdateState();
+                await Task.Delay(2600);
+                SetCpuRender(false);
+            }
+            if (only != null && only.Contains("NavQuick"))
+            {
+                // quick tab changes (a click every 80 ms, then every 200 ms): the highlight must still slide, not jump
+                SelectTab(Tab.Home, false);
+                await Task.Delay(1500);
+                var row = (FrameworkElement)NavBar.Parent;
+                foreach (var (gap, name) in new[] { (80, "nq_80ms"), (200, "nq_200ms") })
+                {
+                    var frames = new List<(string, System.Windows.Media.Imaging.BitmapSource)>();
+                    var t0 = DateTime.Now;
+                    var tabs = new[] { Tab.Music, Tab.Focus, Tab.Shelf, Tab.Downloads };
+                    int next = 0;
+                    var nextAt = DateTime.Now;
+                    while ((DateTime.Now - t0).TotalMilliseconds < gap * tabs.Length + 500)
+                    {
+                        if (next < tabs.Length && DateTime.Now >= nextAt) { SelectTab(tabs[next++], animate: true); nextAt = DateTime.Now.AddMilliseconds(gap); }
+                        await Task.Delay(20);
+                        frames.Add(($"{(DateTime.Now - t0).TotalMilliseconds:0} ms · {_tab} · x={NavPillX.X:0}", Snap(row)));
+                    }
+                    SaveSheet(folder, name, frames.Where((_, i) => i % 2 == 0).ToList(), 2);
+                    log.AppendLine($"{name}: " + string.Join(" ", frames.Select(f => f.Item1.Split("x=")[1])));
+                    SelectTab(Tab.Home, false);
+                    await Task.Delay(800);
+                }
+            }
+            if (only != null && only.Contains("NavFrames"))
+            {
+                // the tab names opening and closing in the row of tabs, frame by frame
+                SelectTab(Tab.Home, false);
+                await Task.Delay(1200);
+                var row = (FrameworkElement)NavBar.Parent;
+                foreach (var (to, name) in new[] { (Tab.Music, "nf_musica"), (Tab.Clip, "nf_copiados"), (Tab.Home, "nf_inicio") })
+                {
+                    var frames = new List<(string, System.Windows.Media.Imaging.BitmapSource)>();
+                    var t0 = DateTime.Now;
+                    SelectTab(to, animate: true);
+                    for (int i = 0; i < 12; i++)
+                    {
+                        await Task.Delay(35);
+                        frames.Add(($"{(DateTime.Now - t0).TotalMilliseconds:0} ms", Snap(row)));
+                    }
+                    SaveSheet(folder, name, frames, 2);
+                    await Task.Delay(600);
+                }
+            }
+            if (only != null && only.Contains("BigDownload"))
+            {
+                // big downloads, written bit by bit for a few seconds like the browsers do: seen while they grow, then done once
+                _transfers.WatchAlways = true;
+                var got = new List<string>();
+                Action<TransferKind, string, string?> seen = (k, n, p) => { lock (got) got.Add(n); };
+                Action<string> failed = n => { lock (got) got.Add("CANCELADO " + n); };
+                _transfers.Fake = null; // (the island's other tests leave a made-up download running)
+                PollTransfers();
+                _transfers.Finished += seen;
+                _transfers.Failed += failed;
+                await Task.Delay(5000);
+                string dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "notchy-teste-downloads");
+                System.IO.Directory.CreateDirectory(System.IO.Path.Combine(dir, "escolhida"));
+                var chunk = new byte[2 * 1024 * 1024];
+                async Task Big(string what, string[] names, string final, int seconds)
+                {
+                    // names: the temp's names in turn (Chrome renames it once a moment in); final: the file it becomes
+                    string path = System.IO.Path.Combine(dir, names[0]);
+                    int steps = seconds * 5, seenGrowing = 0;
+                    string shown = "";
+                    var fs = new System.IO.FileStream(path, System.IO.FileMode.Create, System.IO.FileAccess.Write, System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete);
+                    for (int i = 0; i < steps; i++)
+                    {
+                        await fs.WriteAsync(chunk);
+                        await fs.FlushAsync();
+                        if (names.Length > 1 && i == 5)
+                        {
+                            fs.Dispose();
+                            string next = System.IO.Path.Combine(dir, names[1]);
+                            System.IO.File.Move(path, next);
+                            path = next;
+                            fs = new System.IO.FileStream(path, System.IO.FileMode.Append, System.IO.FileAccess.Write, System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete);
+                        }
+                        await Task.Delay(200);
+                        if (_transfers.Current is { Kind: TransferKind.Download } t) { seenGrowing++; shown = $"{t.Name} {t.Bytes / 1048576} MB"; }
+                    }
+                    fs.Dispose();
+                    System.IO.File.Move(path, System.IO.Path.Combine(dir, final));
+                    await Task.Delay(3000);
+                    string name = System.IO.Path.GetFileName(final);
+                    int done; lock (got) done = got.Count(g => g == name);
+                    log.AppendLine($"download grande {what}: visto crescendo em {seenGrowing} de {steps} olhadas (último: {shown}); concluído {done} vez(es) → {(seenGrowing > steps / 2 && done == 1 ? "ok" : "ERRO")}");
+                }
+                await Big("Edge", new[] { "Unconfirmed 551234.crdownload" }, "video-edge.mp4", 5);
+                await Big("Chrome (troca de nome no meio)", new[] { "Unconfirmed 662345.crdownload", "video-chrome.mp4.crdownload" }, "video-chrome.mp4", 5);
+                await Big("Opera GX", new[] { "video-opera.mp4.opdownload" }, "video-opera.mp4", 5);
+                await Big("Salvar como (outra pasta)", new[] { "Unconfirmed 773456.crdownload" }, @"escolhida\video-escolhido.mp4", 5);
+                _transfers.Finished -= seen;
+                _transfers.Failed -= failed;
+                _transfers.WatchAlways = false;
+                lock (got) log.AppendLine("eventos: " + string.Join(" | ", got));
+                foreach (var f in System.IO.Directory.GetFiles(dir, "*", System.IO.SearchOption.AllDirectories)) _dlHistory.Remove(f);
+                for (int tries = 0; tries < 10; tries++)
+                {
+                    try { System.IO.Directory.Delete(dir, true); break; }
+                    catch (System.IO.IOException) { await Task.Delay(300); }
+                    catch (UnauthorizedAccessException) { await Task.Delay(300); }
+                }
+            }
+            if (only != null && only.Contains("QuickDownload"))
+            {
+                // Edge / Opera: a small download (a picture) whose temp becomes the real file before the next look
+                _transfers.WatchAlways = true;
+                var got = new List<string>();
+                Action<TransferKind, string, string?> seen = (k, n, p) => { lock (got) got.Add(n); };
+                _transfers.Finished += seen;
+                await Task.Delay(5000); // (the disk watch starts within a few seconds)
+                // (in Downloads, like a real one: files under AppData are left out on purpose; removed at the end)
+                string dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "notchy-teste-downloads");
+                System.IO.Directory.CreateDirectory(System.IO.Path.Combine(dir, "escolhida"));
+                var bytes = new byte[200_000];
+                async Task Quick(string temp, string final, int waitMs)
+                {
+                    string t = System.IO.Path.Combine(dir, temp);
+                    await System.IO.File.WriteAllBytesAsync(t, bytes);
+                    await Task.Delay(waitMs);
+                    System.IO.File.Move(t, System.IO.Path.Combine(dir, final));
+                }
+                await Quick("Unconfirmed 48213.crdownload", "foto-edge.png", 20);         // Edge, quick
+                await Quick("foto-opera.jpg.opdownload", "foto-opera.jpg", 20);           // Opera, quick
+                await Quick("foto-chrome.webp.crdownload", "foto-chrome.webp", 20);       // Chrome, quick
+                await Quick("Unconfirmed 99120.crdownload", @"escolhida\escolhida.png", 3500); // "save as": the folder picked after it ended
+                await Task.Delay(4000);
+                _transfers.Finished -= seen;
+                _transfers.WatchAlways = false;
+                lock (got)
+                {
+                    foreach (var name in new[] { "foto-edge.png", "foto-opera.jpg", "foto-chrome.webp", "escolhida.png" })
+                        log.AppendLine($"download rápido {name}: {got.Count(g => g == name)} vez(es) → {(got.Count(g => g == name) == 1 ? "ok" : "ERRO")}");
+                }
+                foreach (var f in System.IO.Directory.GetFiles(dir, "*", System.IO.SearchOption.AllDirectories)) _dlHistory.Remove(f); // (the user's history as it was)
+                for (int tries = 0; tries < 10; tries++) // (the folder can be held a moment after its files go)
+                {
+                    try { System.IO.Directory.Delete(dir, true); break; }
+                    catch (System.IO.IOException) { await Task.Delay(300); }
+                }
+            }
+            if (only != null && only.Contains("Replace"))
+            {
+                // the island knocked out of place (as a video driver update left it): it goes back by itself
+                var want = WindowPlace();
+                log.AppendLine($"tela pelo Windows {PrimaryScreenArea} · pelo WPF {SystemParameters.PrimaryScreenWidth}x{SystemParameters.PrimaryScreenHeight} · lugar certo {want.left:0},{want.top:0} · agora {Left:0},{Top:0}");
+                Left = 37;
+                Top = 140;
+                await ShotAsync(folder, "rp_1_torta", 300, null);
+                await Task.Delay(2600);
+                log.AppendLine($"reposicionar: depois de 2,6 s em {Left:0},{Top:0} (certo {want.left:0},{want.top:0}) → {(Math.Abs(Left - want.left) < 1 && Math.Abs(Top - want.top) < 1 ? "voltou" : "ERRO")}");
+            }
+            if (only != null && only.Contains("PageFrames"))
+            {
+                // the widget pages turning, frame by frame, forward then back (only in memory)
+                _widgetTestNoSave = true;
+                var saved = S.Widgets;
+                SelectTab(Tab.Home, false);
+                _tiltOffForTest = true;
+                S.Widgets = _homeCards.Take(8).Select((c, i) => new WidgetSpec { Id = c.Id, W = 2, H = 1 }).ToList();
+                _widgetPage = 0;
+                ArrangeHomeCards();
+                await Task.Delay(1200);
+                var area = (FrameworkElement)HomeTab.Parent;
+                foreach (var (to, name) in new[] { (1, "pf_ida"), (0, "pf_volta") })
+                {
+                    var frames = new List<(string, System.Windows.Media.Imaging.BitmapSource)>();
+                    var t0 = DateTime.Now;
+                    ShowWidgetPage(to);
+                    for (int i = 0; i < 16; i++)
+                    {
+                        await Task.Delay(40);
+                        frames.Add(($"{(DateTime.Now - t0).TotalMilliseconds:0} ms", Snap(area)));
+                        if (i < 2)
+                            foreach (var w in S.Widgets)
+                            {
+                                var wc = Card(w.Id);
+                                var (_, mv) = Motion(wc);
+                                log.AppendLine($"{name} {i} {w.Id}: vis={wc.Button.Visibility} op={wc.Button.Opacity:0.00} x={wc.Button.Margin.Left:0} mov={mv.X:0} turn={_widgetTurn[w.Id].ScaleX:0.00} hit={wc.Button.IsHitTestVisible}");
+                            }
+                    }
+                    SaveSheet(folder, name, frames, 4);
+                    await Task.Delay(500);
+                }
+                S.Widgets = saved;
+                _widgetPage = 0;
+                ArrangeHomeCards();
+                _widgetTestNoSave = false;
+            }
+            if (only != null && only.Contains("Icons"))
+            {
+                // the island's file and app icons: before (Windows' 32 px "large" icon) and now (256 px), at the sizes they're shown
+                var paths = new[] { Environment.ProcessPath!, @"C:\Windows\explorer.exe", @"C:\Program Files\Mozilla Firefox\firefox.exe",
+                    @"C:\Users\pedro\Downloads\Dynamic Island for Windows\Builds de teste\Notchy 3.0 - teste Logitech.zip", Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+                    System.IO.Path.Combine(AppSettings.Folder, "settings.json") };
+                var sheet = new List<(string, System.Windows.Media.Imaging.BitmapSource)>();
+                foreach (var size in new[] { 20, 48 })
+                    foreach (var pth in paths.Where(p => System.IO.File.Exists(p) || System.IO.Directory.Exists(p)))
+                        foreach (var (label, src) in new[] { ("antes", Native.ShellIconSmall(pth)), ("agora", Native.ShellIcon(pth)) })
+                        {
+                            var v = new DrawingVisual();
+                            RenderOptions.SetBitmapScalingMode(v, BitmapScalingMode.HighQuality);
+                            using (var dc = v.RenderOpen())
+                            {
+                                dc.DrawRectangle(new SolidColorBrush(Color.FromRgb(0x2B, 0x22, 0x36)), null, new Rect(0, 0, size + 8, size + 8));
+                                if (src != null) dc.DrawImage(src, new Rect(4, 4, size, size));
+                            }
+                            var bmp = new System.Windows.Media.Imaging.RenderTargetBitmap((size + 8) * 2, (size + 8) * 2, 192, 192, PixelFormats.Pbgra32);
+                            bmp.Render(v);
+                            sheet.Add(($"{label} {size}", bmp));
+                        }
+                SaveSheet(folder, "icones", sheet, 12);
+            }
+            if (only != null && only.Contains("ChatStart"))
+            {
+                // what a chat button costs the UI thread before the answer: finding claude and starting a process (a harmless one here)
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                for (int i = 0; i < 5; i++) ClaudeRunner.FindClaude();
+                long find = watch.ElapsedMilliseconds / 5;
+                watch.Restart();
+                for (int i = 0; i < 5; i++)
+                {
+                    var psi = new System.Diagnostics.ProcessStartInfo(ClaudeRunner.FindClaude() ?? "cmd.exe", "--version") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+                    using var pr = System.Diagnostics.Process.Start(psi)!;
+                }
+                log.AppendLine($"chat: achar o claude {find} ms · iniciar o claude.exe {watch.ElapsedMilliseconds / 5} ms ({ClaudeRunner.FindClaude()}) (cada clique, na thread da tela)");
+            }
+            if (only != null && only.Contains("ArtGlow"))
+            {
+                // the cover under the mouse: the page darkens, takes its colours, a glow behind it (with a cover drawn here)
+                var keepArt = _media.Art;
+                // (NOTCHY_ARTLIGHT=1: a light cover with a dark picture in the middle, like the ones that looked wrong)
+                bool light = Environment.GetEnvironmentVariable("NOTCHY_ARTLIGHT") == "1";
+                if (_media.Art == null || light)
+                {
+                    var paint = new DrawingVisual();
+                    using (var dc = paint.RenderOpen())
+                        if (light)
+                        {
+                            dc.DrawRectangle(new SolidColorBrush(Color.FromRgb(0xF2, 0xEC, 0xE0)), null, new Rect(0, 0, 300, 300));
+                            dc.DrawRectangle(new SolidColorBrush(Color.FromRgb(0x30, 0x2A, 0x26)), null, new Rect(70, 80, 160, 140));
+                            dc.DrawRectangle(new SolidColorBrush(Color.FromRgb(0x8A, 0x9A, 0x70)), null, new Rect(100, 110, 100, 80));
+                        }
+                        else dc.DrawRectangle(new LinearGradientBrush(Color.FromRgb(0xFF, 0x9A, 0x3D), Color.FromRgb(0x7B, 0x2F, 0xF7), 45), null, new Rect(0, 0, 300, 300));
+                    var bmp = new System.Windows.Media.Imaging.RenderTargetBitmap(300, 300, 96, 96, PixelFormats.Pbgra32);
+                    bmp.Render(paint);
+                    bmp.Freeze();
+                    _media.FakeArt(bmp);
+                }
+                SelectTab(Tab.Music, false);
+                await Task.Delay(1500);
+                var host = _artTilt!.Button;
+                await ShotAsync(folder, "ag_0_parado", 200);
+                ArtMouse(new Point(host.ActualWidth * 0.7, host.ActualHeight * 0.4));
+                await ShotAsync(folder, "ag_1_meio", 160);
+                await ShotAsync(folder, "ag_2_mouse", 900);
+                ArtMouse(null);
+                await ShotAsync(folder, "ag_3_saindo", 200);
+                await ShotAsync(folder, "ag_4_fora", 1200);
+                log.AppendLine($"fundo da capa: camada {_artScrim?.Visibility} opacidade {_artScrim?.Opacity:0.00}, brilho {_artGlow?.Visibility}");
+                if (keepArt == null || light) _media.FakeArt(keepArt);
+            }
+            if (only != null && only.Contains("ShelfSend"))
+            {
+                // "Notchy.exe --prateleira": another process sends a file to this running Notchy (the shelf back as it was afterwards)
+                var before = _shelf.ToList();
+                string tmp = System.IO.Path.Combine(folder, "enviado pela linha de comando.txt");
+                System.IO.File.WriteAllText(tmp, "teste");
+                var sender = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!) { ArgumentList = { "--prateleira", tmp }, UseShellExecute = false })!;
+                bool quit = sender.WaitForExit(5000);
+                await Task.Delay(1200);
+                log.AppendLine($"prateleira por comando: o outro processo {(quit ? $"saiu (código {sender.ExitCode})" : "NÃO saiu")}; chegou: {_shelf.Contains(tmp)}");
+                await ShotAsync(folder, "ss_prateleira", 300);
+                string link = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.SendTo), "Notchy.lnk");
+                log.AppendLine($"Enviar para: atalho existe: {System.IO.File.Exists(link)}");
+                _shelf.Clear();
+                _shelf.AddRange(before);
+                SaveShelf();
+                RenderShelf();
+            }
+            if (only != null && only.Contains("ClipFind"))
+            {
+                // the Copiados search with made-up items (only in memory: the real history comes back untouched)
+                var keep = _clip.Items.ToList();
+                bool keepSave = _clip.DontSave;
+                _clip.DontSave = true;
+                _clip.Items.Clear();
+                _clip.Items.Add(new ClipItem { Kind = ClipKind.Text, Text = "Notas da reunião de terça", App = "Notepad", Time = DateTime.Now.AddMinutes(-1) });
+                _clip.Items.Add(new ClipItem { Kind = ClipKind.Link, Text = "https://youtube.com/watch?v=jump", App = "Zen", Time = DateTime.Now.AddMinutes(-2) });
+                _clip.Items.Add(new ClipItem { Kind = ClipKind.Text, Text = "I Pretended to be a NOOB in JUMP TO STEAL PHONKS", App = "Zen", Time = DateTime.Now.AddMinutes(-5) });
+                _clip.Items.Add(new ClipItem { Kind = ClipKind.Text, Text = "Configuração da ação do botão", App = "Code", Time = DateTime.Now.AddMinutes(-9) });
+                SelectTab(Tab.Clip, false);
+                await Task.Delay(700);
+                foreach (var (q, name) in new[] { ("I jump", "a_i_jump"), ("jum", "b_comeco"), ("acao", "c_acento"), ("phonks noob", "d_ordem") })
+                {
+                    _clipBox!.Text = q;
+                    await ShotAsync(folder, "cf_" + name, 500);
+                    log.AppendLine($"busca “{q}”: " + string.Join(" | ", _clipRows.Select(r => ClipTitle(r.item))));
+                }
+                _clipBox!.Text = "";
+                _clip.Items.Clear();
+                _clip.Items.AddRange(keep);
+                _clip.DontSave = keepSave;
+                RenderClip();
+            }
+            if (only != null && only.Contains("SelfCheck"))
+            {
+                var fails = SelfCheck();
+                // the app's font: Inter, from the file inside Notchy (not a copy installed on this PC), in every weight used
+                foreach (var weight in new[] { FontWeights.Normal, FontWeights.SemiBold, FontWeights.Bold, FontWeights.ExtraBold })
+                {
+                    var face = new Typeface((FontFamily)FindResource("UiFont"), FontStyles.Normal, weight, FontStretches.Normal);
+                    bool got = face.TryGetGlyphTypeface(out var glyphs);
+                    string from = got ? glyphs.FontUri.ToString() : "nenhuma";
+                    bool ours = got && from.Contains("Fonts/Inter-", StringComparison.OrdinalIgnoreCase) && !glyphs.StyleSimulations.HasFlag(StyleSimulations.BoldSimulation);
+                    log.AppendLine($"fonte {weight}: {(ours ? "Inter do app" : "ERRO")} ({from}, simulação: {(got ? glyphs.StyleSimulations : default)})");
+                }
+                log.AppendLine($"AUTOTESTE: {(fails.Count == 0 ? "tudo certo" : fails.Count + " ERROS")}");
+                foreach (var f in fails.Take(20)) log.AppendLine("  ERRO " + f);
+                // the real readers on this PC (no Logitech here: they must come back empty, quickly, without errors)
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                var logi = await Task.Run(HidBattery.ReadLogitech);
+                long logiMs = watch.ElapsedMilliseconds;
+                watch.Restart();
+                var btp = await _bt.ReadPeripheralsAsync();
+                log.AppendLine($"periféricos: logitech {logi.Count} em {logiMs} ms · bluetooth {btp.Count} em {watch.ElapsedMilliseconds} ms: " + string.Join(", ", logi.Concat(btp).Select(p => $"{p.Name} {p.Percent}% {p.Kind}")));
+            }
+            if (only != null && only.Contains("AudioLeak"))
+            {
+                // the per-app meters looked up thousands of times (days of music at one look every 2 s), the output list and
+                // the device: native memory and handles must stay put, and the meters still read
+                using var me = System.Diagnostics.Process.GetCurrentProcess();
+                long Priv() { me.Refresh(); return me.PrivateMemorySize64 / (1024 * 1024); }
+                GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+                long p0 = Priv(); int h0 = me.HandleCount;
+                int fromApp = 0;
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                int rounds = int.TryParse(Environment.GetEnvironmentVariable("NOTCHY_AUDIOLEAKN"), out int rn) ? rn : 3000;
+                for (int i = 0; i < rounds; i++)
+                {
+                    _audio.GetSourcePeak(i % 2 == 0 ? "Spotify.exe" : "MSEdge", out bool fa); // (a new app each call: looked up every time)
+                    if (fa) fromApp++;
+                    if (i % 10 == 0) AudioDevices.List();
+                    if (i % 60 == 0) _audio.EnsureDevice();
+                }
+                long p1 = Priv(); int h1 = me.HandleCount;
+                GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+                long p2 = Priv(); int h2 = me.HandleCount;
+                log.AppendLine($"áudio: {rounds} buscas em {watch.ElapsedMilliseconds} ms, {fromApp} acharam o app · privada {p0}→{p1} MB (depois do GC {p2}) · handles {h0}→{h1} ({h2}) · saídas {AudioDevices.List().Count} · pico {_audio.GetPeak():0.000}");
+                watch.Restart();
+                var btp = await _bt.ReadPeripheralsAsync();
+                log.AppendLine($"bluetooth: {btp.Count} periféricos em {watch.ElapsedMilliseconds} ms");
+            }
+            if (only != null && only.Contains("Monitor"))
+            {
+                // the Monitor widget: each look at each size (real readings), then its page (only in memory)
+                _widgetTestNoSave = true;
+                var saved = S.Widgets;
+                SelectTab(Tab.Home, false);
+                _tiltOffForTest = true;
+                var mc = Card("monitor");
+                var sheet = new List<(string, System.Windows.Media.Imaging.BitmapSource)>();
+                for (int v = 0; v < 3; v++)
+                    foreach (var (w, h) in WidgetSizes)
+                    {
+                        S.Widgets = new() { new WidgetSpec { Id = "monitor", W = w, H = h, V = v } };
+                        _widgetPage = 0;
+                        ArrangeHomeCards();
+                        await Task.Delay(v == 0 && w == 1 && h == 1 ? 3500 : 1300);
+                        UpdateLayout();
+                        sheet.Add(($"v{v} {w}x{h}", Snap(mc.Card)));
+                        log.AppendLine($"monitor v{v} {w}x{h}: " + (OverlapsIn(mc) is { Count: > 0 } o ? string.Join("; ", o) : "ok"));
+                    }
+                SaveSheet(folder, "mon_widgets", sheet, 6);
+                log.AppendLine($"leitura: cpu={_monNow?.Cpu:0} gpu={_monNow?.Gpu:0} temp={_monNow?.GpuTemp} vram={_monNow?.VramUsedGb:0.0}/{_mon?.VramTotalGb:0.0} ram={_monNow?.RamPercent:0} ({_monNow?.RamUsedGb:0.0}/{_mon?.RamTotalGb:0.0}) threads={_monNow?.Cores.Length} cpuName={_mon?.CpuName} gpuName={_mon?.GpuName}");
+                OpenMonitorPage();
+                await ShotAsync(folder, "mon_pagina", 3500);
+                CloseSubPage(animate: false);
+                S.Widgets = saved;
+                _widgetPage = 0;
+                ArrangeHomeCards();
+                _widgetTestNoSave = false;
+            }
+            if (only != null && only.Contains("EditFrames"))
+            {
+                // edit mode's header, frame by frame: coming in, then going out (only in memory)
+                _widgetTestNoSave = true;
+                SelectTab(Tab.Home, false);
+                await Task.Delay(800);
+                await HeaderFramesAsync(folder, "ef_abre", EnterWidgetEdit);
+                await Task.Delay(400);
+                await HeaderFramesAsync(folder, "ef_fecha", ExitWidgetEdit);
+                _widgetTestNoSave = false;
+            }
+            if (only != null && only.Contains("Overlap"))
+            {
+                // every widget × size × variation, idle and busy, with and without the mouse: no piece over another, none out of the card (only in memory)
+                _widgetTestNoSave = true;
+                var saved = S.Widgets;
+                SelectTab(Tab.Home, false);
+                _tiltOffForTest = true;
+                int bad = 0, cases = 0;
+                foreach (bool busy in new[] { false, true })
+                {
+                    _claude.FakeWorking(busy);
+                    _media.Fake(busy ? "Killing In The Name Of The Longest Song Title Ever" : "Waking up", busy ? "Rage Against The Machine And Friends" : "Teste", true);
+                    _transfers.Fake = busy ? new TransferInfo(TransferKind.Download, "um arquivo com nome comprido.mp4", 1, 0.4, 400_000_000, 1_000_000_000, 8_000_000, TimeSpan.FromSeconds(70)) : null;
+                    PollTransfers();
+                    UpdateState();
+                    await Task.Delay(700);
+                    foreach (var hc in _homeCards)
+                        foreach (var (w, h) in WidgetSizes)
+                            for (int v = 0; v < WidgetVariants(hc.Id).Length; v++)
+                            {
+                                S.Widgets = new() { new WidgetSpec { Id = hc.Id, W = w, H = h, V = v } };
+                                _widgetPage = 0;
+                                ArrangeHomeCards();
+                                UpdateExtraCards();
+                                UpdateCardActions();
+                                foreach (bool hover in new[] { false, true })
+                                {
+                                    hc.Button.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = hover ? Mouse.MouseEnterEvent : Mouse.MouseLeaveEvent });
+                                    await Task.Delay(320);
+                                    UpdateLayout();
+                                    cases++;
+                                    var found = OverlapsIn(hc);
+                                    if (found.Count == 0) continue;
+                                    bad++;
+                                    string tag = $"ov_{hc.Id}_{w}x{h}_v{v}_{(busy ? "ativo" : "parado")}_{(hover ? "mouse" : "sem")}";
+                                    log.AppendLine($"{tag}: " + string.Join("; ", found));
+                                    await ShotAsync(folder, tag, 0);
+                                }
+                                hc.Button.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = Mouse.MouseLeaveEvent });
+                            }
+                }
+                log.AppendLine($"SOBREPOSIÇÃO: {bad} problemas em {cases} casos");
+                _claude.FakeWorking(false);
+                _media.Fake("", "", false);
+                _transfers.Fake = null;
+                PollTransfers();
+                S.Widgets = saved;
+                _widgetPage = 0;
+                ArrangeHomeCards();
+                _widgetTestNoSave = false;
+            }
+            if (only != null && only.Contains("MusicNames"))
+            {
+                // Música with a long name and artist: every size, with and without ♡, with and without the mouse (only in memory)
+                _widgetTestNoSave = true;
+                var saved = S.Widgets;
+                SelectTab(Tab.Home, false);
+                _tiltOffForTest = true;
+                _media.Fake("Killing In The Name Of The Longest Song Title Ever", "Rage Against The Machine And Friends", true);
+                await Task.Delay(800);
+                var music = Card("music");
+                var likeWas = LikeButton.Visibility;
+                foreach (var (w, h) in WidgetSizes)
+                {
+                    S.Widgets = new() { new WidgetSpec { Id = "music", W = w, H = h } };
+                    _widgetPage = 0;
+                    ArrangeHomeCards();
+                    foreach (bool like in new[] { false, true })
+                    {
+                        LikeButton.Visibility = like ? Visibility.Visible : Visibility.Collapsed;
+                        UpdateCardActions();
+                        foreach (bool hover in new[] { false, true })
+                        {
+                            music.Button.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = hover ? Mouse.MouseEnterEvent : Mouse.MouseLeaveEvent });
+                            await ShotAsync(folder, $"mn_{w}x{h}_{(like ? "like" : "semlike")}_{(hover ? "mouse" : "parado")}", 600);
+                            // the name's right edge must stay left of the first visible button
+                            var texts = (FrameworkElement)((Grid)HomeMusicPlay.Parent).Children[0];
+                            var tr = texts.TransformToAncestor(music.Card).TransformBounds(new Rect(texts.RenderSize));
+                            double firstButton = HomeMusicPlay.TransformToAncestor(music.Card).Transform(new Point(0, 0)).X;
+                            if (_musicMore!.Opacity > 0.5 && _musicMore.IsVisible)
+                                firstButton = Math.Min(firstButton, _musicMore.TransformToAncestor(music.Card).Transform(new Point(0, 0)).X);
+                            var btnTop = HomeMusicPlay.TransformToAncestor(music.Card).Transform(new Point(0, 0)).Y;
+                            bool overlaps = texts.IsVisible && tr.Right > firstButton + 0.5 && tr.Bottom > btnTop + 0.5;
+                            log.AppendLine($"{w}x{h} like={like} mouse={hover}: nome até {tr.Right:0}x{tr.Bottom:0}, botões a partir de {firstButton:0}x{btnTop:0} → {(overlaps ? "ENCOSTA" : "ok")}");
+                        }
+                    }
+                }
+                LikeButton.Visibility = likeWas;
+                _media.Fake("", "", false);
+                S.Widgets = saved;
+                _widgetPage = 0;
+                ArrangeHomeCards();
+                _widgetTestNoSave = false;
+            }
+            if (only != null && only.Contains("WidgetSizes"))
+            {
+                // every widget at every size, page by page; then the variations (only in memory)
+                _widgetTestNoSave = true;
+                var saved = S.Widgets;
+                SelectTab(Tab.Home, false);
+                var ids = _homeCards.Select(h => h.Id).ToList();
+                foreach (var (w, h) in WidgetSizes)
+                    foreach (int v in new[] { 0, 1 })
+                    {
+                        var which = v == 0 ? ids : ids.Where(id => WidgetVariants(id).Length > 1).ToList();
+                        S.Widgets = which.Select(id => new WidgetSpec { Id = id, W = w, H = h, V = v }).ToList();
+                        _widgetPage = 0;
+                        ArrangeHomeCards();
+                        await Task.Delay(600);
+                        for (int pg = 0; pg < _widgetPageCount; pg++)
+                        {
+                            ShowWidgetPage(pg);
+                            await ShotAsync(folder, $"ws_{w}x{h}_v{v}_p{pg}", 800);
+                        }
+                    }
+                S.Widgets = saved;
+                _widgetPage = 0;
+                ArrangeHomeCards();
+                _widgetTestNoSave = false;
+            }
+            if (only == null || only.Contains("Widgets"))
+            {
+                // (only in memory: nothing saved)
+                _widgetTestNoSave = true;
+                var saved = S.Widgets;
+                S.Widgets = new()
+                {
+                    new() { Id = "music", W = 2, H = 1 }, new() { Id = "focus", W = 1, H = 1 }, new() { Id = "weather", W = 1, H = 1 },
+                    new() { Id = "calendar", W = 2, H = 1 }, new() { Id = "devices", W = 2, H = 1, V = 1 },
+                    new() { Id = "clip", W = 2, H = 2 }, new() { Id = "clock", W = 1, H = 1 }, new() { Id = "claude", W = 1, H = 1 }, new() { Id = "downloads", W = 3, H = 1 }
+                };
+                SelectTab(Tab.Home, false);
+                ArrangeHomeCards();
+                await ShotAsync(folder, "w_1_pagina1", 1500);
+                ShowWidgetPage(1);
+                await ShotAsync(folder, "w_2_pagina2", 900);
+                ShowWidgetPage(0);
+                await Task.Delay(500);
+                EnterWidgetEdit();
+                await ShotAsync(folder, "w_3_editando", 900);
+                S.Widgets[0].W = 4;
+                LayoutWidgets(animate: true);
+                await ShotAsync(folder, "w_4_redimensionando", 120);
+                await ShotAsync(folder, "w_5_4x1", 700);
+                S.Widgets[0].W = 2; S.Widgets[0].H = 2;
+                LayoutWidgets(animate: true);
+                await ShotAsync(folder, "w_6_2x2", 900);
+                OpenWidgetsList();
+                await ShotAsync(folder, "w_8_lista", 900);
+                _openWidgetRow = "devices";
+                OpenSubPage(Loc.T("cards.title"), HomeCardsPage, slide: 0);
+                await ShotAsync(folder, "w_9_lista_dispositivos", 900);
+                _openWidgetRow = null;
+                CloseSubPage(animate: false);
+                ExitWidgetEdit();
+                await ShotAsync(folder, "w_7_fora_da_edicao", 900);
+                log.AppendLine($"widgets: páginas {_widgetPageCount}");
+                S.Widgets = saved;
+                ArrangeHomeCards();
+                _widgetTestNoSave = false;
+            }
+            if (only == null || only.Contains("Cards"))
+            {
+                // (only in memory: S.Save is never called here)
+                var saved = S.HomeCards;
+                S.HomeCards = new() { "clock", "calendar", "devices", "downloads" };
+                SelectTab(Tab.Home, false);
+                ArrangeHomeCards();
+                await ShotAsync(folder, "top_cards_novos", 1500);
+                S.HomeCards = new() { "music", "focus", "claude", "weather" };
+                ArrangeHomeCards();
+                await ShotAsync(folder, "top_cards_a", 1500);
+                S.HomeCards = new() { "clock", "calendar", "devices", "clip" };
+                ArrangeHomeCards();
+                await ShotAsync(folder, "top_cards_b", 1500);
+                var devStyle = S.DevCardStyle;
+                S.DevCardStyle = "rings";
+                UpdateDevicesCard();
+                S.HomeCards = new() { "devices", "downloads", "clock", "calendar" };
+                ArrangeHomeCards();
+                await ShotAsync(folder, "top_cards_c", 1500);
+                S.DevCardStyle = devStyle;
+                UpdateDevicesCard();
+                S.HomeCards = new() { "music", "clip", "weather" };
+                ArrangeHomeCards();
+                await ShotAsync(folder, "top_cards_tres", 1200);
+                OpenHomeCardsPage();
+                await ShotAsync(folder, "top_cards_pagina", 1200);
+                log.AppendLine($"cards: ilha {Island.ActualHeight:0} conteúdo {_subHeight:0}");
+                CloseSubPage(animate: false);
+                SetMoreOpen(true);
+                await ShotAsync(folder, "top_cards_menu", 900);
+                SetMoreOpen(false);
+                S.HomeCards = saved;
+                ArrangeHomeCards();
+            }
+            if (only == null || only.Contains("Sub"))
+            {
+                SelectTab(Tab.Home, false);
+                foreach (var (name, build) in new (string, Func<FrameworkElement>)[] { ("cal.title", CalendarPage), ("weather.title", WeatherPage), ("notif.title", NoticesPage), ("dev.title", DevicesPage) })
+                {
+                    OpenSubPage(Loc.T(name), build);
+                    await ShotAsync(folder, $"top_sub_{name}", 1200);
+                    log.AppendLine($"sub {name}: ilha {Island.ActualHeight:0} conteúdo {_subHeight:0}");
+                    CloseSubPage(animate: false);
+                }
+            }
+            if (only == null || only.Contains("Claude"))
+            {
+                SelectTab(Tab.Claude, false);
+                if (_claude.Active is { } fake)
+                {
+                    fake.Prompt = "Ajusta a altura das abas para ficar igual à do chat vazio, e organiza o Relógio e o Foco";
+                    fake.Phase = ClaudePhase.Editing;
+                    fake.StepIndex = 3;
+                    fake.StepCount = 7;
+                    RefreshClaudeTab();
+                    await ShotAsync(folder, "top_claude_trabalhando", 1200);
+                    fake.LastEdit = new FileEdit("MainWindow.cs", "C#", new[] { "-private const double H = 150;", "+private const double H = 214;", "+// 3.0: one size" });
+                    RefreshClaudeTab();
+                    await ShotAsync(folder, "top_claude_edicao", 1200);
+                }
+                _claude.FakeWorking(false);
+                RefreshClaudeTab();
+                await ShotAsync(folder, "top_claude_parado", 1500);
+            }
+            if (only == null || only.Contains("Clock"))
+            {
+                SelectTab(Tab.Clock, false);
+                _clockOnAlarms = false;
+                PlaceClockPages(animate: false);
+                UpdateClockUi();
+                await ShotAsync(folder, "top_clock_timer", 1000);
+                _clockOnAlarms = true;
+                PlaceClockPages(animate: false);
+                await ShotAsync(folder, "top_clock_alarmes", 1000);
+                _clockOnAlarms = false;
+                PlaceClockPages(animate: false);
+            }
+            if (only == null || only.Contains("Chat"))
+            {
+                SelectTab(Tab.Chat, false);
+                SetContext(new CapturedText("Oi, tudo bem? Amanhã a gente se fala sobre o projeto novo.", "Discord", IntPtr.Zero, true));
+                await ShotAsync(folder, "top_chat_contexto", 1200);
+                _answerLabel.Text = "Corrigir ortografia · Discord";
+                _answerText.Inlines.Clear();
+                _answerText.Inlines.Add(new System.Windows.Documents.Run(string.Join(" ", Enumerable.Repeat("Uma resposta longa do Notchy para ver se a rolagem aparece.", 8))));
+                SetThinking(false);
+                SetChatView(ChatView.Answer);
+                await ShotAsync(folder, "top_chat_resposta", 1200);
+                SetChatView(ChatView.Idle);
+            }
+            System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "top-log.txt"), log.ToString());
+            _claude.FakeWorking(false);
+            _media.Fake("", "", false);
+            _transfers.Fake = null;
+            _forcedState = null;
+            S.Place = place0;
+            ApplySettings();
+            await Task.Delay(800);
+            Application.Current.Shutdown();
+            return;
+        }
+        // a notification arriving while the island is open: on the notifications' list no bubble under it (the list has it), on Início the bubble
+        // (WhatsApp is already in the settings' app list, so nothing is saved)
+        if (Environment.GetEnvironmentVariable("NOTCHY_NOTIFLISTTEST") == "1")
+        {
+            await Task.Delay(5000);
+            _forcedState = IslandState.Expanded;
+            UpdateState();
+            SelectTab(Tab.Home, false);
+            await Task.Delay(800);
+            OpenSubPage(Loc.T("notif.title"), NoticesPage);
+            await Task.Delay(800);
+            OnNotice(new Notice(910101, "WhatsApp", "", "Mãe", "Já chegou em casa?", DateTime.Now, null, false));
+            await ShotAsync(folder, "notif_lista_aberta", 1200);
+            CloseSubPage(animate: false);
+            await Task.Delay(600);
+            OnNotice(new Notice(910102, "WhatsApp", "", "Mãe", "Me liga quando puder", DateTime.Now, null, false));
+            await ShotAsync(folder, "notif_inicio", 1200);
+            Application.Current.Shutdown();
+            return;
+        }
+        // the Downloads tab in each state, at the top and on the side (only in memory: nothing saved)
+        if (Environment.GetEnvironmentVariable("NOTCHY_DLTABTEST") == "1")
+        {
+            await Task.Delay(5000);
+            var place0 = S.Place;
+            var now = DateTime.UtcNow;
+            var hist = new[] { ("Relatório anual 2026 - versão final revisada.pdf", 4_812_000L, 2), ("ferias.jpg", 2_300_000L, 14), ("setup-obs-31.0.exe", 142_000_000L, 55), ("aula-07.mp4", 812_000_000L, 180), ("projeto.zip", 58_000_000L, 1500), ("podcast.mp3", 61_000_000L, 4000), ("planilha.xlsx", 88_000L, 9000), ("dados.bin", 1_000_000L, 90000) }
+                .Select(h => new DownloadEntry($@"C:\Users\teste\Downloads\{h.Item1}", h.Item2, now.AddMinutes(-h.Item3))).ToList();
+            var act = new List<DownloadFile> { new(@"C:\t\filme.mkv.crdownload", "filme.mkv", 420_000_000, 9_500_000, 1_400_000_000), new(@"C:\t\driver.zip.part", "driver.zip", 3_000_000, 0), new(@"C:\t\live.ts.part", "live.ts", 48_000_000, 2_400_000) };
+            void Fill()
+            {
+                foreach (var f in act)
+                    if (_dlRows.TryGetValue(f.PartialPath, out var r))
+                    {
+                        var info = new TransferInfo(TransferKind.Download, f.Name, 1, f.Progress, f.Bytes, f.Total, f.BytesPerSecond > 0 ? f.BytesPerSecond : null, f.Eta);
+                        r.name.Text = f.Name; r.detail.Text = TransferDetail(info); r.pct.Text = f.Progress is double v ? $"{Math.Floor(v * 100)}%" : "";
+                        r.fill.Width = f.Progress is double pv ? Math.Max(4, r.bar.ActualWidth * pv) : r.bar.ActualWidth * 0.28;
+                    }
+            }
+            var blur0 = S.BlurEnabled; var see0 = S.SeeThrough;
+            foreach (var (place, name, blur) in new[] { (IslandPlace.Top, "topo", false), (IslandPlace.Left, "lateral", false), (IslandPlace.Top, "vidro_topo", true), (IslandPlace.Left, "vidro_lateral", true) })
+            {
+                S.Place = place;
+                S.BlurEnabled = blur; S.SeeThrough = 0;
+                ApplySettings();
+                await Task.Delay(1500);
+                _forcedState = IslandState.Expanded;
+                UpdateState();
+                SelectTab(Tab.Downloads, false);
+                BuildDownloadsTab(null, new List<DownloadFile>(), new List<DownloadEntry>());
+                await ShotAsync(folder, $"dl_{name}_1_vazio", 900);
+                BuildDownloadsTab(null, act, hist.Take(3).ToList());
+                await Task.Delay(400); Fill();
+                await ShotAsync(folder, $"dl_{name}_2_ativos", 500);
+                // the ✕ held halfway: the red ring half full
+                static IEnumerable<Button> Buttons(DependencyObject o)
+                {
+                    for (int i = 0; i < VisualTreeHelper.GetChildrenCount(o); i++)
+                    {
+                        var c = VisualTreeHelper.GetChild(o, i);
+                        if (c is Button bt) yield return bt;
+                        foreach (var x in Buttons(c)) yield return x;
+                    }
+                }
+                if (Buttons(DownloadsList).FirstOrDefault(x => (x.ToolTip as string) == Loc.T("dl.cancel")) is { } hx)
+                {
+                    hx.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = PreviewMouseLeftButtonDownEvent });
+                    await ShotAsync(folder, $"dl_{name}_2b_segurando", 420);
+                    hx.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = PreviewMouseLeftButtonUpEvent });
+                    await ShotAsync(folder, $"dl_{name}_2c_soltou", 120);
+                }
+                BuildDownloadsTab(null, new List<DownloadFile>(), hist);
+                await ShotAsync(folder, $"dl_{name}_3_recentes", 700);
+                _dlHistoryRows[1].RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = Mouse.MouseEnterEvent });
+                await ShotAsync(folder, $"dl_{name}_3b_hover", 200);
+                _dlHistoryRows[1].RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = Mouse.MouseLeaveEvent });
+                _dlSel.SetMode(true); _dlSel.Marked.Add(hist[0].Path); _dlSel.Marked.Add(hist[2].Path); _dlSel.Sync(); UpdateSelChrome();
+                await ShotAsync(folder, $"dl_{name}_4_marcados", 600);
+                _dlSel.Reset(); UpdateSelChrome();
+                _dlRemoved = (hist[1], 1); _dlUndoUntil = DateTime.UtcNow.AddSeconds(DlUndoSeconds);
+                BuildDownloadsTab(null, new List<DownloadFile>(), hist.Where((_, i) => i != 1).ToList());
+                await ShotAsync(folder, $"dl_{name}_4b_tirado", 700);
+                _dlRemoved = null;
+                _dlCleared = new List<DownloadEntry>(); _dlUndoUntil = DateTime.UtcNow.AddSeconds(DlUndoSeconds);
+                BuildDownloadsTab(null, new List<DownloadFile>(), new List<DownloadEntry>());
+                await ShotAsync(folder, $"dl_{name}_5_desfazer", 1200);
+                _dlCleared = null;
+                _forcedState = null;
+                UpdateState();
+            }
+            S.Place = place0; S.BlurEnabled = blur0; S.SeeThrough = see0;
+            ApplySettings();
+            await Task.Delay(800);
+            Application.Current.Shutdown();
+            return;
+        }
+        // the download bubble beside the music island: arrow + %, at the top and standing on the left (only in memory: nothing saved)
+        if (Environment.GetEnvironmentVariable("NOTCHY_DLPODTEST") == "1")
+        {
+            await Task.Delay(5000);
+            var place0 = S.Place;
+            foreach (var (place, name) in new[] { (IslandPlace.Top, "topo"), (IslandPlace.Left, "lateral") })
+            {
+                S.Place = place;
+                ApplySettings();
+                await Task.Delay(1500);
+                _media.Fake("Waking up", "Teste", true);
+                _claude.FakeWorking(true);
+                foreach (var p in new[] { 0.07, 1.0 })
+                {
+                    _transfers.Fake = new TransferInfo(TransferKind.Download, "filme.mp4", 1, p >= 1 ? 0.999 : p, 70_000_000, 1_000_000_000, 8_000_000, TimeSpan.FromSeconds(70));
+                    PollTransfers();
+                    UpdateState();
+                    await ShotAsync(folder, $"dlpod_{name}_{(int)(p * 100)}", 2500);
+                }
+                _transfers.Fake = null;
+                PollTransfers();
+            }
+            S.Place = place0;
+            ApplySettings();
+            await Task.Delay(800);
+            Application.Current.Shutdown();
+            return;
+        }
         if (Environment.GetEnvironmentVariable("NOTCHY_SIDEALLTEST") == "1")
         {
             S.ClaudeShowInCompact = true;
@@ -4182,7 +5675,336 @@ public partial class MainWindow : Window
             Application.Current.Shutdown();
             return;
         }
+        // only Copiados' search order (quick): copied text first, then pictures the words were read in (only in memory)
+        if (Environment.GetEnvironmentVariable("NOTCHY_CLIPORDERTEST") == "1")
+        {
+            await Task.Delay(4000);
+            var keep = _clip.Items.ToList();
+            bool keepSave = _clip.DontSave;
+            _clip.DontSave = true;
+            _clip.Items.Clear();
+            _clip.Items.Add(new ClipItem { Kind = ClipKind.Image, Width = 800, Height = 600, App = "Notchy", Ocr = "Reunião remarcada para quinta às 14h", Time = DateTime.Now.AddMinutes(-1) });
+            _clip.Items.Add(new ClipItem { Kind = ClipKind.Text, Text = "Notas soltas", App = "Code", Time = DateTime.Now.AddMinutes(-2) });
+            _clip.Items.Add(new ClipItem { Kind = ClipKind.Text, Text = "Reunião remarcada para quinta às 14h, sala 3", App = "Bloco de Notas", Time = DateTime.Now.AddMinutes(-30) });
+            SelectTab(Tab.Clip, false);
+            var log = new System.Text.StringBuilder();
+            foreach (var q in new[] { "reuniao quinta", "" })
+            {
+                _clipBox.Text = q;
+                RenderClip();
+                await Task.Delay(200);
+                log.AppendLine($"busca “{q}”: " + string.Join(" | ", _clipRows.Select(r => r.item.Kind + ":" + ClipTitle(r.item))));
+            }
+            bool ok = _clipRows.Count == 3 && _clipRows[0].item.Kind == ClipKind.Image; // (no search: newest first, as before)
+            _clipBox.Text = "reuniao quinta";
+            RenderClip();
+            ok &= _clipRows.Count == 2 && _clipRows[0].item.Kind == ClipKind.Text && _clipRows[1].item.Kind == ClipKind.Image;
+            log.AppendLine($"ok: {ok}");
+            _clipBox.Text = "";
+            _clip.Items.Clear();
+            _clip.Items.AddRange(keep);
+            _clip.DontSave = keepSave;
+            RenderClip();
+            System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "order.txt"), log.ToString());
+            Application.Current.Shutdown();
+            return;
+        }
+        // only Copiados' colours filter and the empty clipboard drawing (quick; made-up items only in memory)
+        if (Environment.GetEnvironmentVariable("NOTCHY_CLIPCOLORTEST") == "1")
+        {
+            await Task.Delay(4000); // (the hello wave first)
+            _forcedState = IslandState.Expanded;
+            UpdateState();
+            var log = new System.Text.StringBuilder();
+            var keep = _clip.Items.ToList();
+            bool keepSave = _clip.DontSave;
+            _clip.DontSave = true;
+            _clip.Items.Clear();
+            _clip.Items.Add(new ClipItem { Kind = ClipKind.Color, Text = "#E8825F", App = "Zen", Time = DateTime.Now.AddMinutes(-1) });
+            _clip.Items.Add(new ClipItem { Kind = ClipKind.Text, Text = "Notas da reunião de terça", App = "Bloco de Notas", Time = DateTime.Now.AddMinutes(-2) });
+            _clip.Items.Add(new ClipItem { Kind = ClipKind.Color, Text = "rgb(127, 208, 255)", App = "Code", Time = DateTime.Now.AddMinutes(-3) });
+            SelectTab(Tab.Clip, false);
+            _clipFilter = ClipKind.Color;
+            RenderClip();
+            await ShotAsync(folder, "color_filter", 700);
+            log.AppendLine($"Cores: {string.Join(", ", _clipRows.Select(r => r.item.Text))}");
+            _clipFilter = ClipKind.Text;
+            RenderClip();
+            await Task.Delay(300);
+            log.AppendLine($"Texto: {string.Join(", ", _clipRows.Select(r => r.item.Text))}");
+            _clipFilter = null;
+            _clip.Items.Clear();
+            RenderClip();
+            await ShotAsync(folder, "empty_a", 900);   // the sheet falling
+            await ShotAsync(folder, "empty_b", 1000);  // on the board
+            _clip.Items.AddRange(keep);
+            _clip.DontSave = keepSave;
+            RenderClip();
+            System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "colors.txt"), log.ToString());
+            Application.Current.Shutdown();
+            return;
+        }
+        // only Copiados' picture preview (quick): a row chosen with the arrows shows its picture, left of the pin
+        // (made-up items only in memory; the one test picture file is deleted at the end)
+        if (Environment.GetEnvironmentVariable("NOTCHY_CLIPPICTEST") == "1")
+        {
+            await Task.Delay(4000); // (the hello wave first)
+            _forcedState = IslandState.Expanded;
+            UpdateState();
+            var keep = _clip.Items.ToList();
+            bool keepSave = _clip.DontSave;
+            _clip.DontSave = true;
+            var pic = new ClipItem { Kind = ClipKind.Image, Width = 640, Height = 400, App = "Notchy", Time = DateTime.Now.AddMinutes(-2) };
+            System.IO.Directory.CreateDirectory(ClipboardService.ImageFolder);
+            var art = new DrawingVisual();
+            using (var dc = art.RenderOpen())
+                dc.DrawRectangle(new LinearGradientBrush(Color.FromRgb(0x3B, 0x4D, 0x7A), Color.FromRgb(0xD9, 0x8A, 0x6A), 30), null, new Rect(0, 0, 640, 400));
+            var bmp = new System.Windows.Media.Imaging.RenderTargetBitmap(640, 400, 96, 96, PixelFormats.Pbgra32);
+            bmp.Render(art);
+            var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
+            enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bmp));
+            using (var f = System.IO.File.Create(pic.ImagePath)) enc.Save(f);
+            string win = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            _clip.Items.Clear();
+            _clip.Items.Add(new ClipItem { Kind = ClipKind.Text, Text = "Notas da reunião de terça", App = "Bloco de Notas", AppPath = System.IO.Path.Combine(win, "notepad.exe"), Time = DateTime.Now.AddMinutes(-1) });
+            _clip.Items.Add(pic);
+            _clip.Items.Add(new ClipItem { Kind = ClipKind.Files, Text = @"C:\teste\relatorio.pdf", App = "Explorador", AppPath = System.IO.Path.Combine(win, "explorer.exe"), Time = DateTime.Now.AddMinutes(-3) });
+            _clipFilter = null;
+            SelectTab(Tab.Clip, false);
+            RenderClip();
+            await Task.Delay(600);
+            _clipKeys = true;
+            ShowClipKeysHint(true);
+            _clipSel = 1;
+            MarkClipSel(scroll: true);
+            await ShotAsync(folder, "pic_keys", 500);
+            _clipSel = 2; // (moving on: the picture goes)
+            MarkClipSel(scroll: true);
+            await ShotAsync(folder, "pic_keys_next", 400);
+            _clipKeys = false;
+            _clipSel = -1;
+            ShowClipKeysHint(false);
+            MarkClipSel(scroll: false);
+            _clipOver.Children.Clear();
+            _clip.Items.Clear();
+            _clip.Items.AddRange(keep);
+            _clip.DontSave = keepSave;
+            try { System.IO.File.Delete(pic.ImagePath); } catch { }
+            Application.Current.Shutdown();
+            return;
+        }
+        // only Copiados' rows and top line (quick): lower rows, the hint on hover, ⏸ and the shortcut, paused, empty
+        // (made-up items and settings only in memory: nothing is saved)
+        if (Environment.GetEnvironmentVariable("NOTCHY_CLIPROWTEST") == "1")
+        {
+            await Task.Delay(4000); // (the hello wave first)
+            _forcedState = IslandState.Expanded;
+            UpdateState();
+            var keep = _clip.Items.ToList();
+            bool keepSave = _clip.DontSave, keepPaused = S.ClipPaused;
+            string keepKey = S.ClipHotkey;
+            _clip.DontSave = true;
+            string win = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            _clip.Items.Clear();
+            _clip.Items.Add(new ClipItem { Kind = ClipKind.Text, Text = "Notas da reunião de terça — levar o relatório impresso", App = "Bloco de Notas", AppPath = System.IO.Path.Combine(win, "notepad.exe"), Time = DateTime.Now.AddMinutes(-1) });
+            _clip.Items.Add(new ClipItem { Kind = ClipKind.Link, Text = "https://youtube.com/watch?v=jump", App = "Notchy", AppPath = Environment.ProcessPath!, Time = DateTime.Now.AddMinutes(-2) });
+            _clip.Items.Add(new ClipItem { Kind = ClipKind.Files, Text = @"C:\teste\relatorio.pdf", App = "Explorador", AppPath = System.IO.Path.Combine(win, "explorer.exe"), Time = DateTime.Now.AddMinutes(-3) });
+            _clip.Items.Add(new ClipItem { Kind = ClipKind.Color, Text = "#E8825F", App = "Zen", Time = DateTime.Now.AddMinutes(-4) });
+            _clip.Items.Add(new ClipItem { Kind = ClipKind.Text, Text = "Configuração da ação do botão", App = "Code", Time = DateTime.Now.AddDays(-1) });
+            _clip.Items.Add(new ClipItem { Kind = ClipKind.Text, Text = "pedido #48213 — chega na quinta", App = "Code", Time = DateTime.Now.AddDays(-2) });
+            S.ClipHotkey = "Win+V";
+            S.ClipPaused = false;
+            _clipFilter = null;
+            SelectTab(Tab.Clip, false);
+            RenderClip();
+            await Task.Delay(600);
+            _clipRows[1].row.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = Mouse.MouseEnterEvent });
+            await ShotAsync(folder, "row_hover", 300);
+            _clipRows[1].row.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = Mouse.MouseLeaveEvent });
+            // as if opened by the shortcut: the keys hint, the search box outlined, the chosen row's keys
+            _clipKeys = true;
+            _clipSel = 2;
+            ShowClipKeysHint(true);
+            Activate();
+            Keyboard.Focus(_clipBox);
+            MarkClipSel(scroll: false);
+            await ShotAsync(folder, "row_keys", 300);
+            _clipKeys = false;
+            _clipSel = -1;
+            ShowClipKeysHint(false);
+            Keyboard.ClearFocus();
+            MarkClipSel(scroll: false);
+            S.ClipPaused = true;
+            RenderClip();
+            await ShotAsync(folder, "row_paused", 400);
+            S.ClipPaused = false;
+            _clip.Items.Clear();
+            RenderClip();
+            await ShotAsync(folder, "row_empty", 400);
+            _clip.Items.AddRange(keep);
+            _clip.DontSave = keepSave;
+            S.ClipPaused = keepPaused;
+            S.ClipHotkey = keepKey;
+            Application.Current.Shutdown();
+            return;
+        }
+        // only Copiados' app icons (quick): new copies with their program, an old one without (made-up items, only in memory)
+        if (Environment.GetEnvironmentVariable("NOTCHY_CLIPICONTEST") == "1")
+        {
+            await Task.Delay(4000); // (the hello wave first)
+            _forcedState = IslandState.Expanded;
+            UpdateState();
+            var keep = _clip.Items.ToList();
+            bool keepSave = _clip.DontSave;
+            _clip.DontSave = true;
+            string win = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            _clip.Items.Clear();
+            _clip.Items.Add(new ClipItem { Kind = ClipKind.Text, Text = "Notas da reunião de terça", App = "Bloco de Notas", AppPath = System.IO.Path.Combine(win, "notepad.exe"), Time = DateTime.Now.AddMinutes(-1) });
+            _clip.Items.Add(new ClipItem { Kind = ClipKind.Link, Text = "https://youtube.com/watch?v=jump", App = "Notchy", AppPath = Environment.ProcessPath!, Time = DateTime.Now.AddMinutes(-2) });
+            _clip.Items.Add(new ClipItem { Kind = ClipKind.Files, Text = @"C:\teste\relatorio.pdf", App = "Explorador de Arquivos", AppPath = System.IO.Path.Combine(win, "explorer.exe"), Time = DateTime.Now.AddMinutes(-3) });
+            _clip.Items.Add(new ClipItem { Kind = ClipKind.Color, Text = "#E8825F", App = "Zen", Time = DateTime.Now.AddMinutes(-4) });
+            _clip.Items.Add(new ClipItem { Kind = ClipKind.Text, Text = "Cópia antiga, sem programa guardado", App = "Code", Time = DateTime.Now.AddDays(-1) });
+            _clipFilter = null;
+            SelectTab(Tab.Clip, false);
+            RenderClip();
+            await ShotAsync(folder, "clip_icons", 900);
+            var old = _clip.Items[^1]; // the old copy on top: its sign and the app's name in words
+            _clip.Items.Remove(old);
+            _clip.Items.Insert(0, old);
+            RenderClip();
+            await ShotAsync(folder, "clip_icons_old", 500);
+            _clip.Items.Clear();
+            _clip.Items.AddRange(keep);
+            _clip.DontSave = keepSave;
+            Application.Current.Shutdown();
+            return;
+        }
+        // only Copiados' Limpar (quick): it clears what the filter or the search shows, never the pinned (made-up items, only in memory)
+        if (Environment.GetEnvironmentVariable("NOTCHY_CLIPCLEARTEST") == "1")
+        {
+            await Task.Delay(4000); // (the hello wave first)
+            _forcedState = IslandState.Expanded;
+            UpdateState();
+            var log = new System.Text.StringBuilder();
+            var keep = _clip.Items.ToList();
+            bool keepSave = _clip.DontSave;
+            _clip.DontSave = true;
+            void Seed()
+            {
+                _clip.Items.Clear();
+                _clip.Items.Add(new ClipItem { Kind = ClipKind.Text, Text = "Notas da reunião de terça", App = "Notepad", Time = DateTime.Now.AddMinutes(-1) });
+                _clip.Items.Add(new ClipItem { Kind = ClipKind.Image, Width = 800, Height = 600, App = "Notchy", Time = DateTime.Now.AddMinutes(-2) });
+                _clip.Items.Add(new ClipItem { Kind = ClipKind.Link, Text = "https://youtube.com/watch?v=jump", App = "Zen", Time = DateTime.Now.AddMinutes(-3) });
+                _clip.Items.Add(new ClipItem { Kind = ClipKind.Image, Width = 320, Height = 200, App = "Zen", Time = DateTime.Now.AddMinutes(-4), Pinned = true });
+                _clip.Items.Add(new ClipItem { Kind = ClipKind.Text, Text = "Nota fiscal do mês", App = "Code", Time = DateTime.Now.AddMinutes(-5) });
+            }
+            string Kinds() => string.Join(",", _clip.Items.Select(x => x.Kind + (x.Pinned ? "*" : "")));
+            async Task Clear(string shot)
+            {
+                await ShotAsync(folder, shot, 500);
+                var pill = TestFind<TextBlock>(_clipChips, t => t.Text.StartsWith(Loc.T("clip.clear")));
+                log.AppendLine($"{shot}: botão “{pill?.Text}”");
+                TestClick(pill);
+                await Task.Delay(800);
+                EndClipUndo();
+                log.AppendLine($"  depois: {Kinds()}");
+            }
+            SelectTab(Tab.Clip, false);
+            Seed(); _clipFilter = ClipKind.Image; RenderClip();
+            await Clear("clear_imagens");     // want: only the unpinned image gone
+            log.AppendLine($"  ok: {Kinds() == "Text,Link,Image*,Text"}");
+            Seed(); _clipFilter = null; _clipBox.Text = "nota"; RenderClip();
+            await Clear("clear_busca");       // want: the two "nota" texts gone
+            log.AppendLine($"  ok: {Kinds() == "Image,Link,Image*"}");
+            _clipBox.Text = "";
+            Seed(); RenderClip();
+            await Clear("clear_tudo");        // want: only the pinned left
+            log.AppendLine($"  ok: {Kinds() == "Image*"}");
+            _clip.Items.Clear();
+            _clip.Items.AddRange(keep);
+            _clip.DontSave = keepSave;
+            System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "clipclear.txt"), log.ToString());
+            Application.Current.Shutdown();
+            return;
+        }
         // only Copiados' search box (quick): empty, then with text
+        if (Environment.GetEnvironmentVariable("NOTCHY_NOTICEFLOODTEST") == "1")
+        {
+            // ~200 notifications piled up in Windows' notification center (days without clearing them): what Notchy's
+            // memory does while it keeps reading them. Silent and without pop-ups, from built-in apps (Windows keeps
+            // at most 20 per app), all in one group that is taken away at the end (and they expire in an hour anyway).
+            var log = new System.Text.StringBuilder();
+            using var me = System.Diagnostics.Process.GetCurrentProcess();
+            string Mem() { me.Refresh(); return $"privada {me.PrivateMemorySize64 / 1048576} MB · ws {me.WorkingSet64 / 1048576} MB · .NET {GC.GetTotalMemory(false) / 1048576} MB · handles {me.HandleCount}"; }
+            int floodSeconds = int.TryParse(Environment.GetEnvironmentVariable("NOTCHY_FLOODSECONDS"), out int fs) ? fs : 180;
+            void Gc() { GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect(); }
+            async Task Watch(string what, int seconds)
+            {
+                int step = seconds > 300 ? 60 : 15;
+                for (int s = 0; s < seconds; s += step)
+                {
+                    await Task.Delay(step * 1000);
+                    log.AppendLine($"  {what} +{s + step}s: {Mem()} · lista {_notices.History.Count} · vistas {_notices.SeenCount}");
+                }
+            }
+            await Task.Delay(6000);
+            async Task<int> Center() => (await Windows.UI.Notifications.Management.UserNotificationListener.Current
+                .GetNotificationsAsync(Windows.UI.Notifications.NotificationKinds.Toast)).Count;
+            Gc();
+            log.AppendLine($"início: {Mem()} · central do Windows {await Center()} · lista {_notices.History.Count}");
+            await Watch("sem as 200", 60);
+            Gc();
+            log.AppendLine($"sem as 200, depois do GC: {Mem()}");
+
+            string[] apps =
+            {
+                "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", "Microsoft.WindowsCamera_8wekyb3d8bbwe!App",
+                "Microsoft.BingWeather_8wekyb3d8bbwe!App", "Microsoft.ScreenSketch_8wekyb3d8bbwe!App", "Microsoft.WindowsSoundRecorder_8wekyb3d8bbwe!App",
+                "Microsoft.WindowsStore_8wekyb3d8bbwe!App", "Microsoft.Todos_8wekyb3d8bbwe!App", "Microsoft.Paint_8wekyb3d8bbwe!App", "Microsoft.WindowsAlarms_8wekyb3d8bbwe!App",
+            };
+            const string Group = "notchyflood";
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            for (int i = 0; i < 200; i++)
+            {
+                var xml = new Windows.Data.Xml.Dom.XmlDocument();
+                xml.LoadXml($"<toast><visual><binding template=\"ToastGeneric\"><text>Mensagem de teste {i + 1}</text>"
+                    + $"<text>Uma notificação comum, com uma frase de texto como as de um chat ou e-mail, número {i + 1}.</text></binding></visual><audio silent=\"true\"/></toast>");
+                var toast = new Windows.UI.Notifications.ToastNotification(xml)
+                    { SuppressPopup = true, Group = Group, Tag = "t" + i, ExpirationTime = DateTimeOffset.Now.AddHours(1) };
+                try { Windows.UI.Notifications.ToastNotificationManager.CreateToastNotifier(apps[i % apps.Length]).Show(toast); }
+                catch (Exception ex) { log.AppendLine($"  envio {i} falhou: {ex.Message}"); }
+                await Task.Delay(40);
+            }
+            await Task.Delay(8000);
+            log.AppendLine($"200 enviadas em {clock.Elapsed.TotalSeconds:0} s: {Mem()} · central do Windows {await Center()} · lista {_notices.History.Count} · vistas {_notices.SeenCount}");
+            await Watch("com as 200", floodSeconds);
+            Gc();
+            log.AppendLine($"com as 200, depois do GC: {Mem()}");
+
+            // the bell's page, opened and closed again and again
+            _forcedState = IslandState.Expanded;
+            UpdateState();
+            for (int k = 0; k < 10; k++)
+            {
+                OpenSubPage(Loc.T("notif.title"), NoticesPageForBell);
+                await Task.Delay(700);
+                if (k == 0) await ShotAsync(folder, "notices_flood", 300);
+                CloseSubPage(false);
+                await Task.Delay(300);
+            }
+            Gc();
+            log.AppendLine($"página aberta 10 vezes, depois do GC: {Mem()}");
+
+            foreach (var a in apps)
+                try { Windows.UI.Notifications.ToastNotificationManager.History.RemoveGroup(Group, a); }
+                catch (Exception ex) { log.AppendLine($"  limpeza {a} falhou: {ex.Message}"); }
+            await Task.Delay(5000);
+            Gc();
+            log.AppendLine($"depois de tirar as 200: {Mem()} · central do Windows {await Center()}");
+            System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "flood.txt"), log.ToString());
+            Application.Current.Shutdown();
+            return;
+        }
         if (Environment.GetEnvironmentVariable("NOTCHY_CLIPSEARCHTEST") == "1")
         {
             await Task.Delay(4000); // (the hello wave first)
@@ -4192,6 +6014,15 @@ public partial class MainWindow : Window
             await ShotAsync(folder, "search_empty", 900);
             _clipBox.Text = "boleto";
             await ShotAsync(folder, "search_typed", 400);
+            _clipBox.Text = "";
+            // scrolled down, then a search: back at the top, where the results start
+            var clipSv = _clipScroller as ScrollViewer ?? FindScroller(_clipScroller!)!;
+            clipSv.ScrollToVerticalOffset(400);
+            await ShotAsync(folder, "search_scrolled", 500);
+            double before = clipSv.VerticalOffset;
+            _clipBox.Text = "a";
+            await ShotAsync(folder, "search_after_scroll", 500);
+            System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "search.txt"), $"rolagem antes {before:0} · depois de pesquisar {clipSv.VerticalOffset:0}");
             _clipBox.Text = "";
             Application.Current.Shutdown();
             return;
@@ -4280,8 +6111,100 @@ public partial class MainWindow : Window
             Application.Current.Shutdown();
             return;
         }
+        // what a picture holds, frame by frame (NOTCHY_PICINFO=a.gif|b.webp): to see why a moving one stopped moving
+        if (Environment.GetEnvironmentVariable("NOTCHY_PICINFO") is { Length: > 0 } infoPics)
+        {
+            var log = new System.Text.StringBuilder();
+            foreach (var pic in infoPics.Split('|').SelectMany(x => x.EndsWith(".gif", StringComparison.OrdinalIgnoreCase) ? new[] { x, SaveWebp(x) } : new[] { x }))
+            {
+                try
+                {
+                    using var img = SixLabors.ImageSharp.Image.Load(pic);
+                    log.AppendLine($"{System.IO.Path.GetFileName(pic)}: {img.Width}x{img.Height} formato {img.Metadata.DecodedImageFormat?.Name} quadros {img.Frames.Count} bytes {new System.IO.FileInfo(pic).Length}");
+                    var gm = SixLabors.ImageSharp.MetadataExtensions.GetGifMetadata(img.Metadata);
+                    var wm = SixLabors.ImageSharp.MetadataExtensions.GetWebpMetadata(img.Metadata);
+                    log.AppendLine($"  gif: repetir {gm.RepeatCount} · webp: repetir {wm.RepeatCount} formato {wm.FileFormat} fundo {wm.BackgroundColor}");
+                    for (int i = 0; i < Math.Min(img.Frames.Count, 6); i++)
+                    {
+                        var f = img.Frames[i];
+                        var g = SixLabors.ImageSharp.MetadataExtensions.GetGifMetadata(f.Metadata);
+                        var w = SixLabors.ImageSharp.MetadataExtensions.GetWebpMetadata(f.Metadata);
+                        log.AppendLine($"  quadro {i}: gif atraso {g.FrameDelay} descarte {g.DisposalMethod} · webp atraso {w.FrameDelay} mistura {w.BlendMethod} descarte {w.DisposalMethod}");
+                    }
+                }
+                catch (Exception ex) { log.AppendLine($"{pic}: {ex.Message}"); }
+            }
+            System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "picinfo.txt"), log.ToString());
+            Application.Current.Shutdown();
+            return;
+        }
+        // the capture over a picture, the mouse moved by the test from one thing to the next (and back): how long each
+        // takes to light up after the mouse gets there (NOTCHY_CAPLIVETEST=print.png; the picture is Premiere's window)
+        if (Environment.GetEnvironmentVariable("NOTCHY_CAPLIVETEST") is { Length: > 0 } livePic)
+        {
+            var log = new System.Text.StringBuilder();
+            var premiere = System.Diagnostics.Process.GetProcessesByName("Adobe Premiere Pro").FirstOrDefault()?.MainWindowHandle ?? IntPtr.Zero;
+            log.AppendLine($"elementos pedidos a: {(premiere == IntPtr.Zero ? "ninguém" : "Premiere aberto")}");
+            CaptureWindow.TestPicture = (livePic, new System.Drawing.Point(-8, -8), premiere);
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var cap = new CaptureWindow(new Point(1720, 20), 400);
+            log.AppendLine($"abrir: {clock.ElapsedMilliseconds}ms");
+            double lastChange = 0;
+            Rect lit = Rect.Empty;
+            cap.LitChanged = r => { lastChange = clock.Elapsed.TotalMilliseconds; lit = r; };
+            cap.Show();
+            await Task.Delay(1500);
+            var size = System.Drawing.Image.FromFile(livePic).Size;
+            Point Dev(double fx, double fy) => new(-8 + fx * size.Width, -8 + fy * size.Height);
+            var at = Dev(0.5, 0.5);
+            var targets = new (string name, double fx, double fy)[]
+            {
+                ("ícone do painel", .03, .19), ("linha do tempo", .3, .645), ("texto no topo", .84, .14), ("vídeo", .7, .4),
+                ("lista à direita", .93, .325), ("botão sob o vídeo", .7, .615), ("clipe", .47, .77),
+                ("ícone do painel (de novo)", .03, .19), ("texto no topo (de novo)", .84, .14), ("clipe (de novo)", .47, .77)
+            };
+            foreach (var (name, fx, fy) in targets)
+            {
+                var to = Dev(fx, fy);
+                for (int i = 1; i <= 25; i++) // (the mouse travels there in about 200 ms)
+                {
+                    var q = at + (to - at) * (i / 25.0);
+                    cap.TestTrack(cap.StageOf(q.X, q.Y));
+                    await Task.Delay(8);
+                }
+                at = to;
+                double arrived = clock.Elapsed.TotalMilliseconds;
+                while (clock.Elapsed.TotalMilliseconds - arrived < 3000 && clock.Elapsed.TotalMilliseconds - Math.Max(arrived, lastChange) < 700) await Task.Delay(10);
+                var k = (cap.StageOf(1, 1) - cap.StageOf(0, 0)).X;
+                log.AppendLine($"{name}: {(lastChange < arrived ? "já estava aceso ao chegar" : $"{lastChange - arrived:0}ms depois de chegar")} · {lit.Width / k:0}x{lit.Height / k:0}");
+            }
+            cap.Close();
+            System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "caplive.txt"), log.ToString());
+            Application.Current.Shutdown();
+            return;
+        }
+        // the capture's blocks from a picture alone (NOTCHY_BLOCKSTEST=print.png): the boxes at some spots, as text
+        if (Environment.GetEnvironmentVariable("NOTCHY_BLOCKSTEST") is { Length: > 0 } blockPic)
+        {
+            using var bmp = new System.Drawing.Bitmap(blockPic);
+            var data = bmp.LockBits(new System.Drawing.Rectangle(0, 0, bmp.Width, bmp.Height), System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            var bytes = new byte[data.Stride * data.Height];
+            System.Runtime.InteropServices.Marshal.Copy(data.Scan0, bytes, 0, bytes.Length);
+            var blocks = new ImageBlocks(bytes, data.Stride);
+            var sb = new System.Text.StringBuilder();
+            foreach (var (fx, fy) in new[] { (.03, .19), (.30, .645), (.84, .14), (.70, .40), (.93, .325), (.70, .615), (.47, .77), (.035, .155) })
+            {
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                var chain = blocks.Chain(new ImageBlocks.Box(0, 0, bmp.Width - 1, bmp.Height - 1), (int)(fx * bmp.Width), (int)(fy * bmp.Height));
+                sb.AppendLine($"{fx},{fy}: {clock.ElapsedMilliseconds}ms " + string.Join(" > ", chain.Select(c => $"{c.W}x{c.H}@{c.X0},{c.Y0}")));
+            }
+            bmp.UnlockBits(data);
+            System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "blocks.txt"), sb.ToString());
+            Application.Current.Shutdown();
+            return;
+        }
         // only Settings pages (e.g. NOTCHY_SETTINGSTEST=calendar): straight to them, the island prints skipped
-        string? settingsOnly = Environment.GetEnvironmentVariable("NOTCHY_SETTINGSTEST");
+        settingsOnly = Environment.GetEnvironmentVariable("NOTCHY_SETTINGSTEST");
         if (!string.IsNullOrEmpty(settingsOnly)) goto settings;
         // only the pinned capture (quick): the names under the buttons, the zoom inside the picture, a corner resize
         if (Environment.GetEnvironmentVariable("NOTCHY_PINTEST") == "1")
@@ -4723,11 +6646,13 @@ public partial class MainWindow : Window
         // only the shelf's sideways scroll (quick): many files, the wheel walks along them and the thin bar shows
         if (Environment.GetEnvironmentVariable("NOTCHY_SHELFSCROLLTEST") == "1")
         {
-            var saved = _shelf.ToList();
+            _shelfDontSave = true; // (made-up files; the saved shelf is left alone)
             _shelf.Clear();
-            for (int i = 1; i <= 10; i++)
+            string dir = System.IO.Path.Combine(folder, "arquivos");
+            System.IO.Directory.CreateDirectory(dir);
+            for (int i = 1; i <= 14; i++)
             {
-                var p = System.IO.Path.Combine(folder, $"arquivo {i}.txt");
+                var p = System.IO.Path.Combine(dir, $"arquivo {i}.txt");
                 System.IO.File.WriteAllText(p, "x");
                 _shelf.Add(p);
             }
@@ -4737,6 +6662,7 @@ public partial class MainWindow : Window
             UpdateState();
             await Task.Delay(900);
             SelectTab(Tab.Shelf, false);
+            // 14 files: rows of 5 read left to right, two rows seen, the third reached scrolling down
             await ShotAsync(folder, "h1_start", 1200);
             _shelfSel.SetMode(true);
             _shelfSel.MarkAll();
@@ -4745,9 +6671,9 @@ public partial class MainWindow : Window
             ShelfScroll.RaiseEvent(wheel);
             await ShotAsync(folder, "h2a_gliding", 60);
             await ShotAsync(folder, "h2_wheel", 600);
-            ShelfScroll.ScrollToRightEnd();
+            ShelfScroll.ScrollToBottom();
             await ShotAsync(folder, "h3_end", 400);
-            System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "result.txt"), $"tratado {wheel.Handled} rolável {ShelfScroll.ScrollableWidth:0} posição {ShelfScroll.HorizontalOffset:0}");
+            System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "result.txt"), $"rolável para baixo {ShelfScroll.ScrollableHeight:0} posição {ShelfScroll.VerticalOffset:0} · para o lado {ShelfScroll.ScrollableWidth:0}");
             // a vertical list too: the news
             _shelfSel.SetMode(false);
             ShowWhatsNew();
@@ -4768,9 +6694,6 @@ public partial class MainWindow : Window
                 await ShotAsync(folder, "v3_middle", 600);
                 System.IO.File.AppendAllText(System.IO.Path.Combine(folder, "result.txt"), $" | novidades {_newsScroll.VerticalOffset:0} de {_newsScroll.ScrollableHeight:0}");
             }
-            _shelf.Clear();
-            _shelf.AddRange(saved);
-            SaveShelf();
             Application.Current.Shutdown();
             return;
         }
@@ -4799,6 +6722,321 @@ public partial class MainWindow : Window
             _shelf.Clear();
             _shelf.AddRange(saved);
             SaveShelf();
+            Application.Current.Shutdown();
+            return;
+        }
+        // the shelf's layout by how many files it holds (made-up files; the saved shelf is left alone)
+        if (Environment.GetEnvironmentVariable("NOTCHY_SHELFLAYOUTTEST") == "1")
+        {
+            _shelfDontSave = true;
+            string dir = System.IO.Path.Combine(folder, "arquivos");
+            if (System.IO.Directory.Exists(dir)) System.IO.Directory.Delete(dir, true);
+            System.IO.Directory.CreateDirectory(dir);
+            var files = new List<string>();
+            for (int i = 0; i < 12; i++)
+            {
+                string f;
+                if (i % 3 == 2)
+                {
+                    f = System.IO.Path.Combine(dir, new[] { "notas da reunião de segunda.txt", "relatório.pdf", "músicas.zip", "planilha.xlsx" }[i / 3]);
+                    System.IO.File.WriteAllText(f, new string('x', 2000 * (i + 1)));
+                }
+                else
+                {
+                    var v = new DrawingVisual();
+                    using (var dc = v.RenderOpen())
+                        dc.DrawRectangle(new LinearGradientBrush(Color.FromRgb((byte)(0x40 + i * 15), 0xB0, 0x90), Color.FromRgb(0x50, 0x40, (byte)(0xD0 - i * 10)), 45), null, new Rect(0, 0, 300, 220));
+                    var rtb = new System.Windows.Media.Imaging.RenderTargetBitmap(300, 220, 96, 96, PixelFormats.Pbgra32);
+                    rtb.Render(v);
+                    var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                    enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(rtb));
+                    f = System.IO.Path.Combine(dir, $"foto-{i + 1}.png");
+                    using (var fs = System.IO.File.Create(f)) enc.Save(fs);
+                }
+                files.Add(f);
+            }
+            async Task Show(int n, string name)
+            {
+                _shelf.Clear();
+                _shelf.AddRange(files.Take(n));
+                RenderShelf();
+                if (n >= 3) { _shelfSel.Marked.Clear(); _shelfSel.Marked.Add(files[1]); _shelfSel.Sync(); }
+                await ShotAsync(folder, name, 700);
+                _shelfSel.Reset();
+                if (n == 10)
+                {
+                    // the whole name on hover: opens right under the cut name, centred on it
+                    var (card, lbl) = _shelfCards[files[2]];
+                    var tt = (ToolTip)card.ToolTip;
+                    tt.IsOpen = true;
+                    await Task.Delay(500);
+                    var l = lbl.PointToScreen(new Point(lbl.ActualWidth / 2, lbl.ActualHeight));
+                    var t = tt.PointToScreen(new Point(tt.ActualWidth / 2, 0));
+                    System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "nome-dica.txt"),
+                        $"cortado: {string.Concat(lbl.Inlines.OfType<System.Windows.Documents.Run>().Select(r => r.Text))} · dica aberta {tt.IsOpen} · centro x nome {l.X:0} dica {t.X:0} · topo da dica {t.Y - l.Y:0}px abaixo do nome · largura {tt.ActualWidth:0} · cor do nome {((TextBlock)((StackPanel)tt.Content).Children[0]).Foreground}");
+                    // the island comes back on top every few seconds: the tip must come back above it
+                    var tipHwnd = (PresentationSource.FromVisual(tt) as System.Windows.Interop.HwndSource)?.Handle ?? IntPtr.Zero;
+                    Native.BringToTopmost(_hwnd);
+                    bool under = !Native.IsInFront(tipHwnd, _hwnd);
+                    RaiseOpenTips();
+                    System.IO.File.AppendAllText(System.IO.Path.Combine(folder, "nome-dica.txt"),
+                        $"\nilha volta ao topo: dica ficou atrás {under} · depois de RaiseOpenTips na frente {tipHwnd != IntPtr.Zero && Native.IsInFront(tipHwnd, _hwnd)}");
+                    tt.IsOpen = false;
+                }
+            }
+            foreach (var place in new[] { IslandPlace.Top, IslandPlace.Right })
+            {
+                S.Place = place;
+                ApplySettings();
+                await Task.Delay(2500);
+                _forcedState = IslandState.Expanded;
+                UpdateState();
+                await Task.Delay(900);
+                SelectTab(Tab.Shelf, false);
+                await Task.Delay(900);
+                foreach (int n in place == IslandPlace.Top ? new[] { 2, 4, 5, 10, 12 } : new[] { 3, 7 })
+                    await Show(n, $"{place}-{n:00}");
+                // "Selecionar" with nothing marked yet: the count says so, Todos and ✕ beside it
+                _shelfSel.SetMode(true);
+                await ShotAsync(folder, $"{place}-modo", 600);
+                _shelfSel.Reset();
+            }
+            Application.Current.Shutdown();
+            return;
+        }
+        // the shelf's quick actions on real files made here (the saved shelf is left alone): the ••• menu, its choices, a
+        // conversion and its undo, the bottom row with files marked, renaming
+        if (Environment.GetEnvironmentVariable("NOTCHY_SHELFACTTEST") == "1")
+        {
+            _shelfDontSave = true;
+            var log = new System.Text.StringBuilder();
+            string dir = System.IO.Path.Combine(folder, "arquivos");
+            if (System.IO.Directory.Exists(dir)) System.IO.Directory.Delete(dir, true);
+            System.IO.Directory.CreateDirectory(dir);
+            string Pic(string name, Color a, Color b)
+            {
+                var v = new DrawingVisual();
+                using (var dc = v.RenderOpen())
+                {
+                    dc.DrawEllipse(new LinearGradientBrush(a, b, 45), null, new Point(160, 120), 150, 110); // (transparent corners)
+                    dc.DrawRectangle(Brushes.White, null, new Rect(120, 90, 80, 60));
+                }
+                var rtb = new System.Windows.Media.Imaging.RenderTargetBitmap(320, 240, 96, 96, PixelFormats.Pbgra32);
+                rtb.Render(v);
+                var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(rtb));
+                string p = System.IO.Path.Combine(dir, name);
+                using (var f = System.IO.File.Create(p)) enc.Save(f);
+                return p;
+            }
+            System.Windows.Media.Imaging.BitmapFrame Open(string p) =>
+                System.Windows.Media.Imaging.BitmapDecoder.Create(new Uri(p), System.Windows.Media.Imaging.BitmapCreateOptions.IgnoreImageCache, System.Windows.Media.Imaging.BitmapCacheOption.OnLoad).Frames[0];
+            string photo = Pic("foto-praia.png", Color.FromRgb(0xF4, 0xB8, 0x60), Color.FromRgb(0x5B, 0x4B, 0xD6));
+            string shot = Pic("print-tela.png", Color.FromRgb(0x3A, 0xD0, 0xB0), Color.FromRgb(0x20, 0x40, 0x90));
+            string notes = System.IO.Path.Combine(dir, "notas.txt");
+            System.IO.File.WriteAllText(notes, "notas de teste");
+            string zip = System.IO.Path.Combine(dir, "músicas.zip");
+            using (var z = System.IO.Compression.ZipFile.Open(zip, System.IO.Compression.ZipArchiveMode.Create))
+                System.IO.Compression.ZipFileExtensions.CreateEntryFromFile(z, notes, "faixa.txt");
+            _shelf.Clear();
+            _shelf.AddRange(new[] { photo, shot, notes, zip });
+            RenderShelf();
+            await Task.Delay(4000);
+            _forcedState = IslandState.Expanded;
+            UpdateState();
+            await Task.Delay(900);
+            SelectTab(Tab.Shelf, false);
+            await Task.Delay(1200);
+            OpenShelfMenu(photo, _shelfCards[photo].card);
+            await ShotAsync(folder, "a1_menu", 400);
+            log.AppendLine($"menu: desfoque {S.BlurEnabled} (intensidade {S.BlurIntensity}, escurecer {S.BlurTint}) · transparência {S.SeeThrough} · fundo {_shelfMenu?.Background} · arquivos desfocados {(_shelfRowHost?.Effect as System.Windows.Media.Effects.BlurEffect)?.Radius:0.#}");
+            if ((_shelfMenu?.Child as Panel)?.Children[^1] is Grid { Children.Count: > 0 } menuHost && menuHost.Children[0] is System.Windows.Controls.Primitives.UniformGrid menuGrid)
+            {
+                // the choices coming in (part way, then settled), and back to the list
+                menuGrid.Children[0].RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = UIElement.MouseLeftButtonUpEvent });
+                await ShotAsync(folder, "a1c_menu_choices_mid", 90);
+                await ShotAsync(folder, "a1c_menu_choices", 500);
+                var backText = ((StackPanel)menuHost.Children[^1]).Children[0];
+                backText.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = UIElement.MouseLeftButtonUpEvent });
+                await ShotAsync(folder, "a1d_menu_back_mid", 90);
+                await ShotAsync(folder, "a1d_menu_back", 500);
+            }
+            else log.AppendLine("menu: sem a grade de itens");
+            // WEBP: a picture, and a moving GIF that stays moving
+            string gif = System.IO.Path.Combine(dir, "anima.gif");
+            {
+                var genc = new System.Windows.Media.Imaging.GifBitmapEncoder();
+                foreach (var c in new[] { Colors.OrangeRed, Colors.SteelBlue })
+                {
+                    var v = new DrawingVisual();
+                    using (var dc = v.RenderOpen()) dc.DrawRectangle(new SolidColorBrush(c), null, new Rect(0, 0, 64, 48));
+                    var rtb = new System.Windows.Media.Imaging.RenderTargetBitmap(64, 48, 96, 96, PixelFormats.Pbgra32);
+                    rtb.Render(v);
+                    genc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(rtb));
+                }
+                using (var f = System.IO.File.Create(gif)) genc.Save(f);
+            }
+            log.AppendLine($"opções de converter (png): {string.Join(", ", ShelfActsFor(new[] { photo }, false).First(x => x.Key == "convert").Choices!)} · (gif): {string.Join(", ", ShelfActsFor(new[] { gif }, false).First(x => x.Key == "convert").Choices!)}");
+            var webps = DoShelfAct(new List<string> { photo, gif }, "convert", "WEBP");
+            foreach (var w in webps)
+                using (var img = SixLabors.ImageSharp.Image.Load(w))
+                    log.AppendLine($"webp: {System.IO.Path.GetFileName(w)} {img.Width}x{img.Height} quadros {img.Frames.Count} formato {img.Metadata.DecodedImageFormat?.Name}");
+            var backToPng = DoShelfAct(new List<string> { webps[0] }, "convert", "PNG");
+            log.AppendLine($"webp de volta para png: {System.IO.Path.GetFileName(backToPng[0])} {new System.IO.FileInfo(backToPng[0]).Length > 0}");
+            using (var anim = SixLabors.ImageSharp.Image.Load(webps[1]))
+                log.AppendLine($"gif animado: tempo do 1º quadro {SixLabors.ImageSharp.MetadataExtensions.GetWebpMetadata(anim.Frames[0].Metadata).FrameDelay} ms (esperado 100)");
+            // a TIFF never reaches ImageSharp's own reader (3.1.12 has holes there): Windows reads it, ImageSharp gets a PNG
+            string tif = System.IO.Path.Combine(dir, "digitalizado.tif");
+            {
+                var tenc = new System.Windows.Media.Imaging.TiffBitmapEncoder();
+                tenc.Frames.Add(Open(photo));
+                using var f = System.IO.File.Create(tif);
+                tenc.Save(f);
+            }
+            var tifWebp = DoShelfAct(new List<string> { tif }, "convert", "WEBP");
+            using (var tw = SixLabors.ImageSharp.Image.Load(tifWebp[0]))
+                log.AppendLine($"tiff para webp: {System.IO.Path.GetFileName(tifWebp[0])} {tw.Width}x{tw.Height} · opções do tiff: {string.Join(", ", ShelfActsFor(new[] { tif }, false).First(x => x.Key == "convert").Choices!)}");
+            bool refused;
+            try { using var _ = SixLabors.ImageSharp.Image.Load(SafeRead(keepMetadata: false), tif); refused = false; }
+            catch (SixLabors.ImageSharp.UnknownImageFormatException) { refused = true; }
+            log.AppendLine($"o ImageSharp recusa ler TIFF direto: {refused}");
+            foreach (var f in webps.Concat(backToPng).Append(gif).Concat(tifWebp).Append(tif)) System.IO.File.Delete(f);
+            CloseShelfMenu();
+            OpenShelfMenu(zip, _shelfCards[zip].card);
+            await ShotAsync(folder, "a1b_menu_zip", 400);
+            CloseShelfMenu();
+            await Task.Delay(200);
+            RunShelfAct(new List<string> { photo }, "convert", "JPG");
+            await Task.Delay(1500);
+            string jpg = System.IO.Path.Combine(dir, "foto-praia.jpg");
+            log.AppendLine($"converter: jpg existe {System.IO.File.Exists(jpg)} · na prateleira depois da foto {_shelf.IndexOf(jpg) == _shelf.IndexOf(photo) + 1} · original intacto {System.IO.File.Exists(photo)}");
+            if (System.IO.File.Exists(jpg))
+            {
+                var px = new byte[4];
+                new System.Windows.Media.Imaging.FormatConvertedBitmap(Open(jpg), PixelFormats.Bgra32, null, 0).CopyPixels(new Int32Rect(1, 1, 1, 1), px, 4, 0);
+                log.AppendLine($"  canto transparente virou branco: {px[0] > 240 && px[1] > 240 && px[2] > 240} ({px[2]},{px[1]},{px[0]})");
+            }
+            await ShotAsync(folder, "a2_converted", 300);
+            _shelfUndo?.Invoke();
+            await Task.Delay(500);
+            log.AppendLine($"desfazer: jpg apagado {!System.IO.File.Exists(jpg)} · fora da prateleira {!_shelf.Contains(jpg)}");
+            await ShotAsync(folder, "a3_undone", 300);
+            RunShelfAct(new List<string> { photo }, "resize", "50%");
+            await Task.Delay(1500);
+            string half = System.IO.Path.Combine(dir, "foto-praia (50%).png");
+            if (System.IO.File.Exists(half))
+            {
+                var d = Open(half);
+                log.AppendLine($"reduzir 50%: {d.PixelWidth}x{d.PixelHeight} (esperado 160x120)");
+            }
+            else log.AppendLine("reduzir 50%: arquivo não apareceu");
+            RunShelfAct(new List<string> { half }, "rotate", null);
+            await Task.Delay(1200);
+            if (System.IO.File.Exists(half))
+            {
+                var d = Open(half);
+                log.AppendLine($"girar um arquivo feito aqui gira no lugar: {d.PixelWidth}x{d.PixelHeight} (esperado 120x160) · arquivos na pasta {System.IO.Directory.GetFiles(dir).Length}");
+            }
+            await ShotAsync(folder, "a4_resized_rotated", 300);
+            // files marked: the bottom row turns into their actions
+            _shelfSel.Marked.Add(photo);
+            _shelfSel.Marked.Add(shot);
+            _shelfSel.Sync();
+            await ShotAsync(folder, "a5_marked_row", 500);
+            var chip = (FrameworkElement)_shelfActs.Children[0];
+            OpenShelfTray(chip, new List<(string, Action)> { ("PNG", () => { }), ("JPG", () => { }), ("WEBP", () => { }) });
+            await ShotAsync(folder, "a6_marked_tray_mid", 100);
+            await ShotAsync(folder, "a6_marked_tray", 400);
+            CloseShelfMenu();
+            RunShelfAct(new List<string> { photo, shot }, "zip", null);
+            await Task.Delay(1500);
+            string zipped = System.IO.Path.Combine(dir, Loc.T("sa.zipname") + ".zip");
+            if (System.IO.File.Exists(zipped))
+                using (var z = System.IO.Compression.ZipFile.OpenRead(zipped))
+                    log.AppendLine($"compactar 2: {string.Join(", ", z.Entries.Select(e => e.FullName))}");
+            else log.AppendLine("compactar 2: sem zip");
+            await ShotAsync(folder, "a7_zipped", 300);
+            RunShelfAct(new List<string> { zip }, "extract", null);
+            await Task.Delay(1200);
+            log.AppendLine($"extrair: {System.IO.File.Exists(System.IO.Path.Combine(dir, "músicas", "faixa.txt"))}");
+            RunShelfAct(new List<string> { notes }, "rename", null);
+            await Task.Delay(300);
+            await ShotAsync(folder, "a8_renaming", 200);
+            TextBox? renBox = null;
+            void Find(DependencyObject o)
+            {
+                if (o is TextBox t) renBox = t;
+                for (int i = 0; i < VisualTreeHelper.GetChildrenCount(o); i++) Find(VisualTreeHelper.GetChild(o, i));
+            }
+            Find(_shelfCards[notes].card);
+            if (renBox != null)
+            {
+                renBox.Text = "lista.txt";
+                renBox.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(renBox)!, 0, Key.Enter) { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+            }
+            else log.AppendLine("renomear: sem caixa de texto");
+            await Task.Delay(400);
+            log.AppendLine($"renomear: {System.IO.File.Exists(System.IO.Path.Combine(dir, "lista.txt"))} · prateleira atualizada {_shelf.Any(p => p.EndsWith("lista.txt"))}");
+            await ShotAsync(folder, "a9_renamed", 300);
+            // a long name in the result line: cut with "…", Desfazer still there
+            ShowShelfNote("Compactado em Tema cômico de suspense e mistério (Hollywood Edition) versão final.zip", () => { });
+            await ShotAsync(folder, "a10_long_note", 300);
+            // the keys (called as the hook would, with the mouse on the shelf): Del takes the marked ones off (Desfazer
+            // puts them back), Esc leaves the selection and closes the menu; the menu and the selecting hint show them
+            _shelfSel.Marked.Add(photo);
+            _shelfSel.Marked.Add(shot);
+            _shelfSel.Sync();
+            int before = _shelf.Count;
+            bool ate = ShelfKey(0x2E, true);
+            ShelfKey(0x2E, false);
+            await Task.Delay(400);
+            log.AppendLine($"Del: engolida {ate} · na prateleira {before} → {_shelf.Count} · arquivos ainda no disco {System.IO.File.Exists(photo) && System.IO.File.Exists(shot)}");
+            await ShotAsync(folder, "a11_key_del", 200);
+            _shelfUndo?.Invoke();
+            await Task.Delay(300);
+            log.AppendLine($"Desfazer: de volta {_shelf.Count == before} · foto no lugar {_shelf.IndexOf(photo) == 0}");
+            HideShelfNote(); // (as clicking Desfazer leaves it)
+            _shelfSel.SetMode(true);
+            await ShotAsync(folder, "a12_keys_hint", 400);
+            ShelfKey(0x1B, true);
+            ShelfKey(0x1B, false);
+            await Task.Delay(200);
+            log.AppendLine($"Esc: saiu da seleção {!_shelfSel.Mode}");
+            OpenShelfMenu(photo, _shelfCards[photo].card);
+            await ShotAsync(folder, "a13_menu_keys", 400);
+            ShelfKey(0x1B, true);
+            ShelfKey(0x1B, false);
+            await Task.Delay(300);
+            log.AppendLine($"Esc: fechou o menu {_shelfMenu == null} · tecla sem uso passa {!ShelfKey(0x42, true)}");
+            // F2 with the menu open (by a right click: the mouse is on the menu, not the file) renames the menu's file;
+            // the box takes the keyboard, and Esc gives up and gives it back
+            string zipNow = _shelf.First(p => p.EndsWith("músicas.zip"));
+            OpenShelfMenu(zipNow, _shelfCards[zipNow].card);
+            await Task.Delay(300);
+            bool f2 = ShelfKey(0x71, true);
+            ShelfKey(0x71, false);
+            await Task.Delay(400);
+            TextBox? box2 = null;
+            void Find2(DependencyObject o)
+            {
+                if (o is TextBox t) box2 = t;
+                for (int i = 0; i < VisualTreeHelper.GetChildrenCount(o); i++) Find2(VisualTreeHelper.GetChild(o, i));
+            }
+            Find2(_shelfCards[zipNow].card);
+            log.AppendLine($"F2 com o menu aberto: engolida {f2} · caixa de renomear {box2 != null} · teclado na caixa {box2?.IsKeyboardFocused} · janela pode receber o teclado {!Native.IsNoActivate(_hwnd)}");
+            if (box2 != null)
+            {
+                box2.Text = "outro-nome.zip";
+                box2.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(box2)!, 0, Key.Escape) { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+                await Task.Delay(300);
+                log.AppendLine($"Esc ao renomear: cancelou {System.IO.File.Exists(zipNow) && !_shelf.Any(p => p.EndsWith("outro-nome.zip"))} · caixa sumiu {box2.Parent == null} · janela voltou a não pegar o teclado {Native.IsNoActivate(_hwnd)}");
+            }
+            // a file deleted outside (in Explorer): it leaves the shelf on its own
+            string listed = _shelf.First(p => p.EndsWith("lista.txt"));
+            System.IO.File.Delete(listed);
+            await Task.Delay(2000);
+            log.AppendLine($"apagado fora: saiu da prateleira {!_shelf.Contains(listed)} · ficaram {_shelf.Count}");
+            System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "shelfact.txt"), log.ToString());
             Application.Current.Shutdown();
             return;
         }
@@ -4990,6 +7228,13 @@ public partial class MainWindow : Window
             S.GameMode = false; // keep CheckFullscreen from undoing the fake full screen
             _forcedState = null;
             _hoverActive = _clickOpened = false;
+            var fsPlace = S.Place;
+            if (Environment.GetEnvironmentVariable("NOTCHY_TOPALLPLACE") is "Right" or "Left" or "Top")
+            {
+                S.Place = Environment.GetEnvironmentVariable("NOTCHY_TOPALLPLACE") switch { "Right" => IslandPlace.Right, "Left" => IslandPlace.Left, _ => IslandPlace.Top };
+                ApplySettings();
+                await Task.Delay(1500);
+            }
 
             async Task Case(string name, Action setup, Action teardown, bool claude = false)
             {
@@ -5086,6 +7331,649 @@ public partial class MainWindow : Window
             S.ClaudeShowInCompact = claudeWas;
             S.GameMode = gameWas;
             S.NotifyFullscreen = notifWas;
+            S.Place = fsPlace;
+        }
+
+        NoticeTests:
+        // a Telegram notification (Windows keeps nothing of it): the opener gives up, and Telegram comes to the front
+        if (Environment.GetEnvironmentVariable("NOTCHY_TELEGRAMOPENTEST") == "1")
+        {
+            var n = new Notice(0, "Telegram", "Telegram.TelegramDesktop", "Teste", "Oi", DateTime.Now, null, false) { Payload = "" };
+            bool handed = await NotificationOpener.OpenAsync(n);
+            OpenNoticeApp(n);
+            await Task.Delay(3000);
+            var (_, pid) = Native.Foreground();
+            string front = "?";
+            try { front = System.Diagnostics.Process.GetProcessById((int)pid).ProcessName; } catch { }
+            System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "telegram.txt"),
+                $"ativador chamado: {handed} (esperado False)\nna frente: {front} (esperado Telegram)\n");
+            Application.Current.Shutdown();
+            return;
+        }
+        // the newest Telegram notification opened twice, another chat in between: Telegram goes back to its chat both times
+        if (Environment.GetEnvironmentVariable("NOTCHY_TELEGRAMTWICETEST") == "1")
+        {
+            var log = new System.Text.StringBuilder();
+            var n = new Notice(0, "Telegram", "Telegram.TelegramDesktop", "", "", DateTime.Now, null, false);
+            n = n with { Payload = NotificationService.PayloadFor(n) };
+            string Chat()
+            {
+                using var p = System.Diagnostics.Process.GetProcessesByName("Telegram").FirstOrDefault();
+                return p?.MainWindowTitle.Split('–')[0].Trim().Length > 0 ? $"conversa de {p.MainWindowTitle.Split('–')[0].Trim().Length} letras" : "?";
+            }
+            log.AppendLine($"tem o código: {!string.IsNullOrEmpty(n.Payload)}");
+            foreach (string round in new[] { "1º clique", "2º clique", "3º clique" })
+            {
+                bool handed = await NotificationOpener.OpenAsync(n);
+                await Task.Delay(2500);
+                log.AppendLine($"{round}: ativador {handed}, {Chat()}");
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("tg://resolve?domain=telegram") { UseShellExecute = true });
+                await Task.Delay(2500);
+                log.AppendLine($"  outra conversa: {Chat()}");
+            }
+            System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "telegram.txt"), log.ToString());
+            Application.Current.Shutdown();
+            return;
+        }
+        // the "▾" must settle (quick): texts ending in an emoji, of every length around where the row cuts them; the
+        // "…" taking the emoji away made the "▾" blink for ever (the whole app froze)
+        if (Environment.GetEnvironmentVariable("NOTCHY_CHEVRONTEST") == "1")
+        {
+            string clog = System.IO.Path.Combine(folder, "chevron.txt");
+            _notices.History.Clear();
+            var now = DateTime.Now;
+            for (uint i = 0; i < 24; i++)
+                _notices.AddLocal(new Notice(100 + i, "Telegram " + i, "", "Pessoa " + i,
+                    "Ainda tem esse cupom do dia 1 Sonho de" + new string('a', (int)i * 2) + " 🛒 valsa r$34 com ele e mais coisa pra cortar", now.AddMinutes(-i), null, false));
+            _forcedState = IslandState.Expanded;
+            UpdateState();
+            SelectTab(Tab.Home, false);
+            await Task.Delay(500);
+            OpenSubPage(Loc.T("notif.title"), NoticesPage);
+            await Task.Delay(1500);
+            var page = (FrameworkElement)_subPage.Children[^1];
+            var chevrons = new List<Border>();
+            void Find(DependencyObject d) { foreach (var c in LogicalTreeHelper.GetChildren(d).OfType<DependencyObject>()) { if (c is Border { Child: TextBlock { Text: "▾" } } b) chevrons.Add(b); Find(c); } }
+            Find(page);
+            int flips = 0, passes = 0;
+            foreach (var b in chevrons) b.IsVisibleChanged += (_, _) => flips++;
+            EventHandler lu = (_, _) => passes++;
+            page.LayoutUpdated += lu;
+            await Task.Delay(1500);
+            page.LayoutUpdated -= lu;
+            // (the window's other layouts count too: the same 1,5 s with the page closed, to compare)
+            int open = passes, flipped = flips;
+            CloseSubPage(animate: false);
+            passes = 0;
+            Island.LayoutUpdated += lu;
+            await Task.Delay(1500);
+            Island.LayoutUpdated -= lu;
+            System.IO.File.WriteAllText(clog, $"▾ trocas em 1,5 s: {flipped} (esperado 0), medições: {open} (sem a página, na janela: {passes}),▾ visíveis {chevrons.Count(b => b.Visibility == Visibility.Visible)} de {chevrons.Count} (esperado todos: todo texto é cortado){Environment.NewLine}");
+            await ShotAsync(folder, "chevron", 100);
+            Application.Current.Shutdown();
+            return;
+        }
+        // "Desfazer" where the one swiped away was, the list staying where it was scrolled (quick): one cleared down the
+        // list, then several one after another fast, undo, the time running out; then inside an opened stack
+        if (Environment.GetEnvironmentVariable("NOTCHY_UNDOHERETEST") == "1")
+        {
+            string ulog = System.IO.Path.Combine(folder, "undohere.txt");
+            void ULog(string line) => System.IO.File.AppendAllText(ulog, line + Environment.NewLine);
+            _notices.History.Clear();
+            var now = DateTime.Now;
+            var tg = Color.FromRgb(0x2A, 0xAB, 0xEE);
+            var wa = Color.FromRgb(0x25, 0xD3, 0x66);
+            for (uint i = 0; i < 14; i++) // (oldest first: the history puts the newest on top)
+                _notices.AddLocal(new Notice(100 + i, i % 2 == 0 ? "Telegram" : "WhatsApp", "", $"Pessoa {i}", $"mensagem número {i}", now.AddMinutes(-60 + i * 3), null, false) { Accent = i % 2 == 0 ? tg : wa });
+            _forcedState = IslandState.Expanded;
+            UpdateState();
+            SelectTab(Tab.Home, false);
+            await Task.Delay(500);
+            OpenSubPage(Loc.T("notif.title"), NoticesPage);
+            await Task.Delay(900);
+            ScrollViewer Sv() => FindScroller(_subPage)!;
+            Sv().ScrollToEnd();
+            await Task.Delay(400);
+            int Lines() { int k = 0; void Walk(DependencyObject d) { if (d is FrameworkElement { Name: "undoHere", IsVisible: true }) k++; for (int i = 0; i < VisualTreeHelper.GetChildrenCount(d); i++) Walk(VisualTreeHelper.GetChild(d, i)); } Walk(_subPage); return k; }
+            string State() => $"rolagem {Sv().VerticalOffset:0}/{Sv().ScrollableHeight:0}, no histórico {_notices.History.Count}, linhas de desfazer {Lines()}, desfazer no topo {TestFind<TextBlock>(_subPage, t => t.Text == Loc.T("notif.cleared.all") || t.Text == Loc.T("notif.cleared.one") && t.FontSize == 12) != null}";
+            ULog($"embaixo: {State()}");
+            await ShotAsync(folder, "uh_0_bottom", 10);
+
+            // where it lands: the line must sit between the one above and the one below the cleared one
+            FrameworkElement? UndoLine() { FrameworkElement? f = null; void Walk(DependencyObject d) { if (f == null && d is FrameworkElement { Name: "undoHere", IsVisible: true } e) f = e; for (int i = 0; i < VisualTreeHelper.GetChildrenCount(d) && f == null; i++) Walk(VisualTreeHelper.GetChild(d, i)); } Walk(_subPage); return f; }
+            double Y(FrameworkElement e) => e.TranslatePoint(new Point(0, 0), _subPage).Y;
+            double? TextY(string s) => TestFind<TextBlock>(_subPage, t => ShownText(t) == s) is { } t ? Y(t) : null;
+            // the glow of one back with "Desfazer": its own layer behind the line's content
+            byte LayerGlow(Border? row) => (row?.Child as Grid)?.Children.OfType<Border>().FirstOrDefault(b => !b.IsHitTestVisible && b.Background is SolidColorBrush)?.Background is SolidColorBrush s ? s.Color.A : (byte)0;
+            string Between(string above, string below)
+            {
+                var line = UndoLine();
+                if (line == null) return "nenhuma linha";
+                double ly = Y(line);
+                double? a = TextY(above), b = TextY(below);
+                return $"linha em {ly:0}, “{above}” em {a:0}, “{below}” em {b:0} → no lugar: {a < ly && ly < b}";
+            }
+            {
+                var middle = _notices.History.First(n => n.Body == "mensagem número 6"); // (Telegram: 8 above it, 4 below)
+                Sv().ScrollToVerticalOffset(150);
+                await Task.Delay(300);
+                ClearNotices(new List<Notice> { middle }, Loc.T("notif.cleared.one"), null, here: true);
+                await ShotAsync(folder, "uh_m_middle", 500);
+                ULog($"uma do meio (número 6): {Between("mensagem número 8", "mensagem número 4")}, rolagem {Sv().VerticalOffset:0}");
+                // back with "Desfazer": frame by frame (the line grows into it, it slides in, glows, settles)
+                var lineY = UndoLine() is { } l ? Y(l) : double.NaN;
+                if (UndoLine() is { } toShow) Sv().ScrollToVerticalOffset(Sv().VerticalOffset + lineY - 120); // (it on screen, for the prints)
+                await Task.Delay(300);
+                UndoNoticeClear();
+                foreach (var (ms, name) in new[] { (60, "uh_r1"), (140, "uh_r2"), (400, "uh_r3"), (1000, "uh_r4") })
+                {
+                    await ShotAsync(folder, name, ms);
+                    var back = TestFind<TextBlock>(_subPage, t => ShownText(t) == "mensagem número 6");
+                    Border? row = null;
+                    for (DependencyObject? d = back; d != null && row == null; d = VisualTreeHelper.GetParent(d)) if (d is Border { Tag: GlideKey } b) row = b;
+                    if (name == "uh_r1" && row != null) row.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = Mouse.MouseEnterEvent }); // (the mouse is where "Desfazer" was)
+                    ULog($"  {name}: de volta {row != null}, deslocada {(row?.RenderTransform as TranslateTransform)?.X:0.0} px, opacidade {row?.Opacity:0.00}, " +
+                         $"brilho {LayerGlow(row)}, altura {row?.ActualHeight:0}");
+                }
+                await Task.Delay(400);
+                Sv().ScrollToEnd();
+                await Task.Delay(300);
+            }
+
+            // one, down the list
+            var oldest = _notices.History.OrderBy(n => n.Time).First();
+            ClearNotices(new List<Notice> { oldest }, Loc.T("notif.cleared.one"), null, here: true);
+            await ShotAsync(folder, "uh_1_one", 500);
+            ULog($"uma apagada lá embaixo: {State()}");
+
+            // several, one after another, faster than the list redraws
+            foreach (var n in _notices.History.OrderBy(n => n.Time).Take(5).ToList())
+            {
+                ClearNotices(new List<Notice> { n }, Loc.T("notif.cleared.one"), null, here: true);
+                await Task.Delay(80);
+            }
+            await ShotAsync(folder, "uh_2_fast", 500);
+            ULog($"mais 5 seguidas, rápido: {State()}");
+
+            // undo the last one, then one more and let its time run out
+            TestClick(TestFind<TextBlock>(_subPage, t => t.Text == Loc.T("dl.undo")));
+            await ShotAsync(folder, "uh_3_undone", 500);
+            ULog($"desfeita a última: {State()}");
+            ClearNotices(new List<Notice> { _notices.History.OrderBy(n => n.Time).First() }, Loc.T("notif.cleared.one"), null, here: true);
+            await Task.Delay(400);
+            ULog($"mais uma: {State()}");
+            await ShotAsync(folder, "uh_4_timeout", (int)(NoticeUndoSeconds * 1000) + 600);
+            ULog($"depois do tempo: {State()}");
+
+            // inside an opened stack: several of its cards fast
+            _notices.History.Clear();
+            for (uint i = 0; i < 8; i++)
+                _notices.AddLocal(new Notice(200 + i, "Telegram", "", "NERD OFERTAS", $"oferta {i}", now.AddMinutes(-30 + i), null, false) { Accent = tg });
+            _noticeOpenStacks.Add("Telegram\nNERD OFERTAS");
+            RefreshSubPage(NoticesPage);
+            await Task.Delay(700);
+            int Cards() => Enumerable.Range(0, 8).Count(i => TestFind<TextBlock>(_subPage, t => ShownText(t) == $"oferta {i}") != null);
+            ULog($"pilha aberta: {Cards()} cartões");
+            ClearNotices(new List<Notice> { _notices.History.First(n => n.Body == "oferta 4") }, Loc.T("notif.cleared.one"), null, here: true);
+            await ShotAsync(folder, "uh_5a_stack_middle", 700);
+            ULog($"uma do meio da pilha (oferta 4): {Between("oferta 5", "oferta 3")}, {Cards()} cartões");
+            UndoNoticeClear();
+            {
+                await Task.Delay(60);
+                Border? back4 = null;
+                for (DependencyObject? d = TestFind<TextBlock>(_subPage, t => ShownText(t) == "oferta 4"); d != null && back4 == null; d = VisualTreeHelper.GetParent(d))
+                    if (d is Border { CornerRadius.TopLeft: 12 } b) back4 = b;
+                back4?.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = Mouse.MouseEnterEvent }); // (the mouse is where "Desfazer" was)
+                await ShotAsync(folder, "uh_5b_stack_back", 400);
+                ULog($"de volta na pilha, com o mouse em cima: brilho {LayerGlow(back4)}");
+            }
+            await Task.Delay(700);
+            foreach (var n in _notices.History.Take(3).ToList())
+            {
+                ClearNotices(new List<Notice> { n }, Loc.T("notif.cleared.one"), null, here: true);
+                await Task.Delay(80);
+            }
+            await ShotAsync(folder, "uh_5_stack", 600);
+            ULog($"3 da pilha, rápido: {Cards()} cartões, {State()}, pilha ainda aberta {_noticeOpenStacks.Contains("Telegram\nNERD OFERTAS")}");
+            _noticeOpenStacks.Clear();
+
+            // all cleared and back with "Desfazer": a closed stack of 13 and 10 alone (23: more than any limit) — what glows?
+            await Task.Delay((int)(NoticeUndoSeconds * 1000) + 300);
+            _notices.History.Clear();
+            for (uint i = 0; i < 10; i++)
+                _notices.AddLocal(new Notice(300 + i, "WhatsApp", "", $"Contato {i}", $"oi {i}", now.AddMinutes(-90 + i), null, false) { Accent = wa });
+            for (uint i = 0; i < 13; i++)
+                _notices.AddLocal(new Notice(400 + i, "Telegram", "", "NERD OFERTAS", $"promo {i}", now.AddMinutes(-50 + i), null, false) { Accent = tg });
+            RefreshSubPage(NoticesPage);
+            await Task.Delay(600);
+            var everything = _notices.History.Where(n => n.App != "x").ToList();
+            ClearNotices(everything, Loc.T("notif.cleared.all"), null);
+            await Task.Delay(600);
+            UndoNoticeClear();
+            await ShotAsync(folder, "uh_6_back_all", 450);
+            Border? RowOf(string body) { var t = TestFind<TextBlock>(_subPage, x => ShownText(x) == body); for (DependencyObject? d = t; d != null; d = VisualTreeHelper.GetParent(d)) if (d is Border { CornerRadius.TopLeft: 12 } b) return b; return null; }
+            byte Glow(Border? b) => (b?.Background as SolidColorBrush)?.Color is { } c && c.B > c.R ? c.A : (byte)0; // (the blue of Telegram's/the green of WhatsApp's)
+            byte GreenGlow(Border? b) => LayerGlow(b); // (a line's glow: its own layer)
+            var frontRow = RowOf("promo 12");
+            var frontFace = frontRow == null ? null : VisualTreeHelper.GetParent(frontRow) as Border;
+            var behind = RowOf("promo 11");
+            ULog($"tudo de volta: no histórico {_notices.History.Count}; pilha fechada — frente acesa {Glow(frontFace)}, mensagem de trás visível {behind?.Opacity:0.00}; " +
+                 $"a mais nova sozinha acesa {GreenGlow(RowOf("oi 9"))}, a mais antiga acesa {GreenGlow(RowOf("oi 0"))}");
+            CloseSubPage(animate: false);
+            _notices.History.Clear();
+            _forcedState = null;
+            Collapse();
+        }
+
+        // Emojis in colour in Copiados and in a song (quick): made-up items and song, only in memory (the real history comes back untouched)
+        if (Environment.GetEnvironmentVariable("NOTCHY_EMOJIMUSICTEST") == "1")
+        {
+            string elog = System.IO.Path.Combine(folder, "emojimusic.txt");
+            void ELog(string line) => System.IO.File.AppendAllText(elog, line + Environment.NewLine);
+            var keep = _clip.Items.ToList();
+            bool keepSave = _clip.DontSave;
+            _clip.DontSave = true;
+            _clip.Items.Clear();
+            _clip.Items.Add(new ClipItem { Kind = ClipKind.Text, Text = "Pizza hoje à noite? 🍕🎉 quem topa", App = "WhatsApp", Time = DateTime.Now.AddMinutes(-1) });
+            _clip.Items.Add(new ClipItem { Kind = ClipKind.Text, Text = "Notas da reunião de terça", App = "Notepad", Time = DateTime.Now.AddMinutes(-3) });
+            _clip.Items.Add(new ClipItem { Kind = ClipKind.Text, Text = "✅ feito  ❌ falta  ⚠️ revisar " + new string('x', 400) + " 😀", App = "Code", Time = DateTime.Now.AddMinutes(-6) });
+            _forcedState = IslandState.Expanded;
+            UpdateState();
+            SelectTab(Tab.Clip, false);
+            await ShotAsync(folder, "em_1_clip", 900);
+            if (TestFind<TextBlock>(Island, t => ShownText(t).StartsWith("✅")) is { } longClip)
+            {
+                string drawn = string.Concat(longClip.Inlines.Select(i => i is System.Windows.Documents.Run r ? r.Text : "[emoji]"));
+                ELog($"Copiados, o texto longo desenhado termina em “{drawn[Math.Max(0, drawn.Length - 25)..]}”");
+            }
+            _clipBox!.Text = "pizza";
+            await ShotAsync(folder, "em_2_clip_search", 600);
+            ELog($"busca “pizza”: {string.Join(" | ", _clipRows.Select(r => ClipTitle(r.item)[..Math.Min(40, ClipTitle(r.item).Length)]))}");
+            _clipBox!.Text = "";
+            _clip.Items.Clear();
+            _clip.Items.AddRange(keep);
+            _clip.DontSave = keepSave;
+            RenderClip();
+
+            _media.Fake("Lua de Mel 🌙💛", "Ana Banana 🍌", true);
+            await Task.Delay(400);
+            SelectTab(Tab.Music, false);
+            await ShotAsync(folder, "em_3_music", 900);
+            ELog($"título: “{ShownText(TitleText)}”, artista: “{ShownText(ArtistText)}”");
+            // a title too long for its line, its emoji at the end: cut with "…", the emoji gone with the rest
+            _media.Fake("Fall Asleep While I MOW EVERY LAWN in Roblox 😴", "VitaminSleepy", true);
+            await ShotAsync(folder, "em_3b_music_long", 900);
+            string Drawn(TextBlock tb) => string.Concat(tb.Inlines.Select(i => i is System.Windows.Documents.Run r ? r.Text : i is System.Windows.Documents.InlineUIContainer ? "[emoji]" : "?"));
+            ELog($"título longo desenhado: “{Drawn(TitleText)}” (largura {TitleText.ActualWidth:0} px)");
+            ELog($"  espaço {EmojiRoom(TitleText):0.0}, fonte {TitleText.FontSize} {TitleText.FontWeight} {TitleText.FontFamily}, " +
+                 $"“Fall Asleep While I…” medido {EmojiTextWidth(TitleText, "Fall Asleep While I", true):0.0}, pelo FormattedText {MeasureText(TitleText, "Fall Asleep While I…"):0.0}, " +
+                 $"vaga {System.Windows.Controls.Primitives.LayoutInformation.GetLayoutSlot(TitleText).Width:0.0}, pai {((FrameworkElement)TitleText.Parent).ActualWidth:0.0}");
+            SelectTab(Tab.Home, false);
+            await ShotAsync(folder, "em_3c_home_long", 900);
+            ELog($"início com o título longo: “{Drawn(HomeMusicTitle)}”");
+            _media.Fake("Lua de Mel 🌙💛", "Ana Banana 🍌", true);
+            await Task.Delay(500);
+            SelectTab(Tab.Home, false);
+            await ShotAsync(folder, "em_4_home", 900);
+            ELog($"início: “{ShownText(HomeMusicTitle)}” / “{ShownText(HomeMusicSub)}”");
+
+            // the chat: an answer with emojis in plain words, bold, a bullet and code (code keeps them as they are), then a correction
+            SelectTab(Tab.Chat, false);
+            await Task.Delay(500);
+            SetChatView(ChatView.Answer);
+            _answerLabel.Text = "Pergunta";
+            RenderAnswer("Claro! 😀 Aqui vai:\n**Pronto 🎉 resolvido**\n- pizza 🍕 de calabresa\n- `codigo 😀` fica igual", streaming: false);
+            await ShotAsync(folder, "em_6_chat", 700);
+            int pictures = _answerText.Inlines.OfType<System.Windows.Documents.InlineUIContainer>().Count();
+            ELog($"chat: {pictures} emojis coloridos (esperado 3: 😀 🎉 🍕; o do código fica como texto)");
+            RenderCorrection("oi tudo bem 😀 vamo", "Oi, tudo bem? 😀 Vamos");
+            await ShotAsync(folder, "em_7_correction", 500);
+            ELog($"correção: {_answerText.Inlines.OfType<System.Windows.Documents.InlineUIContainer>().Count()} emoji colorido, {_answerText.Inlines.OfType<System.Windows.Documents.Run>().Count(r => r.TextDecorations?.Count > 0)} palavras sublinhadas");
+            _forcedState = null;
+            Collapse();
+            await ShotAsync(folder, "em_5_closed", 1200);
+            ELog($"ilha fechada: “{ShownText(CompactText)}”, largura medida {MeasureText(CompactText, ShownText(CompactText)):0} px, desenhada {CompactText.ActualWidth:0} px");
+            _media.Fake("", "", false);
+        }
+
+        // The bell with the real notifications Windows has now (quick): building, laying out and reaching the screen, with
+        // coloured emojis and plain ones
+        if (Environment.GetEnvironmentVariable("NOTCHY_BELLTEST") == "1")
+        {
+            string blog = System.IO.Path.Combine(folder, "bell.txt");
+            void BLog(string line) => System.IO.File.AppendAllText(blog, line + Environment.NewLine);
+            for (int i = 0; i < 30 && _notices.History.Count == 0; i++) await Task.Delay(300);
+            BLog($"{_notices.History.Count} notificações reais: {string.Join(" | ", _notices.History.Take(6).Select(n => $"{n.App}: {n.Title} (foto {n.Avatar != null}, emoji {HasEmoji(n.Title + n.Body)})"))}");
+            // each one taken away alone, as a swipe does: does it leave the history?
+            foreach (var n in _notices.History.ToList())
+            {
+                int before = _notices.History.Count;
+                _notices.Remove(new List<Notice> { n });
+                BLog($"  id {n.Id} {n.App} “{n.Title}” / “{n.Body[..Math.Min(30, n.Body.Length)]}” {n.Time:dd/MM HH:mm}: {before} → {_notices.History.Count}");
+                _notices.Restore(new[] { n });
+            }
+            _forcedState = IslandState.Expanded;
+            UpdateState();
+            SelectTab(Tab.Home, false);
+            await Task.Delay(1000);
+
+            // the biggest conversation: every one of its messages has a card in its stack; one cleared leaves the screen
+            string clearedFile = System.IO.Path.Combine(AppSettings.Folder, "notifications-cleared.json");
+            var fileBefore = System.IO.File.Exists(clearedFile) ? System.IO.File.GetLastWriteTimeUtc(clearedFile) : default;
+            var chat = _notices.History.GroupBy(n => n.App + "|" + n.Title).OrderByDescending(g => g.Count()).First().ToList();
+            int OnScreen(IEnumerable<Notice> which) => which.Count(n => n.Body.Length > 0 && TestFind<TextBlock>(_subPage, t => ShownText(t) == n.Body) != null);
+            string stackKey = chat[0].App + "\n" + chat[0].Title;
+            _noticeOpenStacks.Add(stackKey); // (open: every message has its card; closed, only the three you see are built)
+            OpenSubPage(Loc.T("notif.title"), NoticesPage);
+            await Task.Delay(1500); // (the apps further down are built right after)
+            BLog($"maior conversa: {chat[0].App} “{chat[0].Title}”, {chat.Count} mensagens; com cartão na tela: {OnScreen(chat)}");
+            var gone = chat[^1];
+            ClearNotices(new List<Notice> { gone }, Loc.T("notif.cleared.one"), null);
+            await Task.Delay(1500);
+            BLog($"apagada a das {gone.Time:HH:mm} (“{gone.Body[..Math.Min(30, gone.Body.Length)]}”): ainda na tela {OnScreen(new[] { gone }) > 0}, " +
+                 $"no histórico {_notices.History.Contains(gone)}; a conversa agora com cartão: {OnScreen(chat.Where(n => n != gone))} de {chat.Count - 1}");
+            _notices.Restore(new[] { gone });
+            CloseSubPage(animate: false);
+            _noticeOpenStacks.Remove(stackKey);
+            var fileAfter = System.IO.File.Exists(clearedFile) ? System.IO.File.GetLastWriteTimeUtc(clearedFile) : default;
+            BLog($"arquivo das apagadas mexido pelo teste: {fileAfter != fileBefore}");
+            await Task.Delay(700);
+
+            async Task Bell(string label)
+            {
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                OpenSubPage(Loc.T("notif.title"), NoticesPage);
+                double open = clock.Elapsed.TotalMilliseconds;
+                Island.UpdateLayout();
+                double layout = clock.Elapsed.TotalMilliseconds - open;
+                await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Input);
+                BLog($"{label}: abrir {open:0} ms, medir {layout:0} ms, resto até a tela {clock.Elapsed.TotalMilliseconds - open - layout:0} ms");
+                await Task.Delay(700);
+                CloseSubPage(animate: false);
+                await Task.Delay(700);
+            }
+            for (int i = 0; i < 3; i++) await Bell("coloridos");
+            _plainEmojiForTest = true;
+            for (int i = 0; i < 3; i++) await Bell("comuns");
+            _plainEmojiForTest = false;
+            _forcedState = null;
+            Collapse();
+        }
+
+        // How long the bell takes to open Notificações (quick): ~40 notifications, half with emojis; cold, then warm,
+        // with coloured emojis and with plain ones
+        // a stack of 23 opened with a click (quick): until the screen has it, the first time and again
+        if (Environment.GetEnvironmentVariable("NOTCHY_STACKOPENTEST") == "1")
+        {
+            string slog = System.IO.Path.Combine(folder, "stackopen.txt");
+            _notices.History.Clear();
+            var now = DateTime.Now;
+            for (uint i = 0; i < 9; i++)
+                _notices.AddLocal(new Notice(i + 1, "WhatsApp", "", $"Pessoa {i}", $"Uma mensagem comum número {i}", now.AddMinutes(-90 + i), null, false));
+            for (uint i = 0; i < 23; i++)
+                _notices.AddLocal(new Notice(100 + i, "Telegram", "", "NERD OFERTAS 🤓 Super Ofertas e Cupons",
+                    $"➡️Foto, 🔥 Cupons Magalu 🏷️ R$ 100 OFF em R$ {1000 + i * 37} 🚨 corre que acaba 😱 número {i}", now.AddMinutes(-40 + i), null, false));
+            _forcedState = IslandState.Expanded;
+            UpdateState();
+            SelectTab(Tab.Home, false);
+            await Task.Delay(1200);
+            OpenSubPage(Loc.T("notif.title"), NoticesPageForBell);
+            await Task.Delay(1500);
+            var wrap = (StackPanel)_noticesKept!.Chats[("Telegram", "NERD OFERTAS 🤓 Super Ofertas e Cupons")].parts[0];
+            for (int round = 1; round <= 3; round++)
+            {
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                wrap.Children[1].RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = UIElement.PreviewMouseLeftButtonUpEvent });
+                double click = clock.Elapsed.TotalMilliseconds;
+                await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Input);
+                System.IO.File.AppendAllText(slog, $"{round}ª vez: clique {click:0} ms, até a tela {clock.Elapsed.TotalMilliseconds:0} ms, aberta {_noticeOpenStacks.Count == 1}\n");
+                await Task.Delay(1200);
+                if (round == 1) await ShotAsync(folder, "stack_open", 10);
+                CloseNoticeStacks();
+                await Task.Delay(1200);
+            }
+            Application.Current.Shutdown();
+            return;
+        }
+        // the bell's open, timed like perf.log does (until the screen has it): the real page, an empty one, the stacks open
+        if (Environment.GetEnvironmentVariable("NOTCHY_BELLPERFTEST") == "1")
+        {
+            string blog = System.IO.Path.Combine(folder, "bellperf.txt");
+            _notices.History.Clear();
+            var now = DateTime.Now;
+            for (uint i = 0; i < 60; i++)
+            {
+                bool tg = i % 3 == 0;
+                string chat = tg ? (i % 2 == 0 ? "NERD OFERTAS 🤓" : $"Grupo {i % 4}") : $"Pessoa {i % 6}";
+                _notices.AddLocal(new Notice(i + 1, tg ? "Telegram" : "WhatsApp", "", chat,
+                    tg ? "📷 Foto, Deu bom demais 🚨 Cupom Mercado Livre em Selecionados 🏷️" : $"Uma mensagem comum número {i}, só texto", now.AddMinutes(-i * 3), null, false));
+            }
+            _forcedState = IslandState.Expanded;
+            UpdateState();
+            SelectTab(Tab.Home, false);
+            await Task.Delay(1200);
+            var parts = new List<string>();
+            async Task<double> Bell(Func<FrameworkElement> page)
+            {
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                double built = 0;
+                OpenSubPage(Loc.T("notif.title"), () => { var p = page(); built = sw.Elapsed.TotalMilliseconds; return p; });
+                double opened = sw.Elapsed.TotalMilliseconds;
+                Island.UpdateLayout();
+                double laid = sw.Elapsed.TotalMilliseconds;
+                await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Input);
+                double ms = sw.Elapsed.TotalMilliseconds;
+                parts.Add($"{built:0}/{opened - built:0}/{laid - opened:0}/{ms - laid:0}");
+                await Task.Delay(700);
+                CloseSubPage(animate: false);
+                await Task.Delay(500);
+                return ms;
+            }
+            async Task Row(string name, Func<FrameworkElement> page, Action? before = null)
+            {
+                var all = new List<double>();
+                parts.Clear();
+                for (int i = 0; i < 5; i++) { before?.Invoke(); all.Add(await Bell(page)); }
+                System.IO.File.AppendAllText(blog, $"{name}: {string.Join(", ", all.Select(x => x.ToString("0")))} ms  (montar/abrir/layout/tela: {string.Join("  ", parts)})\n");
+            }
+            await Row("página vazia", () => new Border { Height = 400 });
+            await Row("pilhas fechadas", NoticesPage, () => _noticeOpenStacks.Clear());
+            await Row("como o sino (a mesma página de novo)", NoticesPageForBell);
+            {
+                var k = _noticesKept!;
+                var sw0 = System.Diagnostics.Stopwatch.StartNew();
+                bool ok = PatchNoticesPage(k);
+                double patchMs = sw0.Elapsed.TotalMilliseconds;
+                sw0.Restart();
+                int stamps = AllOf<TextBlock>(k.List).Count(t => t.Tag is NoticeWhenStamp);
+                System.IO.File.AppendAllText(blog, $"  (diagnóstico: atualizar {patchMs:0.0} ms → {ok}, mesma página {_noticesKept == k}; horários {stamps} em {sw0.Elapsed.TotalMilliseconds:0.0} ms\n");
+            }
+            // what each page shows (its pieces and their texts, in order), to compare one brought up to date with a new one
+            string Sig(DependencyObject root)
+            {
+                var sb = new System.Text.StringBuilder();
+                void W(DependencyObject d, int depth)
+                {
+                    foreach (var c in LogicalTreeHelper.GetChildren(d).OfType<DependencyObject>())
+                    {
+                        if (c is UIElement { Opacity: 0 }) continue; // (unseen: the cards an opened stack built, gathered again)
+                        sb.Append(' ', depth).Append(c.GetType().Name);
+                        if (c is TextBlock tb) sb.Append(" = ").Append(ShownText(tb));
+                        if (c is Border { Tag: GlideKey } b && b.ReadLocalValue(HeightProperty) is double h && !double.IsNaN(h)) sb.Append(" altura ").Append(h);
+                        sb.Append('\n');
+                        if (c is not TextBlock) W(c, depth + 1);
+                    }
+                }
+                W(root, 0);
+                return sb.ToString();
+            }
+            uint id = 1000;
+            async Task Step(string name, Action change)
+            {
+                var before = _noticesKept?.Page;
+                change();
+                CloseNoticeStacks(); // (as the bell does)
+                parts.Clear();
+                double ms = await Bell(NoticesPageForBell);
+                var kept = _noticesKept;
+                bool patched = kept?.Page == before && before != null;
+                string mine = Sig(kept!.Page);
+                FrameworkElement page = null!;
+                await Bell(() => page = NoticesPage()); // (a new one, shown like the other, only to compare: the kept one stays)
+                string whole = Sig(page);
+                _noticesKept = kept;
+                bool same = mine == whole;
+                if (!same)
+                {
+                    System.IO.File.WriteAllText(System.IO.Path.Combine(folder, $"sig_{id}_atualizada.txt"), mine);
+                    System.IO.File.WriteAllText(System.IO.Path.Combine(folder, $"sig_{id}_nova.txt"), whole);
+                }
+                System.IO.File.AppendAllText(blog, $"{name}: {ms:0} ms ({parts[0]}), atualizada no lugar {patched} (esperado True), igual a uma nova {same} (esperado True)\n");
+            }
+            Notice New(string app, string chat, string body, int secondsAgo = 0) => new(id++, app, "", chat, body, DateTime.Now.AddSeconds(-secondsAgo), null, false);
+            await Step("mensagem nova numa pilha", () => _notices.AddLocal(New("Telegram", "NERD OFERTAS 🤓", "🔥 Mais uma oferta 🏷️")));
+            await Step("conversa nova", () => _notices.AddLocal(New("WhatsApp", "Pessoa Nova", "oi, tudo bem?", 45)));
+            await Step("app novo", () => _notices.AddLocal(New("Discord", "#geral", "alguém aí?")));
+            await Step("linha sozinha vira pilha", () => _notices.AddLocal(New("WhatsApp", "Pessoa Nova", "me responde")));
+            await Step("a mais antiga apagada", () => _notices.Remove(new[] { _notices.History.OrderBy(n => n.Time).First() }));
+            await Task.Delay(12000); // ("Pessoa Nova"'s first one: "agora" turns into its time)
+            await Step("só o horário", () => { });
+            await Step("app inteiro apagado", () => _notices.Remove(LiveNotices("Discord")));
+            await Step("sem mudança", () => { });
+            void Click(UIElement on, RoutedEvent what) => on.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = what });
+            await Step("app recolhido", () => Click(_noticesKept!.Groups["Telegram"].head, UIElement.MouseLeftButtonUpEvent));
+            await Step("mensagem nova no app recolhido", () => _notices.AddLocal(New("Telegram", "Grupo 1", "oi")));
+            await Step("app aberto de novo", () => Click(_noticesKept!.Groups["Telegram"].head, UIElement.MouseLeftButtonUpEvent));
+            await Step("pilha aberta, o sino fecha", () =>
+            {
+                var wrap = (StackPanel)_noticesKept!.Chats[("Telegram", "NERD OFERTAS 🤓")].parts[0];
+                Click(wrap.Children[1], UIElement.PreviewMouseLeftButtonUpEvent);
+            });
+            await Step("app silenciado", () => S.NotifyMuted.Add("WhatsApp")); // (never saved: a test)
+            await Step("app de volta", () => S.NotifyMuted.Remove("WhatsApp"));
+            bool quiet = S.NotifyQuiet;
+            await Step("Não perturbe trocado por fora", () => S.NotifyQuiet = !quiet);
+            S.NotifyQuiet = quiet;
+
+            // with the page open: cleared, undone, the undo running out; each change put in place, the page then the same as a new one
+            async Task Open(string name, Func<Task> change)
+            {
+                OpenSubPage(Loc.T("notif.title"), NoticesPageForBell);
+                await Task.Delay(500);
+                var before = _noticesKept?.Page;
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                await change();
+                await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Input);
+                double ms = sw.Elapsed.TotalMilliseconds;
+                await Task.Delay(900);
+                var kept = _noticesKept!;
+                bool inPlace = kept.Page == before && ReferenceEquals(_subPage.Children[^1], kept.Page);
+                string mine = Sig(kept.Page);
+                RefreshSubPage(NoticesPage); // (a new one on screen, only to compare)
+                await Task.Delay(900);
+                string whole = Sig(_subPage.Children[^1]);
+                _noticesKept = kept;
+                CloseSubPage(animate: false);
+                await Task.Delay(300);
+                bool same = mine == whole;
+                if (!same)
+                {
+                    System.IO.File.WriteAllText(System.IO.Path.Combine(folder, $"sig_{name}_atualizada.txt"), mine);
+                    System.IO.File.WriteAllText(System.IO.Path.Combine(folder, $"sig_{name}_nova.txt"), whole);
+                }
+                System.IO.File.AppendAllText(blog, $"aberta, {name}: {ms:0} ms, no lugar {inPlace} (esperado True), igual a uma nova {same} (esperado True)\n");
+            }
+            Notice Oldest(string app) => LiveNotices(app).OrderBy(n => n.Time).First();
+            await Open("uma apagada (Desfazer no lugar)", async () => { ClearNotices(new List<Notice> { Oldest("WhatsApp") }, Loc.T("notif.cleared.one"), null, here: true); await Task.Yield(); });
+            await Open("desfeita", async () => { UndoNoticeClear(); await Task.Yield(); });
+            await Open("uma de pilha apagada", async () => { ClearNotices(new List<Notice> { LiveNotices("Telegram").First(n => n.Title == "NERD OFERTAS 🤓") }, Loc.T("notif.cleared.one"), null, here: true); await Task.Yield(); });
+            await Open("Desfazer acabou", async () => { EndNoticeUndo(); await Task.Yield(); });
+            await Open("app inteiro, deslizando", async () =>
+            {
+                var g = _noticesKept!.Groups["Telegram"];
+                var slide = new List<FrameworkElement> { g.head }.Concat(g.rows.Children.OfType<FrameworkElement>()).ToList();
+                ClearNotices(LiveNotices("Telegram"), Loc.F("notif.cleared.app", "Telegram"), slide);
+                await Task.Delay((int)(Dur(40) * slide.Count + Dur(200)) + 100);
+            });
+            await Open("app desfeito", async () => { UndoNoticeClear(); await Task.Yield(); });
+            await Open("todas, e desfeito", async () =>
+            {
+                ClearNotices(LiveNotices(null), Loc.T("notif.cleared.all"), null);
+                await Task.Delay(300);
+                UndoNoticeClear();
+            });
+            var keys = _notices.History.Select(n => n.App + "\n" + n.Title).Distinct().ToList();
+            await Row("pilhas abertas", NoticesPage, () => keys.ForEach(k => _noticeOpenStacks.Add(k)));
+            _noticeOpenStacks.Clear();
+            Application.Current.Shutdown();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("NOTCHY_EMOJIPERFTEST") == "1")
+        {
+            string plog = System.IO.Path.Combine(folder, "emojiperf.txt");
+            void PLog(string line) => System.IO.File.AppendAllText(plog, line + Environment.NewLine);
+            _notices.History.Clear();
+            var now = DateTime.Now;
+            string[] apps = { "WhatsApp", "Telegram", "Discord", "Gmail" };
+            for (uint i = 0; i < 40; i++)
+            {
+                bool emoji = i % 2 == 0;
+                _notices.AddLocal(new Notice(i + 1, apps[i % 4], "", emoji ? $"NERD OFERTAS 🤓 {i}" : $"Pessoa {i % 7}",
+                    emoji ? "📷 Foto, 🚨 Cupom Mercado Livre em Selecionados 🏷️ aproveite 😂🎉" : "Uma mensagem comum, sem nada de especial, só texto", now.AddMinutes(-i * 3), null, false));
+            }
+            _forcedState = IslandState.Expanded;
+            UpdateState();
+            SelectTab(Tab.Home, false);
+            await Task.Delay(800);
+            // until the first picture can be drawn, and until everything after it is done too (the rows' "▾"s)
+            async Task<string> Open()
+            {
+                Island.UpdateLayout();
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                OpenSubPage(Loc.T("notif.title"), NoticesPage);
+                var page = (FrameworkElement)_subPage.Children[^1];
+                int passes = 0;
+                EventHandler lu = (_, _) => passes++;
+                page.LayoutUpdated += lu;
+                Island.UpdateLayout();
+                double frame = sw.Elapsed.TotalMilliseconds;
+                int framePasses = passes;
+                await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Background);
+                double settled = sw.Elapsed.TotalMilliseconds;
+                page.LayoutUpdated -= lu;
+                int chevrons = 0;
+                void Count(DependencyObject d) { foreach (var c in LogicalTreeHelper.GetChildren(d).OfType<DependencyObject>()) { if (c is Border { Child: TextBlock { Text: "▾" } } b && b.Visibility == Visibility.Visible) chevrons++; Count(c); } }
+                Count(page);
+                CloseSubPage(animate: false);
+                Island.UpdateLayout();
+                return $"1º quadro {frame:0} ms ({framePasses} passadas), tudo pronto {settled:0} ms ({passes} passadas), ▾ visíveis {chevrons}";
+            }
+            if (Environment.GetEnvironmentVariable("NOTCHY_EMOJISPLIT") == "1")
+            {
+                if (Environment.GetEnvironmentVariable("NOTCHY_EMOJIWARM") == "1") await WarmEmojis();
+                EmojiColdParts(out double data, out double first);
+                PLog($"lista de emojis: {data:0} ms, primeiro emoji desenhado: {first:0} ms");
+            }
+            PLog($"1ª vez (fria), coloridos: {await Open()}");
+            for (int i = 0; i < 3; i++)
+            {
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                var page = NoticesPage();
+                double built = clock.Elapsed.TotalMilliseconds;
+                page.Measure(new Size(460, 600));
+                page.Arrange(new Rect(page.DesiredSize));
+                PLog($"  só a página: montar {built:0} ms, medir e posicionar {clock.Elapsed.TotalMilliseconds - built:0} ms");
+            }
+            for (int i = 0; i < 3; i++) PLog($"coloridos: {await Open()}");
+            _plainEmojiForTest = true;
+            for (int i = 0; i < 3; i++) PLog($"comuns: {await Open()}");
+            _plainEmojiForTest = false;
+            OpenSubPage(Loc.T("notif.title"), NoticesPage);
+            await ShotAsync(folder, "ep_page", 700);
+            CloseSubPage(animate: false);
+            _notices.History.Clear();
+            _forcedState = null;
+            Collapse();
         }
 
         // Notificações: grouped by app, a group folded and opened, cleared with its X, undone, one cleared, the undo running out
@@ -5099,10 +7987,13 @@ public partial class MainWindow : Window
             var wa = Color.FromRgb(0x25, 0xD3, 0x66);
             var dc = Color.FromRgb(0x58, 0x65, 0xF2);
             var gm = Color.FromRgb(0xEA, 0x43, 0x35);
-            foreach (var n in new[] { Fake(1, "Gmail", "Fatura de novembro", "Sua fatura está disponível", 120, gm), Fake(2, "Discord", "Ana", "te mandei o link", 43, dc),
-                         Fake(3, "WhatsApp", "João", "Bora amanhã?", 34, wa), Fake(4, "Discord", "#geral", "Lucas: alguém online?", 19, dc),
-                         Fake(5, "WhatsApp", "Grupo da família", "Pai: Foto", 12, wa), Fake(7, "WhatsApp", "Maria", "tá aí?", 6, wa),
-                         Fake(8, "WhatsApp", "Maria", "e acabou o coisa não é", 3, wa), Fake(6, "WhatsApp", "Maria", "Já chegou em casa?", 1, wa) })
+            int yesterday = (int)(now - DateTime.Today.AddDays(-1).AddHours(18).AddMinutes(20)).TotalMinutes; // (its time must say "ontem")
+            foreach (var n in new[] { Fake(1, "Gmail", "Fatura de novembro", "Sua fatura está disponível", yesterday, gm), Fake(2, "Discord", "Ana", "te mandei o link", 43, dc),
+                         Fake(3, "WhatsApp", "João 🔥", "Bora amanhã? 😂🎉", 34, wa),Fake(4, "Discord", "#geral", "Lucas: alguém online pra jogar mais tarde? tô montando o time e falta gente pra fechar", 19, dc),
+                         Fake(5, "WhatsApp", "NERD OFERTAS 🤓 Super Ofertas e Cupons", "📷 Foto, 🚨 Cupom Mercado Livre em Selecionados 🏷️ aproveite antes que acabe", 12, wa), Fake(7, "WhatsApp", "Maria", "tá aí?", 6, wa),
+                         Fake(8, "WhatsApp", "Maria", "e acabou o coisa não é", 3, wa), Fake(6, "WhatsApp", "Maria", "Já chegou em casa?", 1, wa) }.Prepend(
+                         // (more than the three a closed stack builds: the rest come when it opens; older, so added first)
+                         Fake(11, "WhatsApp", "Maria", "me liga depois", 38, wa)).Prepend(Fake(10, "WhatsApp", "Maria", "tudo bem?", 39, wa)).Prepend(Fake(9, "WhatsApp", "Maria", "oi", 40, wa)))
                 _notices.AddLocal(n);
             _forcedState = IslandState.Expanded;
             UpdateState();
@@ -5110,27 +8001,98 @@ public partial class MainWindow : Window
             await Task.Delay(500);
             OpenSubPage(Loc.T("notif.title"), NoticesPage);
             await ShotAsync(folder, "nc_1_page", 600);
+            var (plainMs, emojiMs) = EmojiCost();
+            NLog($"200 linhas: texto comum {plainMs:0.0} ms, com emojis coloridos {emojiMs:0.0} ms");
 
             // the three from Maria: a stack, opened and gathered again
-            var front = TestFind<TextBlock>(Island, t => t.Text == "Já chegou em casa?");
+            var front = TestFind<TextBlock>(Island, t => ShownText(t) == "Já chegou em casa?");
             front?.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = Mouse.PreviewMouseUpEvent }); // (the real mouse goes this way: each element turns it into its PreviewMouseLeftButtonUp)
             await ShotAsync(folder, "nc_s1_opening", 150);
             await ShotAsync(folder, "nc_s2_open", 400);
-            NLog($"pilha aberta: {_noticeOpenStacks.Count == 1}");
+            NLog($"pilha aberta: {_noticeOpenStacks.Count == 1}, cartões da Maria na tela: {new[] { "oi", "tudo bem?", "me liga depois", "tá aí?", "e acabou o coisa não é", "Já chegou em casa?" }.Count(b => TestFind<TextBlock>(_subPage, t => ShownText(t) == b) != null)} de 6");
             var sv = TestFind<ScrollViewer>(_subPage, _ => true);
             NLog($"rolagem: {(sv == null ? "nenhuma" : $"pode rolar {sv.ScrollableHeight:0} px, visível {sv.ViewportHeight:0} de {sv.ExtentHeight:0}")}");
             TestClick(TestFind<TextBlock>(Island, t => t.Text == Loc.T("notif.less")));
             await ShotAsync(folder, "nc_s3_closing", 150);
             await ShotAsync(folder, "nc_s4_closed", 400);
+            await ShotAsync(folder, "nc_s5_settled", 400); // (must be just like before it was opened: nc_1_page)
             NLog($"pilha fechada: {_noticeOpenStacks.Count == 0}");
 
-            TestClick(TestFind<TextBlock>(Island, t => t.Text == "DISCORD"));
+            TestClick(TestFind<TextBlock>(Island, t => t.Text == "Discord"));
             await ShotAsync(folder, "nc_2_folding", 120);
             await ShotAsync(folder, "nc_3_folded", 400);
             NLog($"recolhido: {_noticeFolded.Contains("Discord")}");
-            TestClick(TestFind<TextBlock>(Island, t => t.Text == "DISCORD"));
+            TestClick(TestFind<TextBlock>(Island, t => t.Text == "Discord"));
             await ShotAsync(folder, "nc_4_opened", 500);
             NLog($"aberto de novo: {!_noticeFolded.Contains("Discord")}");
+
+            // the cut text of #geral: its own "▾" opens it (the rest of the row would open the app)
+            var geral = TestFind<TextBlock>(Island, t => ShownText(t) == "#geral");
+            var moreBtn = geral == null ? null : TestFind<Border>(VisualTreeHelper.GetParent(VisualTreeHelper.GetParent(geral))!, b => b.ToolTip as string == Loc.T("notif.more"));
+            NLog($"setinha no #geral: {moreBtn != null}");
+            // (the row hears it the way the real mouse goes: MouseUp bubbles, each element turns it into its MouseLeftButtonUp)
+            void ClickMore() => moreBtn?.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = Mouse.MouseUpEvent });
+            moreBtn?.BringIntoView();
+            ClickMore();
+            await ShotAsync(folder, "nc_4b_more", 500);
+            NLog($"texto aberto: {_noticeOpenRows.Any(r => r.Title == "#geral")}");
+            ClickMore();
+            await ShotAsync(folder, "nc_4c_less", 500);
+            NLog($"texto fechado: {!_noticeOpenRows.Any(r => r.Title == "#geral")}");
+            // pulled down / up: what the drag calls once it's gone far enough (the drag itself needs the real mouse)
+            Func<bool, bool>? pullRow = null;
+            for (DependencyObject? d = geral; d != null && pullRow == null; d = VisualTreeHelper.GetParent(d))
+                if (d is Border b) pullRow = RowPull(b);
+            // one drag, held: down past the mark (opens), back up (closes), down again (opens), as the drag would go
+            bool GeralOpen() => _noticeOpenRows.Any(r => r.Title == "#geral");
+            var rowLive = new LivePull(pullRow!);
+            TestFind<ScrollViewer>(_subPage, _ => true)?.ScrollToEnd(); // (#geral on screen, for the prints)
+            await Task.Delay(300);
+            rowLive.Update(10);
+            NLog($"arrasto 10 px: aberto {GeralOpen()} (ainda não)");
+            rowLive.Update(30);
+            NLog($"arrasto 30 px: aberto {GeralOpen()}");
+            await ShotAsync(folder, "nc_4d_pull_opening", 120);
+            await ShotAsync(folder, "nc_4e_pull_open", 400);
+            rowLive.Update(5);
+            NLog($"de volta a 5 px: aberto {GeralOpen()}");
+            await ShotAsync(folder, "nc_4f_pull_closing", 120);
+            rowLive.Update(30);
+            NLog($"no meio de fechar, desce de novo: aberto {GeralOpen()}");
+            await ShotAsync(folder, "nc_4g_pull_reopening", 120);
+            await ShotAsync(folder, "nc_4h_pull_reopened", 450);
+            rowLive.Reset();
+            rowLive.Update(-30);
+            NLog($"outro arrasto, para cima: aberto {GeralOpen()}");
+            await Task.Delay(450);
+
+            // the swipe's spring, on #geral's row: heavier further out; past the mark (90 px of mouse) a jump ahead; back under, back
+            Border? geralRow = null;
+            for (DependencyObject? d = geral; d != null && geralRow == null; d = VisualTreeHelper.GetParent(d))
+                if (d is Border b && RowPull(b) != null) geralRow = b;
+            double drawn = 0;
+            var swipeMove = new TranslateTransform();
+            geralRow!.RenderTransform = swipeMove;
+            var spring = new SwipeSpring(x => { drawn = x; swipeMove.X = x; SwipeEdgeFade(geralRow, x); }, () => S.SpeedFactor);
+            spring.Move(60);
+            NLog($"mola: mouse 60 px, desenhada {drawn:0.0} (menos que 60)");
+            spring.Move(100);
+            await ShotAsync(folder, "nc_4i_swipe_kick", 60);
+            await Task.Delay(400);
+            NLog($"mola: mouse 100 px, desenhada {drawn:0.0} (borracha {SwipeSpring.Rubber(100):0.0} + pulinho 16)");
+            await ShotAsync(folder, "nc_4j_swipe_armed", 10);
+            spring.Move(85);
+            await Task.Delay(400);
+            NLog($"mola: de volta a 85 px, desenhada {drawn:0.0} (ainda armada)");
+            spring.Move(70);
+            await Task.Delay(400);
+            NLog($"mola: 70 px, desenhada {drawn:0.0} (borracha {SwipeSpring.Rubber(70):0.0}, sem pulinho)");
+            spring.Move(-100); // (the other way: the fade on its left side)
+            await ShotAsync(folder, "nc_4k_swipe_left", 450);
+            spring.Stop();
+            swipeMove.X = 0;
+            SwipeEdgeFade(geralRow, 0);
+            NLog($"máscara depois de voltar: {(geralRow.OpacityMask == null ? "nenhuma" : "ficou")}");
 
             TestClick(TestFind<Border>(Island, b => b.ToolTip as string == Loc.F("notif.clear.app", "WhatsApp")));
             await ShotAsync(folder, "nc_5_clearing", 110);
@@ -5177,6 +8139,37 @@ public partial class MainWindow : Window
             _notices.History.Clear();
             _forcedState = null;
             Collapse();
+
+            // the notification that comes down on the island, with more text than fits: pulled down, it shows all of it; up, one line again
+            await Task.Delay(800);
+            _noticeQueue.Enqueue(new Notice(90, "WhatsApp", "", "Maria ❤️", "Mandei as fotos do almoço de domingo 📸🍝, quem quiser baixar antes que o link expire é só abrir hoje ainda, depois some 😅", DateTime.Now, null, false) { Accent = wa });
+            ShowNextNotice();
+            await ShotAsync(folder, "nc_p1_card", 900);
+            var (pullTitle, pullBody) = _noticeInPill ? (_pillTitle, _pillText) : (_noticeTitle, _noticeBody);
+            var cardLive = new LivePull(down => PullNotice(down, pullTitle, pullBody));
+            cardLive.Update(30);
+            NLog($"cartão a 30 px: aberto {_noticeCardOpen} (pílula {_noticeInPill})");
+            await ShotAsync(folder, "nc_p2_opening", 120);
+            await ShotAsync(folder, "nc_p3_open", 400);
+            cardLive.Update(5);
+            await ShotAsync(folder, "nc_p4_fading", 60);
+            NLog($"cartão de volta a 5 px: fechando {_noticeClosing}");
+            await ShotAsync(folder, "nc_p5_closing", 150);
+            await ShotAsync(folder, "nc_p6_closed", 400);
+            NLog($"cartão fechado: aberto {_noticeCardOpen}");
+            cardLive.Update(30);
+            await ShotAsync(folder, "nc_p7_reopened", 450);
+            cardLive.Update(5);
+            await Task.Delay(40);
+            cardLive.Update(30); // (back down while its lines were still fading: it stays open)
+            await ShotAsync(folder, "nc_p8_kept", 400);
+            NLog($"desceu de novo no meio do fade: aberto {_noticeCardOpen}, fechando {_noticeClosing}");
+            DismissNotice();
+        }
+        if (noticeTests)
+        {
+            Application.Current.Shutdown();
+            return;
         }
 
         // Music paused and played again quickly while Claude works (bubble at the side): nothing may stay over the song's text.
@@ -5216,7 +8209,7 @@ public partial class MainWindow : Window
                 for (int t = 0; t < ms; t += 50)
                 {
                     await Task.Delay(50);
-                    bool shown = _compactFace.IsVisible && _compactFace.Opacity > 0.15 && CompactText.Text.Length > 0 && CompactText.IsVisible && CompactPanel.Opacity > 0.15 && _state == IslandState.Compact;
+                    bool shown = _compactFace.IsVisible && _compactFace.Opacity > 0.15 && ShownText(CompactText).Length > 0 && CompactText.IsVisible && CompactPanel.Opacity > 0.15 && _state == IslandState.Compact;
                     if (shown)
                     {
                         bugs++;
@@ -5802,73 +8795,6 @@ public partial class MainWindow : Window
             Collapse();
         }
 
-        // Shift + wheel on the open island: the volume bar where nothing uses the wheel, and back to the same tab
-        if (Environment.GetEnvironmentVariable("NOTCHY_WHEELTEST") == "1")
-        {
-            string wlog = System.IO.Path.Combine(folder, "wheel.txt");
-            void WCheck(string what, bool ok, string got) => System.IO.File.AppendAllText(wlog, $"{(ok ? "ok  " : "ERRO")} {what}: {got}" + Environment.NewLine);
-            [System.Runtime.InteropServices.DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
-            _audio.TryGet(out float volBefore, out _);
-            bool Wheel(UIElement on, int delta)
-            {
-                var args = new MouseWheelEventArgs(Mouse.PrimaryDevice, 0, delta) { RoutedEvent = UIElement.PreviewMouseWheelEvent, Source = on };
-                on.RaiseEvent(args);
-                return args.Handled;
-            }
-            _forcedState = null; // (an earlier part of the test keeps it open by force)
-            _hoverActive = true;
-            _clickOpened = true;
-            UpdateState();
-            SelectTab(Tab.Shelf, false);
-            await Task.Delay(700);
-
-            keybd_event(0x10, 0, 0, UIntPtr.Zero); // Shift held
-            await Task.Delay(100);
-            bool took = Wheel(NavBar, 120);
-            await ShotAsync(folder, "w_1_bar", 450);
-            WCheck("Shift + roda no menu vira a barra de volume", took && _state == IslandState.Volume, $"{_state} tratado {took} lista {WheelTaken(NavBar)} shift {GetAsyncKeyStateShift(0x10)} página {_subOpen} até {WheelVolumeHolds}");
-            WheelVolume(-120); // (back where it was: the open island is the bar now, so the turn goes to it)
-            // the mouse leaves while still turning with Shift: the island closes, and the wheel must not start skipping songs
-            _hoverActive = false;
-            _clickOpened = false;
-            UpdateState();
-            await Task.Delay(200);
-            var skipBefore = _lastTrackSkip;
-            var bubble = new MouseWheelEventArgs(Mouse.PrimaryDevice, 0, 120) { RoutedEvent = UIElement.MouseWheelEvent };
-            Island.RaiseEvent(bubble);
-            WCheck("depois de sair, a roda continua no volume (não passa música)", _lastTrackSkip == skipBefore, $"{_state}");
-            var back2 = new MouseWheelEventArgs(Mouse.PrimaryDevice, 0, -120) { RoutedEvent = UIElement.MouseWheelEvent };
-            Island.RaiseEvent(back2);
-            _hoverActive = true;
-            _clickOpened = true;
-            keybd_event(0x10, 0, 2, UIntPtr.Zero);
-            await Task.Delay((int)(WheelVolumeSeconds * 1000) + 900);
-            await ShotAsync(folder, "w_2_back", 10);
-            WCheck("volta para a mesma aba", _state == IslandState.Expanded && _tab == Tab.Shelf, $"{_state} {_tab}");
-
-            // without Shift: nothing happens on the open island
-            bool plain = Wheel(NavBar, 120);
-            await Task.Delay(300);
-            WCheck("sem Shift a ilha aberta fica como está", _state == IslandState.Expanded, $"{_state} (tratado {plain})");
-
-            // where something uses the wheel (the calendar's month), Shift + wheel leaves it alone
-            OpenCalendar(DateTime.Today);
-            await Task.Delay(700);
-            keybd_event(0x10, 0, 0, UIntPtr.Zero);
-            await Task.Delay(100);
-            var cells = TestFind<Border>(_calBody, b => b.Tag is DateTime);
-            bool onCal = cells != null && Wheel(cells, 120);
-            keybd_event(0x10, 0, 2, UIntPtr.Zero);
-            await Task.Delay(400);
-            WCheck("no calendário a roda continua com ele", _state == IslandState.Expanded, $"{_state} (tratado {onCal})");
-            CloseSubPage(animate: false);
-
-            if (_audio.TryGet(out float volAfter, out _)) WCheck("volume de volta ao que era", Math.Abs(volAfter - volBefore) < 0.011, $"{volBefore:0.00} → {volAfter:0.00}");
-            _hoverActive = false;
-            _clickOpened = false;
-            Collapse();
-        }
-
         // Calendário: the month page and the editor of an event (a made-up one, removed afterwards)
         if (Environment.GetEnvironmentVariable("NOTCHY_CALTEST") == "1")
         {
@@ -6021,6 +8947,353 @@ public partial class MainWindow : Window
             OpenSubPage(Loc.T("notif.title"), NoticesPage);
             await Shot("13_history");
             CloseSubPage(animate: false);
+        }
+
+        // "‹ Widgets": a widget's sizes opening under its line, another one taking its place, and closing - every frame
+        if (Environment.GetEnvironmentVariable("NOTCHY_WIDGETFOLDTEST") == "1")
+        {
+            _widgetTestNoSave = true;
+            _forcedState = IslandState.Expanded;
+            UpdateState();
+            SelectTab(Tab.Home, false);
+            _openWidgetRow = null;
+            OpenHomeCardsPage();
+            await Task.Delay(800);
+            var log = new System.Text.StringBuilder();
+            List<Border> Rows() => Descend(_subPage).OfType<Border>().Where(b => b.Child is Grid { Height: 26 }).ToList();
+            static IEnumerable<DependencyObject> Descend(DependencyObject o)
+            {
+                for (int i = 0; i < VisualTreeHelper.GetChildrenCount(o); i++)
+                {
+                    var c = VisualTreeHelper.GetChild(o, i);
+                    yield return c;
+                    foreach (var d in Descend(c)) yield return d;
+                }
+            }
+            async Task TapRow(int index, string what)
+            {
+                var rows = Rows();
+                var below = rows[Math.Min(index + 2, rows.Count - 1)];
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                EventHandler tick = (_, _) => log.Append($"{what} {sw.ElapsedMilliseconds,4}ms  linha_abaixo.y={below.TranslatePoint(new Point(), _subPage).Y:0.0}" + Environment.NewLine);
+                CompositionTarget.Rendering += tick;
+                rows[index].RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = MouseLeftButtonUpEvent });
+                await Task.Delay(140);
+                await Shot($"17_{what}_meio");
+                await Task.Delay(500);
+                CompositionTarget.Rendering -= tick;
+                await Shot($"17_{what}");
+            }
+            await Shot("17_lista");
+            await TapRow(0, "abrir");
+            await TapRow(1, "trocar");
+            await TapRow(1, "fechar");
+            System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "widgetfold.txt"), log.ToString());
+            CloseSubPage(animate: false);
+            EnterWidgetEdit();
+            await Task.Delay(900);
+            await Shot("17_editar");
+            ExitWidgetEdit();
+            _widgetTestNoSave = false;
+        }
+
+        // what's really playing: its cover, from Windows or (when Spotify sends none) from Spotify's API
+        if (Environment.GetEnvironmentVariable("NOTCHY_ARTFALLBACKTEST") == "1")
+        {
+            for (int i = 0; i < 40 && (_media.Title.Length == 0 || _media.Art == null); i++) await Task.Delay(250);
+            System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "art.txt"),
+                $"{_media.SourceAppId} | {_media.Title} — {_media.Artist} | capa={(_media.Art is { } a ? $"{a.PixelWidth}x{a.PixelHeight}" : "nenhuma")} spotify={SpotifyActive}");
+            _forcedState = IslandState.Expanded;
+            UpdateState();
+            SelectTab(Tab.Music, false);
+            await Task.Delay(700);
+            await Shot("16_music_art");
+        }
+
+        // a notification too long for its line: opened in the list (on its own and in a stack), and the card growing under the mouse
+        if (Environment.GetEnvironmentVariable("NOTCHY_HINTSTEST") == "1")
+        {
+            // every mix of the little signs on the closed island (calendar's dot, alarm's bell, its time, "Não perturbe"'s
+            // moon), resting and with music, at the top and on a side: filmed tight around the island (nothing saved)
+            S.ClaudeShowInCompact = false;
+            S.LastSeenNotes = WhatsNew.Version;
+            _whatsNewPending = false;
+            bool quietWas = S.NotifyQuiet;
+            var pink = Color.FromRgb(0xFF, 0x5C, 0xB0);
+            await Task.Delay(7000);
+            S.GameMode = false; // (in memory: a video full screen behind mustn't hide the island being filmed)
+            if (_hiddenForFullscreen) SetFullscreen(false);
+            void Signs(bool cal, bool alarm, bool soon, bool moon)
+            {
+                _calSign = cal ? pink : null;
+                foreach (var d in new[] { _idleCalDot, _musicCalDot })
+                {
+                    d.Visibility = cal ? Visibility.Visible : Visibility.Collapsed;
+                    d.Fill = new SolidColorBrush(pink);
+                    d.Effect = new System.Windows.Media.Effects.DropShadowEffect { Color = pink, BlurRadius = 8, ShadowDepth = 0, Opacity = 0.8 };
+                }
+                _alarmHintForced = (alarm || soon, soon ? "07:30" : null);
+                S.NotifyQuiet = moon;
+                UpdateBell();
+                UpdateAlarmHint(force: true);
+                if (_compactMode == CompactMode.Music) FitCompactText();
+                AnimateIslandSize(TargetSize(_state), bigMove: false);
+            }
+            async Task Grab(string name)
+            {
+                await Task.Delay(1400);
+                var tl = Island.PointToScreen(new Point(0, 0));
+                var br = Island.PointToScreen(new Point(Island.ActualWidth, Island.ActualHeight));
+                var r = new System.Drawing.Rectangle((int)tl.X - 10, Math.Max(0, (int)tl.Y - 10), (int)(br.X - tl.X) + 20, (int)(br.Y - Math.Max(0, tl.Y)) + 20);
+                using var bmp = new System.Drawing.Bitmap(r.Width, r.Height);
+                using (var g = System.Drawing.Graphics.FromImage(bmp)) g.CopyFromScreen(r.Left, r.Top, 0, 0, bmp.Size);
+                bmp.Save(System.IO.Path.Combine(folder, name + ".png"));
+            }
+            var mixes = new (string name, bool cal, bool alarm, bool soon, bool moon)[]
+            {
+                ("a_nada", false, false, false, false), ("b_cal", true, false, false, false), ("c_alarme", false, true, false, false),
+                ("d_lua", false, false, false, true), ("e_cal_alarme", true, true, false, false), ("f_cal_lua", true, false, false, true),
+                ("g_alarme_lua", false, true, false, true), ("h_cal_alarme_lua", true, true, false, true), ("i_horario", false, false, true, false),
+                ("j_horario_lua", false, false, true, true), ("k_cal_horario_lua", true, false, true, true),
+            };
+            foreach (var place in new[] { IslandPlace.Top, IslandPlace.Right })
+            {
+                S.Place = place;
+                ApplySettings();
+                await Task.Delay(2500);
+                foreach (bool music in new[] { false, true })
+                {
+                    _media.Fake(music ? "Waking up" : "", music ? "Teste" : "", music);
+                    _forcedState = null; // (the usual snapshots leave it open on the news)
+                    _hoverActive = _clickOpened = _hoverRequested = false;
+                    UpdateState();
+                    await Task.Delay(2200);
+                    foreach (var m in mixes)
+                    {
+                        Signs(m.cal, m.alarm, m.soon, m.moon);
+                        await Grab($"{place}_{(music ? "musica" : "parada")}_{m.name}");
+                    }
+                }
+                _media.Fake("", "", false);
+                Signs(false, false, false, false);
+            }
+            _alarmHintForced = null;
+            S.NotifyQuiet = quietWas;
+            Application.Current.Shutdown();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("NOTCHY_QUIETLOOKTEST") == "1")
+        {
+            // the closed island in each of its everyday looks, at the top and on a side, filmed from the screen (pictures to draw
+            // "Não perturbe" on; nothing saved, no notice sent)
+            S.ClaudeShowInCompact = Environment.GetEnvironmentVariable("NOTCHY_QUIETLOOKNOCLAUDE") != "1";
+            _clock.DontSave = true;
+            S.LastSeenNotes = WhatsNew.Version; // (in memory: no news page over the island)
+            _whatsNewPending = false;
+            var dpiS = VisualTreeHelper.GetDpi(this);
+            var wa = SystemParameters.WorkArea;
+            await Task.Delay(7000);
+            bool quietWas = S.NotifyQuiet;
+            if (Environment.GetEnvironmentVariable("NOTCHY_QUIETLOOKON") == "1")
+            {
+                S.NotifyQuiet = true;
+                UpdateBell();
+                System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "quietlook.txt"), $"lua: {_quietShown} (notificações disponíveis: {_notices.Available})");
+            }
+            foreach (var place in new[] { IslandPlace.Top, IslandPlace.Right })
+            {
+                S.Place = place;
+                ApplySettings();
+                await Task.Delay(2500);
+                var grab = place == IslandPlace.Top
+                    ? new System.Drawing.Rectangle((int)((SystemParameters.PrimaryScreenWidth / 2 - 330) * dpiS.DpiScaleX), 0, (int)(660 * dpiS.DpiScaleX), (int)(90 * dpiS.DpiScaleY))
+                    : new System.Drawing.Rectangle((int)((wa.Right - 300) * dpiS.DpiScaleX), (int)((wa.Top + wa.Height * SideCenterAt - 170) * dpiS.DpiScaleY), (int)(300 * dpiS.DpiScaleX), (int)(340 * dpiS.DpiScaleY));
+                ClockTimer? tm = null;
+                async Task Case(string name, Action setup)
+                {
+                    _forcedState = null;
+                    _hoverActive = _clickOpened = _hoverRequested = false;
+                    setup();
+                    UpdateState();
+                    await Task.Delay(2600);
+                    using (var bmp = new System.Drawing.Bitmap(grab.Width, grab.Height))
+                    {
+                        using (var g = System.Drawing.Graphics.FromImage(bmp)) g.CopyFromScreen(grab.Left, grab.Top, 0, 0, bmp.Size);
+                        bmp.Save(System.IO.Path.Combine(folder, $"q_{place}_{name}.png"));
+                    }
+                    _claude.FakeWorking(false);
+                    _media.Fake("", "", false);
+                    _transfers.Fake = null;
+                    PollTransfers();
+                    _focus.Reset();
+                    if (tm != null) { _clock.Remove(tm); tm = null; }
+                    UpdateState();
+                    await Task.Delay(2200);
+                }
+                await Case("1_parada", () => { });
+                await Case("2_musica", () => _media.Fake("Waking up", "Teste", true));
+                await Case("3_pausada", () => _media.Fake("Waking up", "Teste", false));
+                await Case("4_claude", () => _claude.FakeWorking(true));
+                await Case("5_claude_musica", () => { _claude.FakeWorking(true); _media.Fake("Waking up", "Teste", true); });
+                await Case("6_musica_download", () =>
+                {
+                    _media.Fake("Waking up", "Teste", true);
+                    _transfers.Fake = new TransferInfo(TransferKind.Download, "filme.mp4", 1, 0.42, 420_000_000, 1_000_000_000, 8_000_000, TimeSpan.FromSeconds(70));
+                    PollTransfers();
+                });
+                await Case("7_foco", () => _focus.Start());
+                await Case("8_timer", () => tm = _clock.Start(5 * 60, "☕ Café"));
+                _alarmHintForced = (true, null);
+                UpdateAlarmHint(force: true);
+                await Case("9_alarme", () => { });
+                await Case("9_alarme_musica", () => _media.Fake("Waking up", "Teste", true));
+                _alarmHintForced = (true, "07:30");
+                UpdateAlarmHint(force: true);
+                await Case("9_alarme_logo", () => { });
+                _alarmHintForced = null;
+                UpdateAlarmHint(force: true);
+                _forcedState = IslandState.Expanded;
+                UpdateState();
+                await Task.Delay(900);
+                await Shot($"q_{place}_aberta");
+                _forcedState = null;
+                UpdateState();
+                await Task.Delay(1500);
+            }
+            S.NotifyQuiet = quietWas;
+            Application.Current.Shutdown();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("NOTCHY_QUIETTEST") == "1")
+        {
+            // "Não perturbe" in the notifications' list: the pill off and on, and a notice that comes while it's on (in memory only: nothing saved)
+            await Task.Delay(1500);
+            bool was = S.NotifyQuiet;
+            _notices.History.Clear();
+            _notices.History.Add(new Notice(990101, "WhatsApp", "", "Ana", "Chego em 10 minutos, pode descer", DateTime.Now, null, true));
+            _forcedState = IslandState.Expanded;
+            UpdateState();
+            SelectTab(Tab.Home, false);
+            OpenSubPage(Loc.T("notif.title"), NoticesPage);
+            await Task.Delay(700);
+            await Shot("20_quiet_off");
+            S.NotifyQuiet = true;
+            RefreshSubPage(NoticesPage);
+            await Task.Delay(700);
+            await Shot("21_quiet_on");
+            _notices.History.Clear();
+            RefreshSubPage(NoticesPage);
+            await Task.Delay(700);
+            await Shot("22_quiet_empty");
+            CloseSubPage(false);
+            _forcedState = null;
+            UpdateState();
+            await Task.Delay(700);
+            bool wasEnabled = S.NotifyEnabled;
+            S.NotifyEnabled = true;
+            OnNotice(new Notice(990102, "WhatsApp", "", "Ana", "Tô saindo", DateTime.Now, null, true));
+            await Task.Delay(900);
+            System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "quiet.txt"), $"shown while quiet: {_noticeShown != null}, queued: {_noticeQueue.Count}");
+            await Shot("23_quiet_arrived");
+            S.NotifyEnabled = wasEnabled;
+            S.NotifyQuiet = was;
+        }
+        if (Environment.GetEnvironmentVariable("NOTCHY_EXPANDTEST") == "1")
+        {
+            await Task.Delay(1500);
+            var now = DateTime.Now;
+            _notices.History.Clear();
+            _notices.History.AddRange(new[]
+            {
+                new Notice(990001, "Segurança do Windows", "", "Itens ignorados durante a verificação", "A verificação do Microsoft Defender Antivírus ignorou um item devido a configurações de exclusão ou de verificação de rede.", now, null, false),
+                new Notice(990002, "Segurança do Windows", "", "Resultados da verificação do Microsoft Defender", "O Microsoft Defender Antivírus verificou seu dispositivo. Nenhuma ameaça foi encontrada.", now.AddSeconds(-5), null, false),
+                new Notice(990003, "WhatsApp", "", "Ana", "Oi! Chego aí umas 19h, mas antes passo no mercado. Precisa de alguma coisa? Pensei em levar pão, queijo e aquele suco de uva que você gosta.", now.AddMinutes(-2), null, true),
+                new Notice(990004, "WhatsApp", "", "Ana", "Tô saindo", now.AddMinutes(-3), null, true),
+                new Notice(990005, "Discord", "", "João", "Bora jogar?", now.AddMinutes(-4), null, true),
+            });
+            static IEnumerable<T> FindVisuals<T>(DependencyObject o) where T : DependencyObject
+            {
+                for (int i = 0; i < VisualTreeHelper.GetChildrenCount(o); i++)
+                {
+                    var c = VisualTreeHelper.GetChild(o, i);
+                    if (c is T t) yield return t;
+                    foreach (var d in FindVisuals<T>(c)) yield return d;
+                }
+            }
+            Border RowOf(string title)
+            {
+                var tb = FindVisuals<TextBlock>(_subPage).First(t => t.Text == title);
+                DependencyObject d = tb;
+                while (d is not Border { Padding.Left: 8, Padding.Top: 6 }) d = VisualTreeHelper.GetParent(d);
+                return (Border)d;
+            }
+            void Click(UIElement el, RoutedEvent ev) => el.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = ev });
+            // (MouseUp, like a real click: it rises through the row, and each element on the way hears its left-button-up from where it began)
+            _forcedState = IslandState.Expanded;
+            UpdateState();
+            SelectTab(Tab.Home, false);
+            OpenSubPage(Loc.T("notif.title"), NoticesPage);
+            await Task.Delay(700);
+            await Shot("15_list");
+            // every frame of the opening and the closing: the row's height and where its text is (no jumps, nothing moving sideways)
+            var track = new System.Text.StringBuilder();
+            async Task Track(string what, Border r)
+            {
+                var title = FindVisuals<TextBlock>(r).First();
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                var body = FindVisuals<TextBlock>(r).Skip(1).First();
+                EventHandler tick = (_, _) => track.Append($"{what} {sw.ElapsedMilliseconds,4}ms  altura={r.ActualHeight:0.0}  texto.y={title.TranslatePoint(new Point(), r).Y:0.0}  corpo.h={body.ActualHeight:0.0}  corpo.op={body.Opacity:0.00}" + Environment.NewLine);
+                CompositionTarget.Rendering += tick;
+                Click(title, MouseUpEvent); // (the title opens and closes it)
+                await Task.Delay(120);
+                await Shot("15_" + what + "_meio");
+                await Task.Delay(600);
+                CompositionTarget.Rendering -= tick;
+            }
+            var defender = RowOf("Itens ignorados durante a verificação");
+            await Track("abrir", defender);
+            await Shot("15_open");
+            await Track("fechar", defender);
+            // a click on the text (not the title) goes to the app: the row stays one line
+            Click(FindVisuals<TextBlock>(defender).Skip(1).First(), MouseUpEvent);
+            await Task.Delay(500);
+            track.Append($"clique no texto: altura={defender.ActualHeight:0.0} (fica fechada e vai para o app)" + Environment.NewLine);
+            await Shot("15_closed");
+            System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "expand.txt"), track.ToString());
+            _noticeOpenStacks.Add("WhatsApp" + "\n" + "Ana"); // (the stack, opened)
+            RefreshSubPage(NoticesPage);
+            await Task.Delay(600);
+            Click(FindVisuals<TextBlock>(RowOf(FindVisuals<TextBlock>(_subPage).First(t => t.Text.StartsWith("Oi! Chego")).Text)).First(), MouseUpEvent);
+            await Task.Delay(600);
+            foreach (var sv in FindVisuals<ScrollViewer>(_subPage)) sv.ScrollToEnd();
+            await Task.Delay(300);
+            await Shot("15_stack");
+            CloseSubPage(animate: false);
+            _noticeOpenRows.Clear();
+            _forcedState = null;
+            _hoverActive = _clickOpened = false;
+            var (game, fsCards) = (S.GameMode, S.NotifyFullscreen); // (in memory only: never saved)
+            S.GameMode = false;
+            S.NotifyFullscreen = true;
+            _hiddenForFullscreen = true; // (the card from the island: only over a full screen; else the pill under it)
+            ApplyFullscreenHide();
+            OnNotice(new Notice(990006, "Segurança do Windows", "", "Itens ignorados durante a verificação", "A verificação do Microsoft Defender Antivírus ignorou um item devido a configurações de exclusão ou de verificação de rede.", now, null, false));
+            await Task.Delay(700);
+            await Shot("15_card");
+            SetNoticeCardOpen(true); // (what resting the mouse on it does)
+            await Task.Delay(700);
+            await Shot("15_card_open");
+            EndNotice();
+            _hiddenForFullscreen = false;
+            (S.GameMode, S.NotifyFullscreen) = (game, fsCards);
+            ApplyFullscreenHide();
+            await Task.Delay(500);
+            OnNotice(new Notice(990007, "Segurança do Windows", "", "Itens ignorados durante a verificação", "A verificação do Microsoft Defender Antivírus ignorou um item devido a configurações de exclusão ou de verificação de rede.", now, null, false));
+            await Task.Delay(700);
+            await Shot("15_pill");
+            SetNoticeCardOpen(true);
+            await Task.Delay(600);
+            await Shot("15_pill_open");
         }
 
         // a notification under the open island: the pill, how it goes up with the island, dismissing; and clearing the downloads
@@ -6356,6 +9629,98 @@ public partial class MainWindow : Window
             sw.ShowPage(page);
             await Task.Delay(700);
             RenderSettings(page);
+        }
+        // Chat: the Claude Code pill as it really is, then waiting in the browser and signed in (no sign-in started)
+        if (Environment.GetEnvironmentVariable("NOTCHY_LOGINTEST") == "1")
+        {
+            sw.ShowPage("chat");
+            await Task.Delay(3000);
+            RenderSettings("chat_real");
+            sw.TestLogin?.Invoke("wait");
+            await Task.Delay(500);
+            RenderSettings("chat_wait");
+            sw.TestLogin?.Invoke("ok");
+            await Task.Delay(300);
+            RenderSettings("chat_ok");
+        }
+        // text fields: the page's last one focused (outline and glow in the page's colour)
+        if (Environment.GetEnvironmentVariable("NOTCHY_FIELDTEST") == "1")
+        {
+            sw.Activate();
+            foreach (var page in new[] { "clip", "calendar" })
+            {
+                sw.ShowPage(page);
+                await Task.Delay(700);
+                sw.TestFocusField();
+                await Task.Delay(400);
+                RenderSettings(page + "_focus");
+            }
+            // the apps under "Por aplicativo", with their icons
+            sw.ShowPage("notif");
+            await Task.Delay(700);
+            sw.ScrollPageTo(420);
+            await Task.Delay(300);
+            RenderSettings("notif_apps");
+            Application.Current.Shutdown();
+            return;
+        }
+        // Sobre → Backup: the self-check, the export panel, a file read for import. Nothing is applied or saved.
+        if (Environment.GetEnvironmentVariable("NOTCHY_BACKUPTEST") == "1")
+        {
+            System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "backup.txt"), SettingsBackup.SelfCheck());
+            var other = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(System.Text.Json.JsonSerializer.Serialize(S))!;
+            other.Size = S.Size == IslandSize.Large ? IslandSize.Compact : IslandSize.Large;
+            other.EyeColor = S.EyeColor == "#C4B0FF" ? "#FFFFFF" : "#C4B0FF";
+            other.GlowLevel = (S.GlowLevel + 1) % 4;
+            other.FocusMinutes = S.FocusMinutes + 5;
+            other.CaptureHotkey = "Ctrl+Shift+S";
+            var file = System.IO.Path.Combine(folder, "Notchy-config-teste" + SettingsBackup.Extension);
+            System.IO.File.WriteAllText(file, SettingsBackup.Export(SettingsBackup.Groups.Select(g => g.Key), other, new[] { new Alarm { Hour = 6, Minute = 45 } }));
+            sw.ShowPage("about");
+            await Task.Delay(700);
+            sw.TestBackup(true);
+            await Task.Delay(600);
+            sw.ScrollPageTo(230);
+            await Task.Delay(300);
+            RenderSettings("backup_export");
+            sw.TestBackup(false, file, "look");
+            await Task.Delay(600);
+            sw.ScrollPageTo(330);
+            await Task.Delay(300);
+            RenderSettings("backup_import");
+            System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "bad.notchy"), "{ nada }");
+            sw.TestBackup(false, System.IO.Path.Combine(folder, "bad.notchy"));
+            await Task.Delay(500);
+            sw.ScrollPageTo(230);
+            await Task.Delay(300);
+            RenderSettings("backup_bad");
+            sw.TestBackupDone(9);
+            await Task.Delay(500);
+            RenderSettings("backup_done");
+            Application.Current.Shutdown();
+            return;
+        }
+        // dangerous rows: on alert (eyes red and wide, outline full), half drained, then cancelled (eyes sigh). Never confirmed.
+        if (Environment.GetEnvironmentVariable("NOTCHY_CONFIRMTEST") == "1")
+        {
+            foreach (var (page, title) in new[] { ("about", Loc.T("s.ab.reset")), ("clip", Loc.T("s.cl.clear")) })
+            {
+                sw.ShowPage(page);
+                await Task.Delay(700);
+                if (page == "clip") { sw.ScrollPageTo(400); await Task.Delay(300); }
+                sw.TestConfirm(title, true);
+                await Task.Delay(350);
+                RenderSettings(page + "_alert");
+                await Task.Delay(2200);
+                RenderSettings(page + "_half");
+                sw.TestConfirm(title, false);
+                await Task.Delay(120);
+                RenderSettings(page + "_sigh");
+                await Task.Delay(600);
+                RenderSettings(page + "_back");
+            }
+            Application.Current.Shutdown();
+            return;
         }
         // scrolled down: the page must pass under the window's buttons' band, not through the buttons
         sw.ShowPage("look");

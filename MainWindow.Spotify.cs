@@ -21,6 +21,7 @@ public partial class MainWindow
     private DispatcherTimer? _spTimer;
     private SpotifyState? _spState;
     private bool _spPolling;
+    private string _spArtFor = ""; // (the song a cover was already asked of Spotify for)
     private string? _spLikedTrack;
     private bool _spLiked;
     private DateTime _spUserVolumeAt = DateTime.MinValue;
@@ -82,6 +83,40 @@ public partial class MainWindow
         _ => 0xE7F4
     };
 
+    /// <summary>
+    /// Windows got no cover from Spotify for this song (it happens: the song comes without a picture, and asking again
+    /// doesn't help): Spotify's own API has it. Once per song; Spotify's API can lag a moment behind a change of song.
+    /// </summary>
+    private async Task FillArtFromSpotifyAsync()
+    {
+        string title = _media.Title, artist = _media.Artist, key = title + "\n" + artist;
+        if (!SpotifyActive || _media.Art != null || title.Length == 0 || _spArtFor == key) return;
+        _spArtFor = key;
+        for (int tries = 0; tries < 3; tries++)
+        {
+            if (tries > 0) await Task.Delay(1500);
+            if (_media.Title != title || _media.Artist != artist || _media.Art != null) return;
+            var st = await Spotify.StateAsync();
+            if (st?.ImageUrl == null || !string.Equals(st.TrackName.Trim(), title.Trim(), StringComparison.OrdinalIgnoreCase)) continue;
+            if (await SpotifyService.ImageAsync(st.ImageUrl) is not { Length: > 0 } bytes) return;
+            try
+            {
+                var bmp = new BitmapImage();
+                bmp.BeginInit();
+                bmp.CacheOption = BitmapCacheOption.OnLoad;
+                bmp.StreamSource = new System.IO.MemoryStream(bytes);
+                bmp.EndInit();
+                bmp.Freeze();
+                _media.SetArtFallback(title, artist, bmp);
+            }
+            catch
+            {
+                // (not a picture after all: no cover, as before)
+            }
+            return;
+        }
+    }
+
     /// <summary>Reads the player state (volume, shuffle, repeat, device) and the liked status of the song.</summary>
     private async Task PollSpotifyAsync()
     {
@@ -94,10 +129,10 @@ public partial class MainWindow
             _spState = st;
             UpdateSpotifyControls();
 
-            if (st.Volume is int v && !VolumeSlider.IsDragging && (DateTime.UtcNow - _spUserVolumeAt).TotalSeconds > 2.5)
+            if (st.SupportsVolume && st.Volume is int v && !VolumeSlider.IsDragging && (DateTime.UtcNow - _spUserVolumeAt).TotalSeconds > 2.5)
             {
                 VolumeSlider.Value = v / 100.0;
-                MuteButton.Content = VolumeGlyph(v / 100f, v == 0);
+                SetMuteGlyph(v / 100f, v == 0);
             }
 
             if (st.TrackId != null && st.TrackId != _spLikedTrack)
@@ -127,7 +162,7 @@ public partial class MainWindow
         if (!SpotifyActive || _spState is not { SupportsVolume: true }) return false;
         _spUserVolumeAt = DateTime.UtcNow;
         _spVolumeTarget = (int)Math.Round(value * 100);
-        MuteButton.Content = VolumeGlyph((float)value, value <= 0.001);
+        SetMuteGlyph((float)value, value <= 0.001);
         if (!_spVolumeSending) _ = SendSpotifyVolumeAsync();
         return true;
     }
@@ -365,7 +400,7 @@ public partial class MainWindow
                 var bmp = new BitmapImage();
                 bmp.BeginInit();
                 bmp.UriSource = new Uri(t.ImageUrl);
-                bmp.DecodePixelWidth = 60;
+                bmp.DecodePixelWidth = 120;
                 bmp.CacheOption = BitmapCacheOption.OnLoad;
                 bmp.EndInit();
                 art.Background = new ImageBrush(bmp) { Stretch = Stretch.UniformToFill };

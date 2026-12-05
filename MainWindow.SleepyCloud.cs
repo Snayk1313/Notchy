@@ -53,7 +53,7 @@ public partial class MainWindow
         var breathe = new TranslateTransform();
         body.RenderTransform = breathe;
         canvas.Children.Add(body);
-        breathe.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(0, 0.8, TimeSpan.FromSeconds(1.4))
+        LoopWhileVisible(body, breathe, TranslateTransform.YProperty, new DoubleAnimation(0, 0.8, TimeSpan.FromSeconds(1.4))
         {
             AutoReverse = true,
             RepeatBehavior = RepeatBehavior.Forever,
@@ -83,13 +83,13 @@ public partial class MainWindow
             var period = TimeSpan.FromSeconds(2.8);
             var begin = TimeSpan.FromSeconds(delay);
             var ease = new SineEase { EasingMode = EasingMode.EaseOut };
-            move.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(0, 4, period) { BeginTime = begin, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = ease });
-            move.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(0, -7, period) { BeginTime = begin, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = ease });
+            LoopWhileVisible(z, move, TranslateTransform.XProperty, new DoubleAnimation(0, 4, period) { BeginTime = begin, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = ease });
+            LoopWhileVisible(z, move, TranslateTransform.YProperty, new DoubleAnimation(0, -7, period) { BeginTime = begin, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = ease });
             var fade = new DoubleAnimationUsingKeyFrames { Duration = period, BeginTime = begin, RepeatBehavior = RepeatBehavior.Forever };
             fade.KeyFrames.Add(new LinearDoubleKeyFrame(0, KeyTime.FromPercent(0)));
             fade.KeyFrames.Add(new LinearDoubleKeyFrame(1, KeyTime.FromPercent(0.2)));
             fade.KeyFrames.Add(new LinearDoubleKeyFrame(0, KeyTime.FromPercent(1)));
-            z.BeginAnimation(OpacityProperty, fade);
+            LoopWhileVisible(z, z, OpacityProperty, fade);
         }
         Z(3, 0);
         Z(2.3, 1.4);

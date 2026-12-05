@@ -87,7 +87,6 @@ public partial class MainWindow
         ClockTab.Children.Add(_alarmPage);
         ClockTab.Background = Brushes.Transparent; // the wheel works anywhere on the tab
         ClockTab.MouseWheel += ClockTab_MouseWheel;
-        _wheelUsers.Add(ClockTab); // (the wheel goes between the timer and the alarms)
         PlaceClockPages(animate: false);
     }
 
@@ -131,6 +130,8 @@ public partial class MainWindow
     private Grid BuildTimerPage()
     {
         var page = new Grid { RenderTransform = new TranslateTransform() };
+        page.RowDefinitions.Add(new RowDefinition());
+        page.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // (3.0: the strip, at the top only)
         page.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(112) });
         page.ColumnDefinitions.Add(new ColumnDefinition());
         page.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(128) });
@@ -159,7 +160,7 @@ public partial class MainWindow
         _clockRing = ring;
 
         // name, time, buttons
-        var mid = new StackPanel { Margin = new Thickness(4, 2, 8, 0) };
+        var mid = new StackPanel { Margin = new Thickness(4, 2, 8, 0), VerticalAlignment = VerticalAlignment.Center }; // (3.0: centred, however tall the page)
         Grid.SetColumn(mid, 1);
         var nameGrid = new Grid { Width = 142 };
         _clockName = new TextBox { Background = Brushes.Transparent, BorderThickness = new Thickness(0), Foreground = Brushes.White, CaretBrush = Brushes.White,
@@ -219,9 +220,10 @@ public partial class MainWindow
         GlowUnder(_clockPlay, TimerColor, true, 14, 0.55);
 
         // shortcuts / other timers
-        _clockSide = new StackPanel { Margin = new Thickness(0, 4, 0, 0) };
+        _clockSide = new StackPanel { Margin = new Thickness(0, 4, 0, 0), VerticalAlignment = VerticalAlignment.Center };
         Grid.SetColumn(_clockSide, 2);
         page.Children.Add(_clockSide);
+        page.Children.Add(BuildClockStrip());
         return page;
     }
 
@@ -438,7 +440,6 @@ public partial class MainWindow
     {
         e.Handled = true;
         if (_editing != null) return; // the editor's numbers take the wheel; elsewhere it does nothing meanwhile
-        if (OnSide) return; // (standing on a side both pages show: nothing to slide to)
         if (AnimNow - _clockWheelAt < 0.45) return; // one notch = one page, even on free-spinning wheels
         bool down = e.Delta < 0;
         if (down == _clockOnAlarms) return;
@@ -463,7 +464,7 @@ public partial class MainWindow
     /// <summary>Timer above, Alarmes below: the wheel slides between them.</summary>
     private void PlaceClockPages(bool animate)
     {
-        double h = 150;
+        double h = TopPageHeight; // (the page sliding out goes a whole page away)
         void Place(FrameworkElement page, double y, bool visible)
         {
             var tt = (TranslateTransform)page.RenderTransform;
@@ -485,22 +486,7 @@ public partial class MainWindow
             page.BeginAnimation(OpacityProperty, fade);
             page.IsHitTestVisible = visible;
         }
-        if (OnSide)
-        {
-            // standing on a side the island is taller: the Timer on top and the Alarmes right under it, both showing
-            // (creating or editing an alarm: the Alarmes take the whole page, the Timer slides up out of the way)
-            const double timer = 142; // (the Timer needs 136 and the play button glows a bit; the alarm cards need 117 of the 123 left)
-            bool full = _editing != null;
-            double page = SidePageHeight - SidePageBottom;
-            _timerPage.VerticalAlignment = _alarmPage.VerticalAlignment = VerticalAlignment.Top;
-            _alarmCards.Margin = new Thickness(0, 6, 0, 2);
-            _timerPage.Height = timer;
-            _alarmPage.Height = Math.Max(0, full ? page : page - timer);
-            Place(_timerPage, full ? -timer : 0, !full);
-            Place(_alarmPage, full ? 0 : timer, true);
-            UpdateClockHeader();
-            return;
-        }
+        // (3.0: the Timer with the strip under it - next alarm, most used - fills the taller page)
         _timerPage.VerticalAlignment = _alarmPage.VerticalAlignment = VerticalAlignment.Stretch;
         _alarmCards.Margin = new Thickness(0, 10, 0, 6);
         _timerPage.Height = _alarmPage.Height = double.NaN;
@@ -564,6 +550,7 @@ public partial class MainWindow
         if (_clockSel == null)
         {
             _clockSel = _clock.Start(S.TimerMinutes * 60, _clockName.Text);
+            CountTimerUse(S.TimerMinutes);
             FaceReact(Mood.Happy, 0.5);
         }
         else if (_clockSel.Running) _clock.Pause(_clockSel);
@@ -594,6 +581,7 @@ public partial class MainWindow
         else
         {
             _clock.Start(minutes * 60, "");
+            CountTimerUse(minutes);
             FaceReact(Mood.Happy, 0.4);
         }
         RollIn(_clockTime, 1);
@@ -611,6 +599,7 @@ public partial class MainWindow
         if (_clockSel != null && !_clock.Timers.Contains(_clockSel)) _clockSel = _clock.Soonest;
         if (_tab != Tab.Clock) return;
         UpdateClockHints();
+        UpdateClockStrip();
 
         // ---- timer page
         var sel = _clockSel;
@@ -1139,7 +1128,6 @@ public partial class MainWindow
         st.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.6, 1, d) { EasingFunction = ease });
         st.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.6, 1, d) { EasingFunction = ease });
         _alarmEditor.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(Dur(220))));
-        if (OnSide) PlaceClockPages(animate: true); // (standing: the editor gets the whole page)
     }
 
     private void CloseAlarmEditor()
@@ -1153,7 +1141,6 @@ public partial class MainWindow
         _alarmEditor.BeginAnimation(OpacityProperty, fade);
         _alarmCards.IsHitTestVisible = true;
         _alarmCards.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(Dur(240))) { BeginTime = TimeSpan.FromMilliseconds(Dur(100)) });
-        if (OnSide) PlaceClockPages(animate: true); // (standing: the Timer comes back above)
         UpdateClockUi();
     }
 
@@ -1184,7 +1171,6 @@ public partial class MainWindow
             tb.Text = i < days.Length ? days[i] : "";
             tb.Foreground = on ? Br(TimerColor) : White(0x55);
         }
-        if (_edWhen != null) _edWhen.Text = string.Format(Loc.T("clock.ringsin"), FormatUntil(EditorRingsAt() - DateTime.Now));
     }
 
     /// <summary>When the alarm being edited would ring next (its days, or the next time the clock gets there).</summary>
@@ -1212,6 +1198,18 @@ public partial class MainWindow
     // every frame
     // =====================================================================================
 
+    /// <summary>Configurações → Backup: the alarms going out, and the ones coming in (or back, on undo).</summary>
+    internal IReadOnlyList<Alarm> AlarmsForBackup => _clock.Alarms;
+
+    internal void ReplaceAlarms(List<Alarm> alarms)
+    {
+        foreach (var a in alarms) a.ArmedAt = DateTime.Now; // (a "once" alarm from the file rings next time, not for a time already gone)
+        _clock.Alarms = alarms.Take(ClockService.MaxAlarms).ToList();
+        _clock.Save();
+        UpdateClockUi();
+        UpdateAlarmHint();
+    }
+
     private void UpdateClockFrame()
     {
         if (_slowTick && _tick % 8 == 0)
@@ -1238,5 +1236,97 @@ public partial class MainWindow
         // the alarm page's sleepy little face: nearly closed, a slow breath
         double sleepy = (t % 6.5) < 0.18 ? 0.08 : 0.28 + 0.06 * Math.Sin(t * 1.3);
         _alarmEyeL.ScaleY = _alarmEyeR.ScaleY = sleepy;
+    }
+
+    // ---- 3.0, at the top: a strip under the Timer - the next alarm (a click opens Alarmes) and the lengths used most
+
+    private Border? _stripAlarm;
+    private TextBlock? _stripAlarmTime, _stripAlarmSub, _stripUsedLabel;
+    private StackPanel? _stripUsed;
+    private Grid? _clockStrip;
+    private string _stripUsedKey = "";
+
+    private FrameworkElement BuildClockStrip()
+    {
+        _clockStrip = new Grid { Margin = new Thickness(0, 8, 0, 4) };
+        Grid.SetRow(_clockStrip, 1);
+        Grid.SetColumnSpan(_clockStrip, 3);
+        _clockStrip.ColumnDefinitions.Add(new ColumnDefinition());
+        _clockStrip.ColumnDefinitions.Add(new ColumnDefinition());
+
+        var alarm = new StackPanel { Orientation = Orientation.Horizontal };
+        alarm.Children.Add(new TextBlock { Text = "\uEA8F", FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 15, Foreground = Br(TimerColor), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) });
+        var texts = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        _stripAlarmTime = new TextBlock { FontSize = 13, FontWeight = FontWeights.Bold, Foreground = Brushes.White };
+        _stripAlarmSub = new TextBlock { FontSize = 10.5, Foreground = White(0x88), TextTrimming = TextTrimming.CharacterEllipsis };
+        texts.Children.Add(_stripAlarmTime);
+        texts.Children.Add(_stripAlarmSub);
+        alarm.Children.Add(texts);
+        _stripAlarm = new Border { Child = alarm, Background = White(0x0F), CornerRadius = new CornerRadius(12), Padding = new Thickness(12, 7, 12, 7), Margin = new Thickness(0, 0, 4, 0), Cursor = Cursors.Hand };
+        _stripAlarm.MouseEnter += (_, _) => _stripAlarm.Background = White(0x1A);
+        _stripAlarm.MouseLeave += (_, _) => _stripAlarm.Background = White(0x0F);
+        _stripAlarm.MouseLeftButtonUp += (_, e) => { e.Handled = true; ShowClockPage(alarms: true); };
+        _clockStrip.Children.Add(_stripAlarm);
+
+        var used = new StackPanel();
+        _stripUsedLabel = new TextBlock { FontSize = 10.5, Foreground = White(0x88) };
+        _stripUsed = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 3, 0, 0) };
+        used.Children.Add(_stripUsedLabel);
+        used.Children.Add(_stripUsed);
+        var usedCard = new Border { Child = used, Background = White(0x0F), CornerRadius = new CornerRadius(12), Padding = new Thickness(12, 6, 12, 6), Margin = new Thickness(4, 0, 0, 0) };
+        Grid.SetColumn(usedCard, 1);
+        _clockStrip.Children.Add(usedCard);
+        return _clockStrip;
+    }
+
+    private void CountTimerUse(int minutes)
+    {
+        var key = minutes.ToString();
+        S.TimerUsage[key] = S.TimerUsage.GetValueOrDefault(key) + 1;
+        S.Save();
+    }
+
+    /// <summary>The soonest enabled alarm and when it rings (null: none).</summary>
+    private (Alarm alarm, DateTime at)? NextAlarm()
+    {
+        var now = DateTime.Now;
+        var next = _clock.Alarms.Where(a => a.Enabled).Select(a => (a, at: a.Next(now))).Where(x => x.at != null).OrderBy(x => x.at).FirstOrDefault();
+        return next.at is DateTime at ? (next.a, at) : null;
+    }
+
+    private void UpdateClockStrip()
+    {
+        if (_clockStrip == null || _stripAlarmTime == null || _stripAlarmSub == null || _stripUsed == null || _stripUsedLabel == null) return;
+
+        if (NextAlarm() is { } n)
+        {
+            _stripAlarmTime.Text = n.at.ToString("HH:mm");
+            string when = n.at.Date == DateTime.Today ? Loc.T("clock.strip.today") : n.at.Date == DateTime.Today.AddDays(1) ? Loc.T("clock.strip.tomorrow") : n.at.ToString("ddd", Loc.Culture).TrimEnd('.');
+            _stripAlarmSub.Text = (n.alarm.Name.Length > 0 ? n.alarm.Name : Loc.T("card.clock.alarm")) + " · " + when;
+        }
+        else
+        {
+            _stripAlarmTime.Text = Loc.T("card.clock.none");
+            _stripAlarmSub.Text = Loc.T("clock.strip.create");
+        }
+
+        // the 3 lengths started most that the Atalhos grid doesn't already offer (until there are any: suggestions)
+        var most = S.TimerUsage.Where(kv => int.TryParse(kv.Key, out int k) && !TimerPresets.Contains(k)).OrderByDescending(kv => kv.Value).ThenBy(kv => int.Parse(kv.Key)).Take(3).Select(kv => int.Parse(kv.Key)).ToList();
+        bool suggest = most.Count == 0;
+        if (suggest) most = new() { 25, 45, 60 };
+        string key = string.Join(",", most) + suggest;
+        if (key == _stripUsedKey) return;
+        _stripUsedKey = key;
+        _stripUsedLabel.Text = Loc.T(suggest ? "clock.strip.suggest" : "clock.strip.used");
+        _stripUsed.Children.Clear();
+        foreach (var m in most)
+        {
+            var pill = Pill(m + " min", White(0x14), Brushes.White, new Thickness(8, 1, 8, 1));
+            pill.Margin = new Thickness(0, 0, 5, 0);
+            pill.Cursor = Cursors.Hand;
+            int minutes = m;
+            pill.MouseLeftButtonUp += (_, e) => { e.Handled = true; UseTimerPreset(minutes); };
+            _stripUsed.Children.Add(pill);
+        }
     }
 }

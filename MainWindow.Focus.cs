@@ -109,8 +109,6 @@ public partial class MainWindow
         // turn the wheel over the time or the dial
         FocusTimeRow.MouseWheel += FocusWheel;
         FocusDial.MouseWheel += FocusWheel;
-        _wheelUsers.Add(FocusTimeRow);
-        _wheelUsers.Add(FocusDial);
 
         // what you're focusing on (typing needs the window to take focus for a moment, like the chat)
         FocusTaskBox.Text = S.FocusTask ?? "";
@@ -380,6 +378,7 @@ public partial class MainWindow
             _ => "🔥 " + Loc.F("focus.streak", streak)
         };
         FocusStreakText.Foreground = new SolidColorBrush(streak > 0 ? Color.FromRgb(0xFF, 0xD4, 0x9A) : Color.FromArgb(0x77, 255, 255, 255));
+        UpdateFocusCycle();
         var monday = DateTime.Today.AddDays(-(((int)DateTime.Today.DayOfWeek + 6) % 7));
         double max = 3600;
         for (int i = 0; i < 7; i++) max = Math.Max(max, monday.AddDays(i) == DateTime.Today ? today : _focus.Stats.On(monday.AddDays(i)));
@@ -622,5 +621,26 @@ public partial class MainWindow
         g.Figures.Add(fig);
         g.Freeze();
         return g;
+    }
+
+    // ---- 3.0, at the top: under the ring, a dot for each session of the cycle of 4, and how many today
+
+    private StackPanel? _focusCycle;
+
+    private void UpdateFocusCycle()
+    {
+        if (_focusCycle == null)
+        {
+            _focusCycle = new StackPanel { HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Width = 96, Margin = new Thickness(0, 128, 0, 0), IsHitTestVisible = false };
+            _focusCycle.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center });
+            _focusCycle.Children.Add(new TextBlock { FontSize = 10, Foreground = new SolidColorBrush(Color.FromArgb(0x88, 255, 255, 255)), HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 5, 0, 0) });
+            FocusTab.Children.Add(_focusCycle);
+        }
+        int done = _focus.CompletedToday, inCycle = done == 0 ? 0 : (done - 1) % 4 + 1;
+        var dots = (StackPanel)_focusCycle.Children[0];
+        dots.Children.Clear();
+        for (int i = 0; i < 4; i++)
+            dots.Children.Add(new Ellipse { Width = 8, Height = 8, Margin = new Thickness(3, 0, 3, 0), Fill = new SolidColorBrush(i < inCycle ? FocusColor : Color.FromArgb(0x26, 255, 255, 255)) });
+        ((TextBlock)_focusCycle.Children[1]).Text = done == 1 ? Loc.T("focus.sessions1") : Loc.F("focus.sessions", done);
     }
 }

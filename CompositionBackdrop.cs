@@ -122,14 +122,15 @@ internal sealed class BackdropShape
         _container.Children.InsertAtTop(_tint);
     }
 
+    // (only real changes go to the compositor: each one is work for it, and these come every tick)
     public bool Visible
     {
-        set => _container.IsVisible = value;
+        set { if (_container.IsVisible != value) _container.IsVisible = value; }
     }
 
     public float Opacity
     {
-        set => _container.Opacity = value;
+        set { if (_container.Opacity != value) _container.Opacity = value; }
     }
 
     public void SetHostSize(Vector2 size) => _shadowVisual.Size = size;

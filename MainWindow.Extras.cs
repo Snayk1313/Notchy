@@ -34,8 +34,6 @@ public partial class MainWindow
     private DateTime _happyUntil = DateTime.MinValue;
     private bool _happyShown;
 
-    // scroll
-    private DateTime _lastTrackSkip = DateTime.MinValue;
 
     // battery
     private bool _batteryCharging;
@@ -60,6 +58,12 @@ public partial class MainWindow
         };
         LoadShelf();
         RenderShelf();
+        _claude.ShelfFiles += files => { SelectTab(Tab.Shelf, animate: _state == IslandState.Expanded); AddToShelf(files); };
+        if (ShelfSend.Pending is { } pending)
+        {
+            ShelfSend.Pending = null;
+            Dispatcher.BeginInvoke(() => { SelectTab(Tab.Shelf, false); AddToShelf(pending); }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+        }
 
     }
 
@@ -119,16 +123,15 @@ public partial class MainWindow
             if (_backdrop == null)
             {
                 _backdrop = new BackdropWindow();
-                // keep the glass in lock-step with what WPF draws (smooth while the island animates)
-                CompositionTarget.Rendering += OnRenderingSyncBlur;
+                SyncBlur();
             }
             _backdrop.Configure(S.BlurEnabled, S.BlurIntensity, S.BlurTint, ShadowActive);
         }
         else if (_backdrop != null)
         {
-            CompositionTarget.Rendering -= OnRenderingSyncBlur;
             _backdrop.Close();
             _backdrop = null;
+            SyncBlur();
         }
 
         if (S.BlurEnabled)
@@ -142,6 +145,21 @@ public partial class MainWindow
     }
 
     private void OnRenderingSyncBlur(object? sender, EventArgs e) => UpdateBlurRegion();
+
+    private bool _blurSyncing;
+
+    /// <summary>
+    /// The glass follows every rendered frame while the island moves, and the ~32 Hz tick at rest: a Rendering handler
+    /// alone keeps WPF redrawing the whole window every refresh, forever (heavy on some GPUs: Intel Arc).
+    /// </summary>
+    private void SyncBlur()
+    {
+        bool want = _backdrop != null && _vsync;
+        if (want == _blurSyncing) return;
+        _blurSyncing = want;
+        if (want) CompositionTarget.Rendering += OnRenderingSyncBlur;
+        else CompositionTarget.Rendering -= OnRenderingSyncBlur;
+    }
 
     /// <summary>Keeps the composition blur/shadow shapes exactly under the island and the Claude pod.</summary>
     private void UpdateBlurRegion()
@@ -284,8 +302,11 @@ public partial class MainWindow
             EyesLook.BeginAnimation(TranslateTransform.YProperty, null);
         }
         double ek = Ease(0.16);
-        EyesLook.X += (tx - EyesLook.X) * ek;
-        EyesLook.Y += (ty - EyesLook.Y) * ek;
+        // (snapped once close: an easing that only gets closer moved them by fractions of a pixel every tick, forever)
+        if (Math.Abs(tx - EyesLook.X) > 0.02) EyesLook.X += (tx - EyesLook.X) * ek;
+        else if (EyesLook.X != tx) EyesLook.X = tx;
+        if (Math.Abs(ty - EyesLook.Y) > 0.02) EyesLook.Y += (ty - EyesLook.Y) * ek;
+        else if (EyesLook.Y != ty) EyesLook.Y = ty;
     }
 
     // =====================================================================================
@@ -377,12 +398,12 @@ public partial class MainWindow
             if (attention)
             {
                 PodTrack.StrokeThickness = 2;
-                PodTrack.BeginAnimation(OpacityProperty,
+                LoopWhileVisible(PodTrack, PodTrack, OpacityProperty,
                     new DoubleAnimation(1, 0.25, TimeSpan.FromSeconds(0.7)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever });
             }
             else
             {
-                PodTrack.BeginAnimation(OpacityProperty, null);
+                LoopWhileVisible(PodTrack, PodTrack, OpacityProperty, null);
                 PodTrack.Opacity = 0.35;
                 PodTrack.StrokeThickness = 1.6;
             }
@@ -492,83 +513,18 @@ public partial class MainWindow
     // scroll on the island
     // =====================================================================================
 
-    // ---- Shift + wheel on the open island: it turns into the volume bar (only where nothing there uses the wheel)
-
-    private DateTime _wheelVolumeUntil = DateTime.MinValue;
-    private Tab? _returnTab;
-    private readonly HashSet<UIElement> _wheelUsers = new();
-    private const double WheelVolumeSeconds = 1.3, WheelVolumeGrace = 2.5;
-    private DateTime _wheelVolumeLast = DateTime.MinValue;
-
-    private bool WheelVolumeHolds => DateTime.UtcNow < _wheelVolumeUntil;
+    // (3.0: the wheel no longer changes the volume on the island; the lists and widgets keep their own wheel)
+    private void Island_PreviewMouseWheel(object sender, MouseWheelEventArgs e) { }
 
     [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "GetAsyncKeyState")]
     private static extern short GetAsyncKeyStateShift(int vk);
 
-    /// <summary>Under the mouse: a list that can scroll, or something that takes the wheel itself (calendar, clock, focus dial).</summary>
-    private bool WheelTaken(object source)
-    {
-        for (var d = source as DependencyObject; d != null && d != Island; d = VisualTreeHelper.GetParent(d) ?? LogicalTreeHelper.GetParent(d))
-        {
-            if (d is UIElement u && _wheelUsers.Contains(u)) return true;
-            if (d is ScrollViewer sv && (sv.ScrollableHeight > 1 || sv.ScrollableWidth > 1)) return true;
-        }
-        return false;
-    }
-
-    private void Island_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
-    {
-        // (the island never takes the keyboard, so it asks Windows whether Shift is down)
-        if (!S.ScrollVolume || _state != IslandState.Expanded || GetAsyncKeyStateShift(0x10) >= 0) return;
-        if (_subOpen || WheelTaken(e.OriginalSource)) return;
-        e.Handled = true;
-        _returnTab = _tab; // (it opens again on the same tab)
-        WheelVolume(e.Delta);
-    }
-
-    private void WheelVolume(int delta)
-    {
-        if (!_audio.TryGet(out float vol, out bool mute)) return;
-        double next = Math.Clamp((mute ? 0 : vol) + delta / 120.0 * 0.02, 0, 1);
-        SetVolume(next);
-        if (_levelKind != LevelKind.Volume) SetDeviceListOpen(false);
-        ShowVolumeLevel(next, false);
-        VolumeSlider.Value = next;
-        _wheelVolumeLast = DateTime.UtcNow;
-        _wheelVolumeUntil = DateTime.UtcNow.AddSeconds(WheelVolumeSeconds);
-        _volumeOsdUntil = _wheelVolumeUntil;
-        UpdateState();
-    }
-
     private void Island_MouseWheel(object sender, MouseWheelEventArgs e)
     {
-        if (!S.ScrollVolume) return;
+        // (the home page: anywhere on the island, the wheel goes through the widget pages)
+        if (_state != IslandState.Expanded || _tab != Tab.Home || _subOpen || _widgetPageCount < 2) return;
         e.Handled = true;
-        // still turning on the bar that came from the open island (with or without Shift, even if the island closed under
-        // the mouse meanwhile): it goes on changing the volume, and never starts skipping songs
-        if (WheelVolumeHolds || (DateTime.UtcNow - _wheelVolumeLast).TotalSeconds < WheelVolumeGrace)
-        {
-            WheelVolume(e.Delta);
-            return;
-        }
-
-        if (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift))
-        {
-            if ((DateTime.Now - _lastTrackSkip).TotalMilliseconds < 450) return;
-            _lastTrackSkip = DateTime.Now;
-            SoundService.Play(Sfx.Click);
-            _ = e.Delta < 0 ? _media.NextAsync() : _media.PreviousAsync();
-            return;
-        }
-
-        if (!_audio.TryGet(out float vol, out bool mute)) return;
-        double next = Math.Clamp((mute ? 0 : vol) + e.Delta / 120.0 * 0.02, 0, 1);
-        SetVolume(next);
-        if (_levelKind != LevelKind.Volume) SetDeviceListOpen(false);
-        ShowVolumeLevel(next, false);
-        VolumeSlider.Value = next;
-        if (_state != IslandState.Expanded && S.VolumeOsd) _volumeOsdUntil = DateTime.UtcNow.AddSeconds(1.3);
-        UpdateState();
+        ShowWidgetPage(_widgetPage + (e.Delta < 0 ? 1 : -1));
     }
 
     // =====================================================================================
@@ -632,7 +588,12 @@ public partial class MainWindow
         _dragOver = false;
         ShelfDropZone.Background = new SolidColorBrush(Color.FromArgb(0x0D, 255, 255, 255));
         if (_draggingOut || e.Data.GetData(DataFormats.FileDrop) is not string[] files) return;
+        AddToShelf(files);
+    }
 
+    /// <summary>Files onto the shelf (dropped, or sent from outside): the new ones, a happy face, and the island open a moment to show them.</summary>
+    private void AddToShelf(IEnumerable<string> files)
+    {
         int added = 0;
         bool wasEmpty = _shelf.Count == 0;
         foreach (var f in files)
@@ -664,9 +625,8 @@ public partial class MainWindow
     {
         try
         {
-            if (!File.Exists(ShelfFile)) return;
-            var list = JsonSerializer.Deserialize<List<string>>(File.ReadAllText(ShelfFile)) ?? new();
-            _shelf.AddRange(list.Where(p => File.Exists(p) || Directory.Exists(p)));
+            SafeFile.TryRead(ShelfFile, out List<string>? list);
+            _shelf.AddRange((list ?? new()).Where(p => File.Exists(p) || Directory.Exists(p)));
         }
         catch
         {
@@ -674,8 +634,15 @@ public partial class MainWindow
         }
     }
 
+#if DEBUG
+    private bool _shelfDontSave; // (tests work on made-up files and leave the saved shelf alone)
+#endif
+
     private void SaveShelf()
     {
+#if DEBUG
+        if (_shelfDontSave) return;
+#endif
         try
         {
             Directory.CreateDirectory(AppSettings.Folder);
@@ -688,25 +655,57 @@ public partial class MainWindow
     }
 
     private readonly HashSet<string> _shelfShown = new(StringComparer.OrdinalIgnoreCase);
+    private const int ShelfBigMax = 4;
+    private const double ShelfSmallH = 84;
+    private bool _shelfBig = true;
+
+    private void DropMissingFromShelf()
+    {
+        if (_shelfClearAt >= 0 || _shelfMenu != null) return; // (not under a clearing or an open menu)
+        if (_shelf.RemoveAll(p => !File.Exists(p) && !Directory.Exists(p)) == 0) return;
+        _shelfSel.Marked.RemoveWhere(p => !_shelf.Contains(p));
+        SaveShelf();
+        RenderShelf();
+    }
 
     private void RenderShelf()
     {
         _shelfShown.IntersectWith(_shelf); // (a file taken off pops in again if it comes back)
         ShelfItems.Children.Clear();
         _shelfSel.Items.Clear();
+        _shelfCards.Clear();
         bool empty = _shelf.Count == 0;
         ShelfEmpty.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
         ShelfScroll.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
         ShelfClear.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
         ShelfHint.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
+        // (3.0: empty, the dotted area takes the whole page, the same gap on every side, the box a bit bigger)
+        ShelfTab.RowDefinitions[1].Height = new GridLength(empty ? 0 : 24);
+        ShelfDropZone.Margin = new Thickness(0, empty ? 4 : 0, 0, empty ? 8 : 0);
+        if (ShelfFace.LayoutTransform is ScaleTransform boxSize) boxSize.ScaleX = boxSize.ScaleY = empty ? 1.6 : 1.25;
+        // (up to 4 files, big cards in one row; from 5 on, smaller ones read row by row (5 a row), two rows seen, scrolling down)
+        bool big = _shelf.Count <= ShelfBigMax, switched = big != _shelfBig && !empty && ShelfTab.IsVisible;
+        _shelfBig = big;
+        ShelfItems.Orientation = Orientation.Horizontal;
+        ShelfItems.MaxWidth = big ? double.PositiveInfinity : 5 * (80 + 2);
+        if (_shelfRowHost != null) _shelfRowHost.MaxHeight = big ? double.PositiveInfinity : 2 * ShelfSmallH;
         foreach (var path in _shelf) ShelfItems.Children.Add(ShelfItem(path));
+        if (switched && S.SpeedFactor > 0)
+            foreach (var card in ShelfItems.Children.OfType<Border>())
+            {
+                // the cards change size together, a quick grow into the new layout
+                var grow = new DoubleAnimation(0.85, 1, TimeSpan.FromMilliseconds(Dur(260))) { EasingFunction = new BackEase { Amplitude = 0.4, EasingMode = EasingMode.EaseOut } };
+                ((ScaleTransform)card.RenderTransform).BeginAnimation(ScaleTransform.ScaleXProperty, grow);
+                ((ScaleTransform)card.RenderTransform).BeginAnimation(ScaleTransform.ScaleYProperty, grow);
+                card.BeginAnimation(OpacityProperty, new DoubleAnimation(0.3, 1, TimeSpan.FromMilliseconds(Dur(200))));
+            }
         _shelfSel.Sync();
         if (_shelfSpread) Dispatcher.BeginInvoke(SpreadShelf, System.Windows.Threading.DispatcherPriority.Loaded);
     }
 
     private static readonly string[] ImageExt = { ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tif", ".tiff", ".ico" };
 
-    private static ImageSource? Thumb(string path)
+    private static ImageSource? Thumb(string path, bool fresh = false)
     {
         if (ImageExt.Contains(Path.GetExtension(path).ToLowerInvariant()) && File.Exists(path))
         {
@@ -715,7 +714,8 @@ public partial class MainWindow
                 var bmp = new BitmapImage();
                 bmp.BeginInit();
                 bmp.CacheOption = BitmapCacheOption.OnLoad;
-                bmp.DecodePixelWidth = 80;
+                bmp.DecodePixelWidth = 256;
+                if (fresh) bmp.CreateOptions = BitmapCreateOptions.IgnoreImageCache; // (a picture turned in place: not the old one from the cache)
                 bmp.UriSource = new Uri(path);
                 bmp.EndInit();
                 bmp.Freeze();
@@ -729,34 +729,97 @@ public partial class MainWindow
         return Native.ShellIcon(path);
     }
 
+    /// <summary>"foto-praia (50%).png" → ("foto-praia (50%)", ".png"); a folder or a name without one keeps it all.</summary>
+    private static (string head, string ext) SplitExt(string name)
+    {
+        int dot = name.LastIndexOf('.');
+        return dot > 0 && name.Length - dot <= 6 ? (name[..dot], name[dot..]) : (name, "");
+    }
+
+    /// <summary>The name cut in the middle to fit: the start, "…", the last few characters and the extension.</summary>
+    private static (string head, string ext) MidTrim(string name, double max, TextBlock style)
+    {
+        var (b, ext) = SplitExt(name);
+        var face = new Typeface(style.FontFamily, style.FontStyle, style.FontWeight, style.FontStretch);
+        double W(string s) => new FormattedText(s, System.Globalization.CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
+            face, style.FontSize, Brushes.White, 1.0).WidthIncludingTrailingWhitespace;
+        if (W(name) <= max) return (b, ext);
+        int tailN = Math.Min(5, b.Length / 2);
+        string tail = b[^tailN..], head = b[..^tailN];
+        while (head.Length > 1 && W(head + "…" + tail + ext) > max) head = head[..^1];
+        return (head.TrimEnd() + "…" + tail, ext);
+    }
+
+    /// <summary>On hover, over the name: the whole name, and the size and folder under it.</summary>
+    private static object ShelfItemTip(string path, string name)
+    {
+        string trimmed = path.TrimEnd('\\', '/');
+        string folder = Path.GetFileName(Path.GetDirectoryName(trimmed) ?? "") is { Length: > 0 } f ? f : Path.GetDirectoryName(trimmed) ?? "";
+        string size = File.Exists(trimmed) ? SizeText(trimmed) : "";
+        var tip = new StackPanel();
+        // (made here, the text inherits from the ToolTip itself, not from its template: colour and font set on it)
+        System.Windows.Documents.TextElement.SetForeground(tip, Brushes.White);
+        System.Windows.Documents.TextElement.SetFontSize(tip, 11.5);
+        if (Application.Current.TryFindResource("UiFont") is FontFamily ui) System.Windows.Documents.TextElement.SetFontFamily(tip, ui);
+        tip.Children.Add(new TextBlock { Text = name, FontWeight = FontWeights.SemiBold, MaxWidth = 320, TextWrapping = TextWrapping.Wrap });
+        tip.Children.Add(new TextBlock
+        {
+            Text = size.Length > 0 ? $"{size} · {folder}" : folder, FontSize = 10.5, Margin = new Thickness(0, 1, 0, 0),
+            Foreground = new SolidColorBrush(Color.FromArgb(0x8C, 255, 255, 255))
+        });
+        return tip;
+    }
+
     private UIElement ShelfItem(string path)
     {
         string name = Path.GetFileName(path.TrimEnd('\\', '/'));
         if (string.IsNullOrEmpty(name)) name = path;
 
+        bool big = _shelfBig;
+        double side = big ? 88 : 54; // (4 big or 5 small across: they fill the dotted area's width)
         var icon = new Border
         {
-            Width = 40,
-            Height = 40,
-            CornerRadius = new CornerRadius(8),
-            Background = Thumb(path) is { } src
+            Width = side,
+            Height = side,
+            CornerRadius = new CornerRadius(big ? 12 : 9),
+            Background = Thumb(path, _shelfMade.Contains(path)) is { } src
                 ? new ImageBrush(src) { Stretch = ImageExt.Contains(Path.GetExtension(path).ToLowerInvariant()) ? Stretch.UniformToFill : Stretch.Uniform }
                 : new SolidColorBrush(Color.FromArgb(0x30, 255, 255, 255)),
             HorizontalAlignment = HorizontalAlignment.Center
         };
         var label = new TextBlock
         {
-            Text = name,
-            FontSize = 10,
+            FontSize = big ? 11 : 10,
             Foreground = Brushes.White,
             TextTrimming = TextTrimming.CharacterEllipsis,
             TextAlignment = TextAlignment.Center,
-            MaxWidth = 66,
-            Margin = new Thickness(0, 5, 0, 0)
+            MaxWidth = big ? 92 : 74,
+            Margin = new Thickness(0, big ? 8 : 5, 0, 0)
         };
-        var stack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        // one line (small): cut in the middle, so the end that tells copies apart ("(50%)", the photo's number) and the
+        // extension stay; the extension a little dimmer
+        label.FontFamily = (FontFamily)FindResource("UiFont"); // (what it inherits on the island; measured with it before it's there)
+        var (head, ext) = big ? SplitExt(name) : MidTrim(name, label.MaxWidth - 2, label);
+        label.Inlines.Add(new System.Windows.Documents.Run(head));
+        if (ext.Length > 0) label.Inlines.Add(new System.Windows.Documents.Run(ext) { Foreground = new SolidColorBrush(Color.FromArgb(0x8C, 255, 255, 255)) });
+        if (big)
+        {
+            // the name gets two lines, and the size goes under it
+            label.TextWrapping = TextWrapping.Wrap;
+            label.MaxHeight = 2 * 1.33 * 11;
+            label.LineHeight = 1.33 * 11;
+            label.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+        }
+        // (big: from a fixed top, so the pictures line up whatever the names' lengths)
+        var stack = new StackPanel { VerticalAlignment = big ? VerticalAlignment.Top : VerticalAlignment.Center, Margin = new Thickness(0, big ? 18 : 0, 0, 0) };
         stack.Children.Add(icon);
         stack.Children.Add(label);
+        if (big && File.Exists(path))
+            stack.Children.Add(new TextBlock
+            {
+                Text = SizeText(path), FontSize = 9.5, Foreground = new SolidColorBrush(Color.FromArgb(0x80, 255, 255, 255)),
+                HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 3, 0, 0)
+            });
 
         var remove = new Border
         {
@@ -793,7 +856,7 @@ public partial class MainWindow
         badge.VerticalAlignment = VerticalAlignment.Top;
         badge.Margin = new Thickness(0, 3, 3, 0);
 
-        var grid = new Grid { Width = 74, Height = 76 };
+        var grid = new Grid { Width = big ? 100 : 80, Height = big ? 172 : ShelfSmallH };
         grid.Children.Add(frame);
         grid.Children.Add(stack);
         grid.Children.Add(remove);
@@ -803,13 +866,29 @@ public partial class MainWindow
         {
             CornerRadius = new CornerRadius(10),
             Background = Brushes.Transparent,
-            Margin = new Thickness(2, 0, 2, 0),
+            Margin = new Thickness(1, 0, 1, 0),
             Child = grid,
             Cursor = Cursors.Hand,
-            ToolTip = path,
+            ToolTip = ShelfItemTip(path, name),
             RenderTransformOrigin = new Point(0.5, 0.5),
             RenderTransform = new ScaleTransform(1, 1)
         };
+        // the whole name comes up right under the cut one, centred on it, quickly
+        ToolTipService.SetInitialShowDelay(card, 250);
+        if (card.ToolTip is FrameworkElement tipContent)
+            card.ToolTip = new ToolTip
+            {
+                Content = tipContent, PlacementTarget = label, Placement = System.Windows.Controls.Primitives.PlacementMode.Custom,
+                CustomPopupPlacementCallback = (popup, target, _) => new[]
+                {
+                    new System.Windows.Controls.Primitives.CustomPopupPlacement(new Point((target.Width - popup.Width) / 2, target.Height + 3),
+                        System.Windows.Controls.Primitives.PopupPrimaryAxis.Horizontal)
+                }
+            };
+        // the ••• for the quick actions, in the corner opposite the ✕ (a right click opens the same menu)
+        var more = ShelfMoreButton(path, card);
+        grid.Children.Add(more);
+        _shelfCards[path] = (card, label);
         // a file that just landed pops in (the ones already there stay still when the shelf is drawn again)
         bool fresh = _shelfShown.Add(path);
         if (fresh && _shelfSpread) card.Opacity = 0; // (SpreadShelf brings it in from the middle)
@@ -824,12 +903,12 @@ public partial class MainWindow
         card.MouseEnter += (_, _) =>
         {
             card.Background = new SolidColorBrush(Color.FromArgb(0x1A, 255, 255, 255));
-            remove.Visibility = _shelfSel.Mode || _shelfSel.Marked.Contains(path) ? Visibility.Hidden : Visibility.Visible;
+            remove.Visibility = more.Visibility = _shelfSel.Mode || _shelfSel.Marked.Contains(path) ? Visibility.Hidden : Visibility.Visible;
         };
         card.MouseLeave += (_, _) =>
         {
             card.Background = Brushes.Transparent;
-            remove.Visibility = Visibility.Hidden;
+            remove.Visibility = more.Visibility = Visibility.Hidden;
         };
         remove.MouseLeftButtonUp += async (_, e) =>
         {
@@ -870,7 +949,7 @@ public partial class MainWindow
                     wasMarked = marked;
                     frame.BeginAnimation(OpacityProperty, new DoubleAnimation(marked ? 1 : 0, TimeSpan.FromMilliseconds(Dur(160))));
                 }
-                remove.Visibility = !marked && !mode && card.IsMouseOver ? Visibility.Visible : Visibility.Hidden;
+                remove.Visibility = more.Visibility = !marked && !mode && card.IsMouseOver ? Visibility.Visible : Visibility.Hidden;
             }
         });
         return card;

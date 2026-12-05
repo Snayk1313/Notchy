@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -280,12 +281,15 @@ public sealed partial class SettingsWindow : Window
         return row;
     }
 
-    private void PaintEyes()
+    private void PaintEyes() => PaintEyes(_accent);
+
+    private void PaintEyes(Color color)
     {
-        var b = new SolidColorBrush(_accent);
+        _eyeTint = color;
+        var b = new SolidColorBrush(color);
         foreach (var e in _eyes) e.Fill = b;
         foreach (var s in _smiles) s.Stroke = b;
-        _eyesGlow.Color = _accent;
+        _eyesGlow.Color = color;
     }
 
     private void OnCheer()
@@ -307,7 +311,12 @@ public sealed partial class SettingsWindow : Window
     private void AnimateEyes(double seconds)
     {
         if (_eyesPill == null || !IsVisible) return;
-        var (shape, squash) = _eyesFlip.Step(DateTime.Now < _joyUntil ? 1 : 0, seconds);
+        var now = DateTime.Now;
+        bool happy = now < _happyUntil, squeeze = now < _squeezeUntil, relief = now < _reliefUntil;
+        // a dangerous row is waiting: red; just confirmed: green; otherwise the page's colour
+        var tint = _alarm || squeeze ? DangerRed : happy ? HappyGreen : _accent;
+        if (tint != _eyeTint) PaintEyes(tint);
+        var (shape, squash) = _eyesFlip.Step(now < _joyUntil || happy ? 1 : 0, seconds);
         bool joy = shape == 1;
         _eyesSquash.ScaleY = squash;
         foreach (var e in _eyes) e.Visibility = joy ? Visibility.Collapsed : Visibility.Visible;
@@ -324,12 +333,26 @@ public sealed partial class SettingsWindow : Window
         {
             // not on screen yet
         }
+        if (_alarm) (tx, ty) = (3, 2.5); // staring at the row that's waiting, down and to the right
         double follow = 1 - Math.Exp(-seconds / EyesFollowSeconds); // the same speed at any frame rate
-        _eyesLook.X += (tx - _eyesLook.X) * follow;
-        _eyesLook.Y += (ty - _eyesLook.Y) * follow;
+        _lookX += (tx - _lookX) * follow;
+        _lookY += (ty - _lookY) * follow;
+        // scared: a small tremble on top of the look
+        _eyesLook.X = _lookX + (_alarm ? (Random.Shared.NextDouble() - 0.5) * 1.2 : 0);
+        _eyesLook.Y = _lookY + (_alarm ? (Random.Shared.NextDouble() - 0.5) * 1.0 : 0);
         double t = Environment.TickCount64 / 1000.0;
-        _eyesBlink.ScaleY = t % 4.3 < 0.13 ? 0.15 : 1;
+        double wide = _alarm ? 1.3 : 1;
+        _eyesBlink.ScaleX = wide;
+        _eyesBlink.ScaleY = squeeze ? 0.18 : relief ? 0.3 : _alarm ? wide : t % 4.3 < 0.13 ? 0.15 : 1;
     }
+
+    // the sidebar's eyes reacting to a dangerous row (ConfirmRow)
+    private static readonly Color DangerRed = Color.FromRgb(0xFF, 0x6B, 0x6B), HappyGreen = Color.FromRgb(0x5E, 0xD6, 0x7D);
+    private Color _eyeTint;
+    private double _lookX, _lookY;
+    private bool _alarm;
+    private DateTime _reliefUntil, _squeezeUntil, _happyUntil;
+    private Action<bool>? _alarmCancel; // (sigh) — false when the page just changed under it
 
     private UIElement SearchBox()
     {
@@ -361,11 +384,7 @@ public sealed partial class SettingsWindow : Window
             _search.Text = "";
             e.Handled = true;
         };
-        var box = new Border
-        {
-            Child = grid, CornerRadius = new CornerRadius(10), Margin = new Thickness(2, 0, 2, 12),
-            Background = new SolidColorBrush(Color.FromArgb(0x0E, 255, 255, 255)), BorderBrush = new SolidColorBrush(Color.FromArgb(0x14, 255, 255, 255)), BorderThickness = new Thickness(1)
-        };
+        var box = new FieldBox(grid, Categories[0].Color, search: true) { Margin = new Thickness(2, 0, 2, 12) };
         WindowChrome.SetIsHitTestVisibleInChrome(box, true);
         return box;
     }
@@ -497,6 +516,7 @@ public sealed partial class SettingsWindow : Window
         }
         key = key switch { "island" => "look", "spotify" => "music", _ => key }; // old names
         if (Categories.All(c => c.Key != key)) key = "general";
+        _alarmCancel?.Invoke(false);
         _page = key;
         _accent = Categories.First(c => c.Key == key).Color;
         PaintEyes();
@@ -557,7 +577,7 @@ public sealed partial class SettingsWindow : Window
                 Text = c.Glyph, FontFamily = c.Symbol ? new FontFamily("Segoe UI Symbol") : (FontFamily)Application.Current.FindResource("IconFont"),
                 FontSize = 11, Foreground = new SolidColorBrush(c.Color), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 7, 0)
             }));
-            label.Children.Add(new TextBlock { Text = Loc.T("s.page." + c.Key).ToUpperInvariant(), FontSize = 10.5, FontWeight = FontWeights.Bold, Foreground = new SolidColorBrush(c.Color) });
+            label.Children.Add(new TextBlock { Text = Loc.T("s.page." + c.Key), FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(c.Color), VerticalAlignment = VerticalAlignment.Center }); // (like the sections' titles)
             p.Children.Add(label);
             var rows = new StackPanel();
             p.Children.Add(CardOf(rows));
@@ -611,7 +631,22 @@ public sealed partial class SettingsWindow : Window
     private StackPanel Section(StackPanel page, string? title = null)
     {
         if (title != null)
-            page.Children.Add(new TextBlock { Text = title.ToUpperInvariant(), FontSize = 10.5, FontWeight = FontWeights.Bold, Foreground = Dim(0x66), Margin = new Thickness(4, 20, 0, 8), Tag = new GlideKey("sec:" + title) });
+        {
+            // the group's title in a light tint of the page's colour, and a thin line running from it and fading out to the right
+            var tint = Color.FromRgb((byte)(_accent.R * 0.7 + 255 * 0.3), (byte)(_accent.G * 0.7 + 255 * 0.3), (byte)(_accent.B * 0.7 + 255 * 0.3));
+            var head = new Grid { Margin = new Thickness(4, 24, 0, 8), Tag = new GlideKey("sec:" + title) };
+            head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            head.ColumnDefinitions.Add(new ColumnDefinition());
+            head.Children.Add(new TextBlock { Text = title, FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(tint), VerticalAlignment = VerticalAlignment.Center });
+            var line = new Border
+            {
+                Height = 1, Margin = new Thickness(10, 1, 0, 0), VerticalAlignment = VerticalAlignment.Center,
+                Background = new LinearGradientBrush(Color.FromArgb(0x1A, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 0)
+            };
+            Grid.SetColumn(line, 1);
+            head.Children.Add(line);
+            page.Children.Add(head);
+        }
         else page.Children.Add(new Border { Height = 12 });
         var rows = new StackPanel();
         page.Children.Add(CardOf(rows));
@@ -846,9 +881,9 @@ public sealed partial class SettingsWindow : Window
                 var (ok, msg) = await spotify.ConnectAsync();
                 if (accountDesc != null) accountDesc.Text = msg;
                 if (ok) Rebuild();
-            }, primary: true));
+            }, primary: true, icon: IconLink));
         }
-        else account.Children.Add(ActionButton(Loc.T("sp.disconnect"), () => { spotify?.Disconnect(); Rebuild(); }));
+        else account.Children.Add(ActionButton(Loc.T("sp.disconnect"), () => { spotify?.Disconnect(); Rebuild(); }, icon: IconUnlink));
         accountDesc = Row(sp, Loc.T("s.sp.account"), connected ? "…" : Loc.T("sp.status.off.d"), account);
         if (connected && spotify != null && _collect == null) // (not while only searching)
         {
@@ -869,18 +904,14 @@ public sealed partial class SettingsWindow : Window
             }));
         if (connected && !_spSetupOpen && _collect == null) return p; // (the search still finds them)
 
-        var idBox = new TextBox
-        {
-            Width = 250, Text = S.SpotifyClientId, Background = new SolidColorBrush(Color.FromArgb(0x30, 0, 0, 0)), Foreground = Brushes.White, CaretBrush = Brushes.White,
-            BorderBrush = new SolidColorBrush(Color.FromArgb(0x24, 255, 255, 255)), BorderThickness = new Thickness(1), Padding = new Thickness(8, 5, 8, 5),
-            FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 12
-        };
+        var idBox = FieldText(S.SpotifyClientId);
+        idBox.FontFamily = new FontFamily("Cascadia Mono, Consolas");
         idBox.TextChanged += (_, _) =>
         {
             S.SpotifyClientId = idBox.Text.Trim();
             S.Save();
         };
-        Row(sp, Loc.T("sp.clientid"), Loc.T("s.sp.clientid.d"), idBox);
+        Row(sp, Loc.T("sp.clientid"), Loc.T("s.sp.clientid.d"), new FieldBox(idBox, _accent) { Width = 250 });
         Row(sp, Loc.T("s.sp.dev"), Loc.T("s.sp.dev.d"), ActionButton(Loc.T("sp.dashboard.b"), () =>
         {
             try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(SpotifyService.DashboardUrl) { UseShellExecute = true }); } catch { }
@@ -914,7 +945,7 @@ public sealed partial class SettingsWindow : Window
             };
             steps.BeginAnimation(HeightProperty, fold);
             steps.BeginAnimation(OpacityProperty, new DoubleAnimation(open ? 1 : 0, time));
-            if (toggle?.Content is TextBlock t) t.Text = Loc.T(open ? "s.sp.hide" : "s.sp.show");
+            if (toggle != null) SetLabel(toggle, Loc.T(open ? "s.sp.hide" : "s.sp.show"));
         });
         Row(sp, Loc.T("s.sp.howto"), Loc.T("s.sp.howto.d"), toggle);
         sp.Children.Add(steps);
@@ -949,11 +980,7 @@ public sealed partial class SettingsWindow : Window
             Text = "", FontFamily = (FontFamily)Application.Current.FindResource("IconFont"), FontSize = 11.5, Foreground = Dim(0x77),
             Margin = new Thickness(9, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false
         });
-        var cityField = new Border
-        {
-            Child = cityGrid, CornerRadius = new CornerRadius(10), Width = _setup ? 170 : 250, // (the assistant is narrower: the title keeps its room)
-            Background = new SolidColorBrush(Color.FromArgb(0x0E, 255, 255, 255)), BorderBrush = new SolidColorBrush(Color.FromArgb(0x14, 255, 255, 255)), BorderThickness = new Thickness(1)
-        };
+        var cityField = new FieldBox(cityGrid, _accent, search: true) { Width = _setup ? 170 : 250 }; // (the assistant is narrower: the title keeps its room)
         var results = new StackPanel { Margin = new Thickness(16, 0, 16, 10) };
         var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
         timer.Tick += async (_, _) =>
@@ -1040,12 +1067,42 @@ public sealed partial class SettingsWindow : Window
         foreach (var app in S.NotifyApps.OrderBy(a => a))
         {
             var name = app;
-            Row(apps, name, Loc.T("s.notif.app.d"), Toggle(!S.NotifyMuted.Contains(name), on =>
+            var d = Row(apps, name, Loc.T("s.notif.app.d"), Toggle(!S.NotifyMuted.Contains(name), on =>
             {
                 S.NotifyMuted.Remove(name);
                 if (!on) S.NotifyMuted.Add(name);
             }));
+            // the app's icon before its name and description (its first letter when no notification of it brought one yet)
+            if (d.Parent is StackPanel texts && texts.Parent is Grid g)
+            {
+                g.Children.Remove(texts);
+                var withIcon = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                withIcon.Children.Add(AppTile(name, Island?.NoticeAppIcon(name)));
+                withIcon.Children.Add(texts);
+                g.Children.Add(withIcon);
+            }
         }
+    }
+
+    private static UIElement AppTile(string name, System.Windows.Media.Imaging.BitmapSource? icon)
+    {
+        var tile = new Border { Width = 28, Height = 28, CornerRadius = new CornerRadius(8), Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center };
+        if (icon != null)
+        {
+            var img = new Image { Source = icon, Width = 24, Height = 24, Stretch = Stretch.Uniform };
+            RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+            tile.Child = img;
+        }
+        else
+        {
+            tile.Background = new SolidColorBrush(Color.FromArgb(0x14, 255, 255, 255));
+            tile.Child = new TextBlock
+            {
+                Text = name.Length > 0 ? name[..1].ToUpper(Loc.Culture) : "?", FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = Dim(0xAA),
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+            };
+        }
+        return tile;
     }
 
     private static UIElement StatusDot(Color color, string text)
@@ -1083,9 +1140,9 @@ public sealed partial class SettingsWindow : Window
             }
         }
         if (!installed || moved)
-            control.Children.Add(ActionButton(Loc.T(moved ? "cl.update" : "cl.connect"), () => Do(ClaudeHooks.Install), primary: true));
+            control.Children.Add(ActionButton(Loc.T(moved ? "cl.update" : "cl.connect"), () => Do(ClaudeHooks.Install), primary: true, icon: moved ? IconSync : IconLink));
         if (installed)
-            control.Children.Add(ActionButton(Loc.T("cl.disconnect"), () => Do(ClaudeHooks.Uninstall)));
+            control.Children.Add(ActionButton(Loc.T("cl.disconnect"), () => Do(ClaudeHooks.Uninstall), icon: IconUnlink));
         connDesc = Row(conn, "Claude Code", Loc.T(moved ? "s.cl.moved.d" : installed ? "s.cl.on.d" : "s.cl.off.d"), control);
 
         var on = Section(p, Loc.T("s.sec.onisland"));
@@ -1103,21 +1160,82 @@ public sealed partial class SettingsWindow : Window
         return p;
     }
 
+    /// <summary>The hidden "claude auth login" while it waits for you in the browser.</summary>
+    private System.Diagnostics.Process? _login;
+
+    private void StopLogin()
+    {
+        var p = _login;
+        _login = null;
+        if (p == null) return;
+        try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch { }
+        p.Dispose();
+    }
+
+    private void OnClosedStopLogin(object? sender, EventArgs e) => StopLogin();
+
+#if DEBUG
+    /// <summary>Test: the Chat page's Claude Code pill in a state ("wait", "ok", or anything else to check again).</summary>
+    internal Action<string>? TestLogin;
+#endif
+
     private StackPanel ChatPage()
     {
         var p = Page("chat");
         var chat = Section(p);
-        var chatStatus = new TextBlock { FontSize = 11.5, Foreground = Dim(0x99), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 0) };
+        // the status in a pill, and "Entrar" when Claude Code is logged out: one click signs in through the browser
+        var chatStatus = new TextBlock { FontSize = 11.5, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+        var pillDot = new Ellipse { Width = 7, Height = 7, Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center };
+        var pillRow = new StackPanel { Orientation = Orientation.Horizontal };
+        pillRow.Children.Add(pillDot);
+        pillRow.Children.Add(chatStatus);
+        var pill = new Border { CornerRadius = new CornerRadius(11), Padding = new Thickness(10, 4, 11, 4), VerticalAlignment = VerticalAlignment.Center, Child = pillRow };
         var check = new StackPanel { Orientation = Orientation.Horizontal };
-        check.Children.Add(chatStatus);
+        check.Children.Add(pill);
+        Button verify = null!, login = null!, cancel = null!;
+        Color orange = Color.FromRgb(0xF5, 0xA5, 0x24), green = Color.FromRgb(0x5E, 0xD6, 0x7D), grey = Color.FromRgb(0x99, 0x99, 0x99);
+        void Show(string text, Color c, Button button, bool pulse = false)
+        {
+            chatStatus.Text = text;
+            chatStatus.Foreground = pillDot.Fill = new SolidColorBrush(c);
+            pill.Background = new SolidColorBrush(Color.FromArgb(0x18, c.R, c.G, c.B));
+            pillDot.BeginAnimation(OpacityProperty, pulse ? new DoubleAnimation(1, 0.3, TimeSpan.FromSeconds(0.6)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever } : null);
+            foreach (var b in new[] { verify, login, cancel }) b.Visibility = b == button ? Visibility.Visible : Visibility.Collapsed;
+        }
         async void Check()
         {
-            chatStatus.Text = "…";
+            Show("…", grey, verify);
             var (found, loggedIn, _) = await ClaudeRunner.CheckAsync();
-            chatStatus.Text = Loc.T(!found ? "cl.check.missing" : loggedIn ? "cl.check.ok" : "cl.check.login");
-            chatStatus.Foreground = new SolidColorBrush(found && loggedIn ? Color.FromRgb(0x5E, 0xD6, 0x7D) : Color.FromRgb(0xF5, 0xA5, 0x24));
+            if (_login != null) return; // (a sign-in started meanwhile: its pill stays)
+            if (!found) Show(Loc.T("cl.check.missing"), orange, verify);
+            else if (loggedIn) Show(Loc.T("cl.pill.ok"), green, verify);
+            else Show(Loc.T("cl.pill.nologin"), orange, login);
         }
-        check.Children.Add(ActionButton(Loc.T("cl.check"), Check));
+        async void Login()
+        {
+            Show(Loc.T("cl.login.opening"), orange, cancel, pulse: true);
+            var p = await ClaudeRunner.StartLoginAsync();
+            if (p == null) { Check(); return; }
+            _login = p;
+            await Task.Delay(1200);
+            if (_login == p && !p.HasExited) Show(Loc.T("cl.login.wait"), orange, cancel, pulse: true);
+            // it ends once you have signed in; given up after a while (a closed browser tab leaves it waiting forever)
+            await Task.WhenAny(p.WaitForExitAsync(), Task.Delay(TimeSpan.FromMinutes(5)));
+            if (_login != p) return; // (cancelled)
+            StopLogin();
+            Check();
+        }
+        verify = ActionButton(Loc.T("cl.check"), Check);
+        login = ActionButton(Loc.T("cl.login"), Login, primary: true);
+        cancel = ActionButton(Loc.T("cl.cancel"), () => { StopLogin(); Check(); });
+        check.Children.Add(verify);
+        check.Children.Add(login);
+        check.Children.Add(cancel);
+        Closed -= OnClosedStopLogin;
+        Closed += OnClosedStopLogin;
+#if DEBUG
+        TestLogin = s => { if (s == "wait") Show(Loc.T("cl.login.wait"), orange, cancel, pulse: true); else if (s == "ok") Show(Loc.T("cl.pill.ok"), green, verify); else Check(); };
+#endif
         ChatEngineRows(chat);
         if (!S.ChatUseGemini) Row(chat, Loc.T("s.cl.chat"), Loc.T("s.cl.chat.d"), check);
         Row(chat, Loc.T("s.cl.translate"), Loc.T("s.cl.translate.d"),
@@ -1217,7 +1335,6 @@ public sealed partial class SettingsWindow : Window
         Row(when, Loc.T("s.so.clicks"), Loc.T("s.so.clicks.d"), WithListen(Sfx.Click, Toggle(S.SoundClicks, v => S.SoundClicks = v)));
 
         var volume = Section(p, Loc.T("s.sec.volume"));
-        Row(volume, Loc.T("s.scroll"), Loc.T("s.scroll.d"), Toggle(S.ScrollVolume, v => S.ScrollVolume = v));
         Row(volume, Loc.T("s.volume"), Loc.T("s.volume.d"), Toggle(S.VolumeOsd, v => S.VolumeOsd = v));
         Row(volume, Loc.T("s.hideosd"), Loc.T("s.hideosd.d"), Toggle(S.HideWindowsOsd, v =>
         {
@@ -1248,19 +1365,22 @@ public sealed partial class SettingsWindow : Window
         simulate.Children.Add(ActionButton("Já atualizado", () => _ = Updater.SimulateAsync("latest")));
         simulate.Children.Add(ActionButton("GitHub instável", () => _ = Updater.SimulateAsync("flaky")));
         simulate.Children.Add(ActionButton("Cartão de instalação", () => _ = InstallCard.DemoAsync()));
-        Row(upd, "Simular atualização", "Só na versão de testes", simulate);
+        simulate.Children[0].SetValue(MarginProperty, new Thickness(0)); // (under the texts: first button flush left)
+        Row(upd, "Simular atualização", "Só na versão de testes", simulate, below: true);
 #endif
 
+        BackupSection(p);
+
         var app = Section(p);
-        Row(app, Loc.T("s.ab.reset"), Loc.T("s.ab.reset.d"), ActionButton(Loc.T("gen.reset.b"), () =>
+        ConfirmRow(app, Loc.T("s.ab.reset"), Loc.T("s.ab.reset.d"), Loc.T("gen.reset.b"), Loc.T("s.ab.reset.warn"), Loc.T("s.ab.reset.yes"), null, () =>
         {
             AppSettings.ResetAll();
             Loc.Language = S.Language;
             _lang = S.Language;
             BuildSidebar();
             ShowPage(_page, animate: false);
-        }));
-        Row(app, Loc.T("s.ab.quit"), Loc.T("s.ab.quit.d"), ActionButton(Loc.T("gen.quit.b"), () => Application.Current.Shutdown(), danger: true));
+        }, IconSync);
+        Row(app, Loc.T("s.ab.quit"), Loc.T("s.ab.quit.d"), ActionButton(Loc.T("gen.quit.b"), () => Application.Current.Shutdown(), danger: true, icon: IconPower));
         return p;
     }
 
@@ -1356,7 +1476,7 @@ public sealed partial class SettingsWindow : Window
         {
             if (Updater.Phase == UpdatePhase.Ready) Updater.ApplyAndRestart();
             else _ = Updater.CheckAndDownloadAsync();
-        }, primary: true);
+        }, primary: true, icon: IconSync);
         var status = Row(section, "Notchy " + Updater.CurrentVersion, Loc.T("upd.latest"), check);
 
         // ---- the panel
@@ -1425,7 +1545,7 @@ public sealed partial class SettingsWindow : Window
 
         void PaintButton(string text, Color background, Color foreground, bool enabled, Effect? effect = null)
         {
-            if (check.Content is TextBlock t) t.Text = text;
+            SetLabel(check, text);
             check.Background = new SolidColorBrush(background);
             check.Foreground = new SolidColorBrush(foreground);
             check.IsEnabled = enabled;
@@ -1540,24 +1660,239 @@ public sealed partial class SettingsWindow : Window
         return panel;
     }
 
-    private Button ActionButton(string text, Action action, bool primary = false, bool danger = false)
+    // icons of the action buttons (Segoe Fluent Icons), like the island's editors
+    internal const string IconTrash = "", IconAdd = "", IconSync = "", IconLink = "", IconRecord = "", IconPower = "", IconUnlink = "";
+    private static readonly Color NeutralFill = Color.FromArgb(0x16, 255, 255, 255), DangerFill = Color.FromArgb(0x33, 0xFF, 0x5A, 0x5A), DangerText = Color.FromRgb(0xFF, 0xB0, 0xB0);
+
+    /// <summary>The settings' buttons (option C): the main action filled in the page's colour; the rest grey; a dangerous one grey
+    /// with a red icon (trash unless told), red only under the mouse, so the strong red is kept for ConfirmRow's alert.</summary>
+    private Button ActionButton(string text, Action action, bool primary = false, bool danger = false, string? icon = null)
     {
-        var bg = primary ? _accent : danger ? Color.FromArgb(0x26, 0xFF, 0x5A, 0x5A) : Color.FromArgb(0x16, 255, 255, 255);
-        var fg = primary ? Ink : danger ? Color.FromRgb(0xFF, 0x8A, 0x8A) : Colors.White;
+        if (danger) icon ??= IconTrash;
+        var label = new TextBlock { Text = text, FontFamily = (FontFamily)Application.Current.FindResource("UiFont"), FontSize = 12, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+        object content = label;
+        TextBlock? glyph = null;
+        if (icon != null)
+        {
+            glyph = new TextBlock { Text = icon, FontFamily = (FontFamily)Application.Current.FindResource("IconFont"), FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 7, 0) };
+            if (danger) glyph.Foreground = new SolidColorBrush(Color.FromRgb(0xFF, 0x8A, 0x8A));
+            var both = new StackPanel { Orientation = Orientation.Horizontal };
+            both.Children.Add(glyph);
+            both.Children.Add(label);
+            content = both;
+        }
         var b = new Button
         {
             Style = (Style)Application.Current.FindResource("PillButton"),
-            Background = new SolidColorBrush(bg),
-            Foreground = new SolidColorBrush(fg),
-            Padding = new Thickness(13, 6, 13, 6),
+            Background = new SolidColorBrush(primary ? _accent : NeutralFill),
+            Foreground = new SolidColorBrush(primary ? Ink : Colors.White),
+            Padding = new Thickness(icon != null ? 11 : 13, 6, 13, 6),
             Margin = new Thickness(6, 0, 0, 0),
-            Content = new TextBlock { Text = text, FontFamily = (FontFamily)Application.Current.FindResource("UiFont"), FontSize = 12, FontWeight = FontWeights.SemiBold }
+            Content = content
         };
+        if (danger)
+        {
+            b.MouseEnter += (_, _) => { b.Background = new SolidColorBrush(DangerFill); label.Foreground = new SolidColorBrush(DangerText); };
+            b.MouseLeave += (_, _) => { b.Background = new SolidColorBrush(NeutralFill); label.ClearValue(TextBlock.ForegroundProperty); };
+        }
         b.Click += (_, _) => action();
         return b;
     }
 
+    /// <summary>Changes an ActionButton's text (with or without its icon).</summary>
+    private static void SetLabel(Button b, string text)
+    {
+        if (b.Content is TextBlock t) t.Text = text;
+        else if (b.Content is StackPanel { Children.Count: 2 } sp && sp.Children[1] is TextBlock l) l.Text = text;
+    }
+
+    /// <summary>A row whose action can't be undone. The first click puts the row on alert: it tints red, a red outline drains
+    /// in 5 s (the island's light), the description says what's lost, "Cancelar" / the confirm button appear and the sidebar's
+    /// eyes go wide and red, trembling, looking at it. The outline running out cancels by itself.</summary>
+    private void ConfirmRow(StackPanel section, string title, string desc, string button, string warn, string yes, string? done, Action action, string? icon = null)
+    {
+        var acts = new StackPanel { Orientation = Orientation.Horizontal };
+        var d = Row(section, title, desc, acts);
+        var g = (Grid)((FrameworkElement)d.Parent).Parent;
+        var card = (StackPanel)g.Parent;
+        int at = card.Children.IndexOf(g);
+        card.Children.Remove(g);
+        g.Margin = new Thickness(g.Margin.Left - 4, g.Margin.Top - 4, g.Margin.Right - 4, g.Margin.Bottom - 4);
+        var ring = new Rectangle
+        {
+            RadiusX = 11, RadiusY = 11, Stroke = new SolidColorBrush(DangerRed), StrokeThickness = 1.5, IsHitTestVisible = false, Visibility = Visibility.Collapsed,
+            Effect = new DropShadowEffect { ShadowDepth = 0, BlurRadius = 7, Opacity = 0.85, Color = DangerRed }
+        };
+        var tint = new SolidColorBrush(Colors.Transparent);
+        var layers = new Grid();
+        layers.Children.Add(g);
+        layers.Children.Add(ring);
+        card.Children.Insert(at, new Border { Margin = new Thickness(4), CornerRadius = new CornerRadius(11), Background = tint, Child = layers });
+
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        var descBrush = d.Foreground;
+        void Show(params UIElement[] items)
+        {
+            acts.Children.Clear();
+            foreach (var i in items) acts.Children.Add(i);
+            acts.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(160)));
+        }
+        void Calm()
+        {
+            timer.Stop();
+            _alarm = false;
+            _alarmCancel = null;
+            ring.BeginAnimation(Shape.StrokeDashOffsetProperty, null);
+            ring.Visibility = Visibility.Collapsed;
+            tint.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(Colors.Transparent, TimeSpan.FromMilliseconds(250)));
+            d.Text = desc;
+            d.Foreground = descBrush;
+        }
+        void Idle() => Show(ActionButton(button, Ask, danger: true, icon: icon));
+        void Cancel(bool sigh)
+        {
+            Calm();
+            Idle();
+            if (sigh) _reliefUntil = DateTime.Now.AddMilliseconds(450);
+        }
+        void Ask()
+        {
+            _alarmCancel?.Invoke(false); // only one row on alert at a time
+            _alarm = true;
+            _alarmCancel = Cancel;
+            d.Text = warn;
+            d.Foreground = new SolidColorBrush(Color.FromRgb(0xFF, 0xB0, 0xB0));
+            tint.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(Color.FromArgb(0x14, 0xFF, 0x6B, 0x6B), TimeSpan.FromMilliseconds(200)));
+            Show(ActionButton(Loc.T("gen.cancel"), () => Cancel(true)), DangerButton(yes, Confirm));
+            // the outline drains like the island's light: one dash the length of the whole border, slid out of sight
+            layers.UpdateLayout();
+            double w = layers.ActualWidth - ring.StrokeThickness, h = layers.ActualHeight - ring.StrokeThickness, r = ring.RadiusX;
+            double dash = (2 * (w + h) - (8 - 2 * Math.PI) * r) / ring.StrokeThickness;
+            ring.StrokeDashArray = new DoubleCollection { dash, dash };
+            ring.Visibility = Visibility.Visible;
+            ring.BeginAnimation(Shape.StrokeDashOffsetProperty, new DoubleAnimation(0, dash, TimeSpan.FromSeconds(5)));
+            timer.Start();
+        }
+        void Confirm()
+        {
+            Calm();
+            _squeezeUntil = DateTime.Now.AddMilliseconds(260);
+            _happyUntil = _squeezeUntil.AddMilliseconds(1300);
+            action();
+            if (done == null) { Idle(); return; }
+            Show(new TextBlock { Text = "✓ " + done, FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(HappyGreen), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 4, 0) });
+            var back = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.6) };
+            back.Tick += (_, _) => { back.Stop(); Idle(); };
+            back.Start();
+        }
+        timer.Tick += (_, _) => Cancel(true);
+        Idle();
+#if DEBUG
+        _confirmTest[title] = (Ask, () => Cancel(true));
+#endif
+    }
+
+#if DEBUG
+    private readonly Dictionary<string, (Action ask, Action cancel)> _confirmTest = new();
+
+    /// <summary>Test: focuses the page's last text field (its FieldBox lights up), or lights a FieldBox that has no text box.</summary>
+    internal void TestFocusField()
+    {
+        FieldBox? last = null;
+        void Walk(DependencyObject o)
+        {
+            if (o is FieldBox f && !ReferenceEquals(f.Parent, null) && f.Margin.Bottom != 12) last = f; // (not the sidebar's search)
+            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(o); i++) Walk(VisualTreeHelper.GetChild(o, i));
+        }
+        Walk(_pageHost);
+        if (last == null) return;
+        TextBox? box = null;
+        void Find(DependencyObject o)
+        {
+            if (o is TextBox t) box = t;
+            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(o); i++) Find(VisualTreeHelper.GetChild(o, i));
+        }
+        Find(last);
+        if (box != null) Keyboard.Focus(box);
+        else last.Light(true);
+    }
+
+    /// <summary>Test: puts a ConfirmRow (by its title) on alert, or cancels it. Never confirms.</summary>
+    internal void TestConfirm(string title, bool ask)
+    {
+        var (a, c) = _confirmTest[title];
+        (ask ? a : c)();
+    }
+#endif
+
+    /// <summary>The text inside a FieldBox: no edge or background of its own (the box draws them).</summary>
+    private static TextBox FieldText(string text) => new()
+    {
+        Text = text, Background = Brushes.Transparent, BorderThickness = new Thickness(0), Foreground = Brushes.White, CaretBrush = Brushes.White,
+        Padding = new Thickness(9, 7, 9, 7), FontSize = 12, FocusVisualStyle = null, VerticalContentAlignment = VerticalAlignment.Center
+    };
+
+    /// <summary>The red confirm button of a dangerous row: solid red with its glow on a shape behind it, so the text stays sharp.</summary>
+    private UIElement DangerButton(string text, Action action)
+    {
+        var b = ActionButton(text, action);
+        b.Background = new SolidColorBrush(DangerRed);
+        b.Foreground = new SolidColorBrush(Color.FromRgb(0x2A, 0x0C, 0x0C));
+        b.Margin = new Thickness(0);
+        var glow = new Border
+        {
+            CornerRadius = new CornerRadius(12), Background = new SolidColorBrush(DangerRed), Opacity = 0.55, IsHitTestVisible = false,
+            Effect = new DropShadowEffect { ShadowDepth = 0, BlurRadius = 14, Opacity = 1, Color = DangerRed }
+        };
+        var host = new Grid { Margin = new Thickness(6, 0, 0, 0) };
+        host.Children.Add(glow);
+        host.Children.Add(b);
+        return host;
+    }
+
     internal static void RaiseCheer() => Cheer?.Invoke();
+}
+
+/// <summary>The settings' text field (option 1, the island's name box): a soft rounded box with no edge; while typing (or
+/// recording a shortcut) it gets an outline and a glow in the page's colour. Search fields are rounder.</summary>
+public sealed class FieldBox : Grid
+{
+    private static readonly Color Fill = Color.FromArgb(0x10, 255, 255, 255), FillHover = Color.FromArgb(0x16, 255, 255, 255);
+    private readonly Border _glow;
+    private readonly SolidColorBrush _edge, _fill = new(Fill);
+    private readonly DropShadowEffect _shine;
+    private readonly Color _accent;
+    private bool _lit;
+
+    public FieldBox(UIElement child, Color accent, bool search = false)
+    {
+        _accent = accent;
+        var radius = new CornerRadius(search ? 13 : 10);
+        _edge = new SolidColorBrush(accent);
+        _shine = new DropShadowEffect { ShadowDepth = 0, BlurRadius = 12, Opacity = 0.55, Color = accent };
+        // the outline is a shape behind the box (the box is see-through): the text never goes through the glow's effect
+        _glow = new Border { CornerRadius = radius, BorderThickness = new Thickness(1.5), BorderBrush = _edge, Opacity = 0, IsHitTestVisible = false, Effect = _shine };
+        Children.Add(_glow);
+        Children.Add(new Border { CornerRadius = radius, Background = _fill, Child = child });
+        IsKeyboardFocusWithinChanged += (_, _) => Light(IsKeyboardFocusWithin);
+        MouseEnter += (_, _) => _fill.Color = FillHover;
+        MouseLeave += (_, _) => _fill.Color = Fill;
+    }
+
+    /// <summary>Outline on or off (a field that isn't typed in, like the shortcut one, lights it while recording).</summary>
+    public void Light(bool on)
+    {
+        if (on == _lit) return;
+        _lit = on;
+        _glow.BeginAnimation(OpacityProperty, new DoubleAnimation(on ? 1 : 0, TimeSpan.FromMilliseconds(on ? 160 : 220)));
+    }
+
+    /// <summary>The outline's colour: the page's, or another one (an error).</summary>
+    public void Edge(Color? color)
+    {
+        _edge.Color = color ?? _accent;
+        _shine.Color = color ?? _accent;
+    }
 }
 
 /// <summary>Animated on/off switch, in the colour of its page.</summary>

@@ -695,6 +695,60 @@ public partial class MainWindow
                 });
                 break;
             }
+            case "widgets":
+            {
+                // the home page's widgets, alive: the Monitor's ring filling, the clock's hand turning, the music's bars,
+                // today's event glowing, and an empty slot with a "+" breathing
+                const double X0 = 14, Y0 = 12, W = 26, H = 28, Gap = 3.3;
+                static double Cx(int i) => X0 + i * (W + Gap);
+                static double Cy(int j) => Y0 + j * (H + Gap);
+                static double Cw(int n) => n * W + (n - 1) * Gap;
+                static double Wave(double x) => 0.5 - 0.5 * Math.Cos(x);
+                Color mon = Color.FromRgb(0x6C, 0xE6, 0xA0), clk = Color.FromRgb(0x6C, 0xC6, 0xFF), mus = Color.FromRgb(0xFF, 0x8A, 0x5C), cal = Color.FromRgb(0xC4, 0x9B, 0xFF);
+                static Brush Tint(Color k, byte a) => new SolidColorBrush(Color.FromArgb(a, k.R, k.G, k.B));
+                T At<T>(T e, double x, double y) where T : UIElement { Canvas.SetLeft(e, x); Canvas.SetTop(e, y); c.Children.Add(e); return e; }
+                foreach (var (i, j, n, k) in new[] { (0, 0, 1, mon), (1, 0, 1, clk), (2, 0, 2, mus), (0, 1, 2, cal) })
+                    At(new Rectangle { Width = Cw(n), Height = H, RadiusX = 6, RadiusY = 6, Fill = Tint(k, 0x47), Stroke = Tint(k, 0xD9), StrokeThickness = 1 }, Cx(i), Cy(j));
+                // Monitor: a ring
+                double rx = Cx(0) + W / 2, ry = Cy(0) + H / 2;
+                At(new Ellipse { Width = 14, Height = 14, Stroke = Tint(mon, 0x40), StrokeThickness = 2 }, rx - 7, ry - 7);
+                var ring = At(new Path { Stroke = new SolidColorBrush(mon), StrokeThickness = 2, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round }, rx - 8, ry - 8);
+                // Relógio: a face and its hand
+                double kx = Cx(1) + W / 2, ky = Cy(0) + H / 2;
+                At(new Ellipse { Width = 15, Height = 15, Stroke = new SolidColorBrush(clk), StrokeThickness = 1.4 }, kx - 7.5, ky - 7.5);
+                var turn = new RotateTransform();
+                At(new Line { X2 = 0, Y2 = -5.5, Stroke = new SolidColorBrush(clk), StrokeThickness = 1.4, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, RenderTransform = turn }, kx, ky);
+                // Música: the cover and the bars
+                At(new Rectangle { Width = 16, Height = 16, RadiusX = 3, RadiusY = 3, Fill = Tint(mus, 0xCC) }, Cx(2) + 4, Cy(0) + 6);
+                var bars = new List<Rectangle>();
+                for (int b = 0; b < 5; b++) bars.Add(At(new Rectangle { Width = 2.6, RadiusX = 1.3, RadiusY = 1.3, Fill = new SolidColorBrush(mus) }, Cx(2) + 26 + b * 5, 0));
+                // Calendário: today's event lit, the next one under it
+                var now = At(new Rectangle { Width = Cw(2) - 6, Height = 12, RadiusX = 4, RadiusY = 4, Fill = Brushes.White, Opacity = 0 }, Cx(0) + 3, Cy(1) + 3);
+                foreach (var (k, row) in new[] { (cal, 0), (clk, 1) })
+                {
+                    At(new Ellipse { Width = 4.4, Height = 4.4, Fill = new SolidColorBrush(k) }, Cx(0) + 4.8, Cy(1) + 6.8 + row * 10);
+                    At(new Rectangle { Width = 28 - row * 8, Height = 3, RadiusX = 1.5, RadiusY = 1.5, Fill = Tint(Colors.White, 0x99) }, Cx(0) + 13, Cy(1) + 7.5 + row * 10);
+                }
+                // the free slot: "+ Widget"
+                var slot = At(new Rectangle { Width = Cw(2), Height = H, RadiusX = 6, RadiusY = 6, Stroke = Brushes.White, StrokeThickness = 1, StrokeDashArray = new DoubleCollection { 2, 2 } }, Cx(2), Cy(1));
+                var plus = At(new Path { Data = Geometry.Parse("M-4,0 H4 M0,-4 V4"), Stroke = Brushes.White, StrokeThickness = 1.6, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round }, Cx(2) + Cw(2) / 2, Cy(1) + H / 2);
+                _newsArtFrames.Add(t =>
+                {
+                    ring.Data = ArcGeometry(8, 7, 0.35 + 0.45 * Wave(t * 1.3));
+                    turn.Angle = t * 90 % 360;
+                    for (int b = 0; b < bars.Count; b++)
+                    {
+                        double h = 3 + 7 * Math.Abs(Math.Sin(t * 5 + b * 1.3));
+                        bars[b].Height = h;
+                        Canvas.SetTop(bars[b], Cy(0) + H / 2 - h / 2);
+                    }
+                    now.Opacity = 0.12 * Wave(t * 2);
+                    double k = 0.35 + 0.4 * Wave(t * 3);
+                    slot.Opacity = k;
+                    plus.Opacity = Math.Min(1, k + 0.2);
+                });
+                break;
+            }
             case "icons":
             {
                 // the menu with its icons alive: ✻ turning, the download arrow breathing, the focus ring ticking

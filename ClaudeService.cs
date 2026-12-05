@@ -16,6 +16,8 @@ namespace Notchy;
 public enum ClaudePhase { Idle, Thinking, Reading, Editing, Testing, Running, Done }
 
 public sealed record FileEdit(string FileName, string Lang, string[] Lines);
+/// <summary>One step Claude took (read a file, searched, edited, ran a command), for the Claude tab's lines that go by like lyrics.</summary>
+public sealed record ClaudeTrail(ClaudePhase Phase, string Detail, bool Search);
 
 public sealed record ClaudeJob(string Project, string Prompt, DateTime Finished, double Seconds);
 
@@ -36,6 +38,8 @@ public sealed class ClaudeSession
     public bool NeedsAttention { get; set; }
     public string AttentionMessage { get; set; } = "";
     public HashSet<ClaudePhase> PhasesSeen { get; } = new();
+    /// <summary>The last steps of this task, oldest first (a few: the tab shows the newest ones).</summary>
+    public List<ClaudeTrail> Trail { get; } = new();
     public ClaudeHostInfo? Host { get; set; }
 
     /// <summary>Permission requests waiting for an answer on the island (oldest first).</summary>
@@ -79,6 +83,9 @@ public sealed class ClaudeService
     private DateTime _extraDay = DateTime.Today;
     public DateTime LastEventAt { get; private set; } = DateTime.MinValue;
 
+    /// <summary>Files sent to the shelf from outside (on the UI thread).</summary>
+    public event Action<string[]>? ShelfFiles;
+
     public ClaudeService(Dispatcher ui)
     {
         _ui = ui;
@@ -102,7 +109,15 @@ public sealed class ClaudeService
     /// <summary>Snapshot tests: a made-up session working (true) or gone (false), as if its hooks had said so.</summary>
     public void FakeWorking(bool on)
     {
-        if (on) _sessions["fake"] = new ClaudeSession { Id = "fake", Cwd = @"C:\projeto", TaskStart = DateTime.Now, Phase = default, Prompt = "Teste", LastEvent = DateTime.Now };
+        if (on)
+        {
+            var s = new ClaudeSession { Id = "fake", Cwd = @"C:\projeto", TaskStart = DateTime.Now, Phase = ClaudePhase.Thinking, Prompt = "Teste", LastEvent = DateTime.Now };
+            SetPhase(s, ClaudePhase.Reading, "salvar", search: true);
+            SetPhase(s, ClaudePhase.Reading, "SettingsWindow.cs");
+            SetPhase(s, ClaudePhase.Editing, "SettingsWindow.cs");
+            SetPhase(s, ClaudePhase.Testing, "dotnet build");
+            _sessions["fake"] = s;
+        }
         else _sessions.Remove("fake");
         Changed?.Invoke();
     }
@@ -171,6 +186,14 @@ public sealed class ClaudeService
             var doc = JsonDocument.Parse(json);
             PermissionAsk? ask = null;
             var root = doc.RootElement;
+            // (not Claude: files for the shelf, from "Notchy.exe --prateleira" or Explorer's "Enviar para")
+            if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty(ShelfSend.Key, out var files) && files.ValueKind == JsonValueKind.Array)
+            {
+                var paths = files.EnumerateArray().Where(f => f.ValueKind == JsonValueKind.String).Select(f => f.GetString()!).ToArray();
+                doc.Dispose();
+                _ui.InvokeAsync(() => ShelfFiles?.Invoke(paths));
+                return;
+            }
             if (Str(root, "hook_event_name") == "PermissionRequest" && AppSettings.Current.ClaudeEnabled && AppSettings.Current.ClaudeAnswerOnIsland
                 && !IsQuestion(Str(root, "tool_name")))
             {
@@ -433,6 +456,7 @@ public sealed class ClaudeService
         s.TaskStart = DateTime.Now;
         s.TaskEnd = null;
         s.PhasesSeen.Clear();
+        s.Trail.Clear();
         s.StepIndex = s.StepCount = 0;
         s.LastEdit = null;
         s.NeedsAttention = false;
@@ -464,11 +488,11 @@ public sealed class ClaudeService
             case "Grep":
             case "Glob":
             case "LS":
-                SetPhase(s, ClaudePhase.Reading, Str(input, "pattern"));
+                SetPhase(s, ClaudePhase.Reading, Str(input, "pattern"), search: true);
                 break;
             case "WebFetch":
             case "WebSearch":
-                SetPhase(s, ClaudePhase.Reading, Str(input, "url") is { Length: > 0 } u ? new Uri(u).Host : Str(input, "query"));
+                SetPhase(s, ClaudePhase.Reading, Str(input, "url") is { Length: > 0 } u ? new Uri(u).Host : Str(input, "query"), search: t == "WebSearch");
                 break;
             case "Edit":
             case "Write":
@@ -504,10 +528,19 @@ public sealed class ClaudeService
         }
     }
 
-    private static void SetPhase(ClaudeSession s, ClaudePhase phase, string detail)
+    private const int TrailKept = 6;
+
+    private static void SetPhase(ClaudeSession s, ClaudePhase phase, string detail, bool search = false)
     {
         s.Phase = phase;
         s.Detail = detail;
+        // a new line for the tab (the same step twice in a row stays one line)
+        var step = new ClaudeTrail(phase, detail, search);
+        if (detail.Length > 0 && (s.Trail.Count == 0 || s.Trail[^1] != step))
+        {
+            s.Trail.Add(step);
+            if (s.Trail.Count > TrailKept) s.Trail.RemoveAt(0);
+        }
         s.PhasesSeen.Add(phase == ClaudePhase.Running ? ClaudePhase.Reading : phase);
     }
 
@@ -602,8 +635,7 @@ public sealed class ClaudeService
     {
         try
         {
-            if (!File.Exists(StatsFile)) return;
-            var st = JsonSerializer.Deserialize<Stats>(File.ReadAllText(StatsFile));
+            SafeFile.TryRead(StatsFile, out Stats? st);
             if (st == null) return;
             Recent = st.Recent;
             // (before the days were kept: what the recent list remembers)

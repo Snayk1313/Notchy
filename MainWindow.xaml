@@ -143,8 +143,14 @@
                            HorizontalAlignment="Left" VerticalAlignment="Center" Margin="22,0,0,0" Opacity="0" IsHitTestVisible="False" />
                 <!-- the bubble itself has no eyes (one pair on screen is enough): the %, a check when done -->
                 <Grid x:Name="DlPodInfo" IsHitTestVisible="False">
-                    <TextBlock x:Name="DlPodPct" FontSize="11" FontWeight="Bold" Foreground="#5ED67D"
-                               HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    <!-- a green arrow before the white % (the light around the edge is the progress): a download, not a battery.
+                         Side by side at the top; one above the other standing on a side (Side.cs) -->
+                    <StackPanel x:Name="DlPodPctRow" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <TextBlock x:Name="DlPodArrow" FontFamily="{StaticResource IconFont}" Text="&#xE896;" FontSize="10.5" Foreground="#5ED67D"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,1,4,0" />
+                        <TextBlock x:Name="DlPodPct" FontSize="11" FontWeight="Bold" Foreground="White"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </StackPanel>
                     <TextBlock x:Name="DlPodMid" FontFamily="{StaticResource IconFont}" Text="&#xE896;" FontSize="12" Foreground="#5ED67D"
                                HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" />
                     <Path x:Name="DlPodMark" Stroke="#7CF0A0" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
@@ -412,8 +418,9 @@
                         <!-- header -->
                         <Grid Grid.Row="0" Margin="20,4,12,0">
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Left">
-                                <TextBlock x:Name="HeaderA" FontSize="13" FontWeight="Bold" Foreground="White" />
-                                <Grid>
+                                <!-- (centred: the home's 20px pencil would stretch them and lift the word ~2px above the other tabs') -->
+                                <TextBlock x:Name="HeaderA" FontSize="13" FontWeight="Bold" Foreground="White" VerticalAlignment="Center" />
+                                <Grid VerticalAlignment="Center">
                                     <!-- the glow (a copy underneath), then the crisp word on top -->
                                     <TextBlock x:Name="HeaderBGlow" FontSize="13" FontWeight="Bold" Foreground="#FFB060" IsHitTestVisible="False" />
                                     <TextBlock x:Name="HeaderB" FontSize="13" FontWeight="Bold" Foreground="#FFB060" />
@@ -423,13 +430,14 @@
                                 <Ellipse x:Name="HeaderClaudeDot" Width="6" Height="6" Fill="{StaticResource ClaudeOrange}"
                                          Margin="0,0,8,0" VerticalAlignment="Center" Visibility="Collapsed" />
                                 <Border x:Name="DatePill" CornerRadius="9" Padding="7,2" Background="#0EFFFFFF" BorderThickness="1.2"
-                                        Cursor="Hand" VerticalAlignment="Center" Margin="0,0,7,0">
+                                        Cursor="Hand" VerticalAlignment="Center">
+                                    <!-- date and time in one pill; the dot after them: today's first event, in its color (the tooltip says which) -->
                                     <StackPanel Orientation="Horizontal">
-                                        <Ellipse x:Name="DateDot" Width="6" Height="6" Margin="0,0,5,0" VerticalAlignment="Center" Visibility="Collapsed" />
-                                        <TextBlock FontSize="11.5" Foreground="#99FFFFFF" VerticalAlignment="Center"><Run x:Name="DateRun" /></TextBlock>
+                                        <TextBlock FontSize="11.5" Foreground="#CCFFFFFF" VerticalAlignment="Center"><Run x:Name="DateRun" /></TextBlock>
+                                        <TextBlock x:Name="HeaderTime" FontSize="11.5" VerticalAlignment="Center"><Run Text=" · " Foreground="#55FFFFFF" /><Run x:Name="TimeRun" Foreground="White" FontWeight="SemiBold" /></TextBlock>
+                                        <Ellipse x:Name="DateDot" Width="6" Height="6" Margin="6,0,0,0" VerticalAlignment="Center" Visibility="Collapsed" />
                                     </StackPanel>
                                 </Border>
-                                <TextBlock x:Name="HeaderTime" FontSize="11.5" VerticalAlignment="Center"><Run x:Name="TimeRun" Foreground="White" FontWeight="SemiBold" /></TextBlock>
                             </StackPanel>
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                                 <TextBlock x:Name="BatteryText" FontSize="11" Foreground="#99FFFFFF" VerticalAlignment="Center" Margin="0,0,4,0" />
@@ -977,7 +985,7 @@
                                         </StackPanel>
                                         <ScrollViewer x:Name="ShelfScroll" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled"
                                                       Margin="6,4">
-                                            <WrapPanel x:Name="ShelfItems" Orientation="Horizontal" VerticalAlignment="Center" />
+                                            <WrapPanel x:Name="ShelfItems" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Center" />
                                         </ScrollViewer>
                                     </Grid>
                                 </Border>
@@ -1041,6 +1049,14 @@
               StrokeLineJoin="Round" RenderTransformOrigin="0.5,0">
             <Path.Effect>
                 <DropShadowEffect ShadowDepth="0" BlurRadius="10" Opacity="1" Color="#E8825F" />
+            </Path.Effect>
+        </Path>
+
+        <!-- Notchy Chat thinking: the amber outline breathes (MainWindow.Chat.cs) -->
+        <Path x:Name="ChatLight" HorizontalAlignment="Center" VerticalAlignment="Top" IsHitTestVisible="False"
+              Visibility="Collapsed" StrokeThickness="2.2" StrokeLineJoin="Round" RenderTransformOrigin="0.5,0" Stroke="#FFAA4C">
+            <Path.Effect>
+                <DropShadowEffect ShadowDepth="0" BlurRadius="10" Opacity="1" Color="#FFAA4C" />
             </Path.Effect>
         </Path>
 

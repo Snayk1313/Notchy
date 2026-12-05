@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Windows;
@@ -37,6 +37,7 @@ public partial class MainWindow
 
     private readonly System.Windows.Threading.DispatcherTimer _devTimer = new() { Interval = TimeSpan.FromSeconds(60) };
     private HidBattery.Reading? _hyperx, _rapoo;
+    private List<HidBattery.Peripheral> _logitech = new(), _btPeripherals = new();
     private int _hyperxWarned = 100; // the last low level warned about (15, then 5), back to 100 once charged
     private bool _devPolling;
 
@@ -71,6 +72,13 @@ public partial class MainWindow
         {
             _hyperx = null;
         }
+        try
+        {
+            // Logitech (through its receiver, a cable or Bluetooth) and the other Bluetooth mice and keyboards
+            try { _logitech = await System.Threading.Tasks.Task.Run(HidBattery.ReadLogitech); }
+            catch (Exception ex) { App.Log(ex); _logitech = new(); }
+            _btPeripherals = await _bt.ReadPeripheralsAsync();
+        }
         finally
         {
             _devPolling = false;
@@ -84,6 +92,9 @@ public partial class MainWindow
         var list = new List<DeviceBattery>();
         if (_hyperx is { } h) list.Add(new DeviceBattery(h.Name, DeviceKind.Headset, h.Percent, h.Charging));
         if (_rapoo is { } m) list.Add(new DeviceBattery(m.Name, DeviceKind.Mouse, m.Percent, m.Charging));
+        // (a Logitech on Bluetooth is seen both ways: once is enough, its own answer first, it knows when it's charging)
+        foreach (var p in _logitech.Concat(_btPeripherals))
+            if (!list.Any(x => x.Name.Equals(p.Name, StringComparison.OrdinalIgnoreCase))) list.Add(new DeviceBattery(p.Name, p.Kind, p.Percent, p.Charging));
         foreach (var b in _bt.ConnectedDevices)
             if (b.Battery is int p) list.Add(new DeviceBattery(b.Name, b.Speaker ? DeviceKind.Other : DeviceKind.Earbuds, p, false));
 #if DEBUG
@@ -123,10 +134,10 @@ public partial class MainWindow
         var row = new StackPanel { Orientation = Orientation.Horizontal };
         row.Children.Add(battery);
         row.Children.Add(_devChipText);
-        _devChip = new Border { Child = row, Padding = new Thickness(7, 3, 7, 3), CornerRadius = new CornerRadius(10), Background = White(0x0E), Cursor = Cursors.Hand,
-            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0), Visibility = Visibility.Collapsed, ToolTip = Loc.T("dev.title") };
-        _devChip.MouseEnter += (_, _) => _devChip.Background = White(0x20);
-        _devChip.MouseLeave += (_, _) => _devChip.Background = White(0x0E);
+        _devChip = new Border { Child = row, Padding = new Thickness(5, 2, 5, 2), CornerRadius = new CornerRadius(9), Background = Brushes.Transparent, Cursor = Cursors.Hand,
+            VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed, ToolTip = Loc.T("dev.title") };
+        _devChip.MouseEnter += (_, _) => _devChip.Background = White(0x26);
+        _devChip.MouseLeave += (_, _) => _devChip.Background = Brushes.Transparent;
         _devChip.MouseLeftButtonUp += (_, e) =>
         {
             e.Handled = true;
@@ -181,7 +192,7 @@ public partial class MainWindow
         foreach (var d in _devices)
         {
             var color = d.Charging ? DeviceGreen : DeviceColor(d.Percent);
-            var g = new Grid { Margin = new Thickness(0, 0, 0, 6) };
+            var g = new Grid(); // (centred in its card: the space between cards is the card's own margin)
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             g.ColumnDefinitions.Add(new ColumnDefinition());
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });

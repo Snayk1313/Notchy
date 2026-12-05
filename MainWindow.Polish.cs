@@ -22,11 +22,12 @@ public partial class MainWindow
     /// <summary>The old text slips up and out, the new one comes from below (set right away when it isn't on screen).</summary>
     private async void SwapText(TextBlock tb, string text)
     {
-        if ((_textComing.TryGetValue(tb, out var coming) ? coming : tb.Text) == text) return;
-        if (!tb.IsVisible || S.SpeedFactor <= 0 || tb.Text.Length == 0)
+        // (ShownText / SetEmojiText: a song's title or artist keeps its emojis in colour)
+        if ((_textComing.TryGetValue(tb, out var coming) ? coming : ShownText(tb)) == text) return;
+        if (!tb.IsVisible || S.SpeedFactor <= 0 || ShownText(tb).Length == 0)
         {
             _textComing.Remove(tb);
-            tb.Text = text;
+            SetEmojiText(tb, text);
             return;
         }
         bool leaving = _textComing.ContainsKey(tb);
@@ -38,7 +39,7 @@ public partial class MainWindow
         move.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(-7, away) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn } });
         await Task.Delay(away);
         if (!_textComing.Remove(tb, out var now)) return;
-        tb.Text = now;
+        SetEmojiText(tb, now);
         var back = TimeSpan.FromMilliseconds(Dur(280));
         var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
         move.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(8, 0, back) { EasingFunction = ease });

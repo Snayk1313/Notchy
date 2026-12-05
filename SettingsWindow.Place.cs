@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
@@ -37,7 +37,7 @@ public sealed partial class SettingsWindow
         {
             S.PlaceRules.Add(new PlaceRule { Process = proc, Name = name, When = PlaceWhen.Fullscreen, Place = S.Place == IslandPlace.Right ? IslandPlace.Left : IslandPlace.Right });
             RulesChanged();
-        }), primary: true);
+        }), primary: true, icon: IconAdd);
         Grid.SetColumn(add, 1);
         foot.Children.Add(add);
         AddToCard(rules, foot);
@@ -58,10 +58,25 @@ public sealed partial class SettingsWindow
         g.ColumnDefinitions.Add(new ColumnDefinition());
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        g.Children.Add(RuleDrawing(r));
+        g.Children.Add(RuleDrawing(r, _accent));
 
         var words = new WrapPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(14, 0, 14, 0), Opacity = r.On ? 1 : 0.55 };
-        void Say(string text) => words.Children.Add(new TextBlock { Text = text, FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 3, 5, 3) });
+        // one block per word, so the sentence breaks between words; a leading comma sticks to the choice before it
+        void Say(string text)
+        {
+            if (text.StartsWith(',') && words.Children.Count > 0 && words.Children[^1] is FrameworkElement before)
+            {
+                words.Children.Remove(before);
+                before.Margin = new Thickness(before.Margin.Left, before.Margin.Top, 1, before.Margin.Bottom);
+                var glued = new StackPanel { Orientation = Orientation.Horizontal };
+                glued.Children.Add(before);
+                glued.Children.Add(new TextBlock { Text = ",", FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 3, 5, 3) });
+                words.Children.Add(glued);
+                text = text[1..];
+            }
+            foreach (var word in text.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                words.Children.Add(new TextBlock { Text = word, FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 3, 4, 3) });
+        }
         Say(Loc.T("rule.when"));
         Border? app = null;
         app = Chip(string.IsNullOrEmpty(r.Name) ? r.Process : r.Name, () => PickApp(app!, (proc, name) =>
@@ -189,7 +204,7 @@ public sealed partial class SettingsWindow
     }
 
     /// <summary>The screen, the app (filling it, or a window in front) and where the island goes.</summary>
-    private static UIElement RuleDrawing(PlaceRule r)
+    private static UIElement RuleDrawing(PlaceRule r, Color accent)
     {
         const double W = 84, H = 48;
         var c = new Canvas { Width = W, Height = H, ClipToBounds = true, VerticalAlignment = VerticalAlignment.Center };
@@ -217,7 +232,12 @@ public sealed partial class SettingsWindow
             Canvas.SetTop(app, 9);
         }
         c.Children.Add(app);
-        var island = new Border { Background = new SolidColorBrush(Color.FromRgb(0x0C, 0x0A, 0x12)), BorderBrush = new SolidColorBrush(Color.FromArgb(0x60, 255, 255, 255)), BorderThickness = new Thickness(1) };
+        // the island lit in the page's colour: where it goes is the point of the drawing
+        var island = new Border
+        {
+            Background = Brushes.Black, BorderBrush = new SolidColorBrush(accent), BorderThickness = new Thickness(1),
+            Effect = new System.Windows.Media.Effects.DropShadowEffect { ShadowDepth = 0, BlurRadius = 6, Opacity = 0.9, Color = accent }
+        };
         switch (r.Place)
         {
             case IslandPlace.Top:

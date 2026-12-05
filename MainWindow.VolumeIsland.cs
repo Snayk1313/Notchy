@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
@@ -250,7 +250,7 @@ public partial class MainWindow
     }
 
     // =====================================================================================
-    // full screen: only the bar, coming down from the top edge and going back up
+    // full screen: only the bar, coming in from the edge (the top, or the side it stands on) and going back out
     // =====================================================================================
 
     private bool _fsRising;
@@ -258,17 +258,22 @@ public partial class MainWindow
     /// <summary>The outline lights (Claude, download, focus) go out at once: no island on screen, or only the bar over a full-screen game.</summary>
     private bool IslandLightsOff => Island.Visibility != Visibility.Visible || _hiddenForFullscreen && (_state == IslandState.Volume || _fsRising);
 
-    private double FsHiddenY => -(Island.Margin.Top + Island.Height * IslandScale.ScaleY + 12); // + the shadow
+    // out of sight: above the top edge, or past the side edge it stands on (+ the shadow)
+    private double FsHidden => OnSide
+        ? (Island.Width * IslandScale.ScaleX + 16) * (PlaceRight ? 1 : -1)
+        : -(Island.Margin.Top + Island.Height * IslandScale.ScaleY + 12);
+
+    private DependencyProperty FsAxis => OnSide ? TranslateTransform.XProperty : TranslateTransform.YProperty;
 
     /// <summary>The bar alone, already its own size, slides down; called back while going up it turns around where it is.</summary>
     private void DropVolumeBar()
     {
         bool fromHidden = Island.Visibility != Visibility.Visible;
         _fsRising = false;
-        var size = LevelSize();
+        var size = AsPill ? PillSize(IslandState.Volume) : LevelSize(); // (on a side the bar stands)
         SetIslandSizeNow(size.Width, size.Height + _topHidden);
-        VolumePanel.Width = size.Width;
-        VolumePanel.Height = size.Height;
+        VolumePanel.Width = OnSide ? LevelPillHeight : size.Width;
+        VolumePanel.Height = OnSide ? SidePillWidth : size.Height;
         foreach (var p in new UIElement[] { IdlePanel, CompactPanel, _budsPanel, _noticePanel, _calPanel, _ringPanel, WhatsNewPanel, ClaudePanel, TransferPanel, ExpandedPanel, AccentGlow })
         {
             p.BeginAnimation(OpacityProperty, null);
@@ -280,11 +285,11 @@ public partial class MainWindow
         _levelEyesSlide.X = 0;
         if (fromHidden)
         {
-            IslandDrop.BeginAnimation(TranslateTransform.YProperty, null);
-            IslandDrop.Y = FsHiddenY;
+            IslandDrop.BeginAnimation(FsAxis, null);
+            IslandDrop.SetValue(FsAxis, FsHidden);
         }
         ApplyFullscreenHide();
-        IslandDrop.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(Dur(320)))
+        IslandDrop.BeginAnimation(FsAxis, new DoubleAnimation(0, TimeSpan.FromMilliseconds(Dur(320)))
             { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
     }
 
@@ -293,7 +298,8 @@ public partial class MainWindow
     {
         _state = next;
         _fsRising = true;
-        var up = new DoubleAnimation(FsHiddenY, TimeSpan.FromMilliseconds(Dur(260))) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn } };
+        var axis = FsAxis;
+        var up = new DoubleAnimation(FsHidden, TimeSpan.FromMilliseconds(Dur(260))) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn } };
         up.Completed += (_, _) =>
         {
             if (!_fsRising) return; // called back down meanwhile
@@ -301,11 +307,11 @@ public partial class MainWindow
             var target = _state;
             _state = IslandState.Volume;
             if (_hiddenForFullscreen) Island.Visibility = Visibility.Hidden;
-            IslandDrop.BeginAnimation(TranslateTransform.YProperty, null);
-            IslandDrop.Y = 0;
+            IslandDrop.BeginAnimation(axis, null);
+            IslandDrop.SetValue(axis, 0.0);
             ApplyState(target, playSound: false);
         };
-        IslandDrop.BeginAnimation(TranslateTransform.YProperty, up);
+        IslandDrop.BeginAnimation(axis, up);
     }
 
     // =====================================================================================

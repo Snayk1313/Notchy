@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
@@ -58,7 +58,7 @@ public partial class SettingsWindow
             }
         }
         if (!_extWizard)
-            Row(sec, Loc.T("ext.add"), Loc.T("ext.add.d"), GeminiButton(Loc.T("ext.add.b"), () => { _extWizard = true; Rebuild(); }, primary: cal.Externals.Count == 0));
+            Row(sec, Loc.T("ext.add"), Loc.T("ext.add.d"), GeminiButton(Loc.T("ext.add.b"), () => { _extWizard = true; Rebuild(); }, primary: cal.Externals.Count == 0, icon: IconLink));
         else
         {
             var g = new Grid { Margin = new Thickness(16, 12, 16, 14), Tag = new GlideKey("wizard:" + _extProvider) };
@@ -128,12 +128,8 @@ public partial class SettingsWindow
         }
 
         p.Children.Add(Step("ext.step3"));
-        var box = new TextBox
-        {
-            Text = _extTyped, Background = new SolidColorBrush(Color.FromArgb(0x30, 0, 0, 0)), Foreground = Brushes.White, CaretBrush = Brushes.White,
-            BorderBrush = new SolidColorBrush(Color.FromArgb(0x24, 255, 255, 255)), BorderThickness = new Thickness(1), Padding = new Thickness(8, 6, 8, 6),
-            FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 12, VerticalContentAlignment = VerticalAlignment.Center
-        };
+        var box = FieldText(_extTyped);
+        box.FontFamily = new FontFamily("Cascadia Mono, Consolas");
         box.TextChanged += (_, _) => _extTyped = box.Text;
         var status = new TextBlock { FontSize = 11.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0), Visibility = Visibility.Collapsed };
         Button connect = null!;
@@ -155,13 +151,13 @@ public partial class SettingsWindow
             connect.IsEnabled = box.IsEnabled = true;
             status.Foreground = new SolidColorBrush(Color.FromRgb(0xFF, 0x9A, 0x8A));
             status.Text = error;
-        }, primary: true);
+        }, primary: true, icon: IconLink);
         var line = new DockPanel();
         DockPanel.SetDock(cancel, Dock.Right);
         DockPanel.SetDock(connect, Dock.Right);
         line.Children.Add(cancel);
         line.Children.Add(connect);
-        line.Children.Add(box);
+        line.Children.Add(new FieldBox(box, _accent));
         p.Children.Add(line);
         p.Children.Add(status);
         return p;

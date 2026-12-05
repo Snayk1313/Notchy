@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
@@ -28,7 +28,7 @@ public partial class SettingsWindow
             {
                 GeminiKey.Delete();
                 Rebuild();
-            }));
+            }, danger: true));
             Row(section, Loc.T("s.gm.key"), Loc.T("s.gm.saved.d"), saved);
             return;
         }
@@ -67,8 +67,8 @@ public partial class SettingsWindow
         description = Row(section, Loc.T("s.gm.key"), Loc.T("s.gm.key.d"), paste);
     }
 
-    private UIElement GeminiButton(string text, Action action, bool primary = false) =>
-        _setup ? SetupButton(text, action, primary) : ActionButton(text, action, primary);
+    private UIElement GeminiButton(string text, Action action, bool primary = false, string? icon = null) =>
+        _setup ? SetupButton(text, action, primary) : ActionButton(text, action, primary, icon: icon);
 
     private static void OpenKeyPage()
     {

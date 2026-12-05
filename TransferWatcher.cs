@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -110,7 +110,20 @@ public sealed class TransferWatcher
         Current = next;
         if (prev is { Kind: TransferKind.Copy } && next?.Kind != TransferKind.Copy) Finished?.Invoke(prev.Kind, prev.Name, null);
         ResolveVanished(now);
+        // the downloads too quick to be seen: the rename told us (one seen growing was reported above already)
+        while (_quickDone.TryDequeue(out var done))
+            if (File.Exists(done)) Report(done);
     }
+
+    private readonly ConcurrentQueue<string> _quickDone = new();
+    // (what was announced lately: a download can reach here twice - through its rename and as a temp that went away -
+    //  a poll or two apart)
+    private readonly Dictionary<string, DateTime> _doneAt = new(StringComparer.OrdinalIgnoreCase);
+
+#if DEBUG
+    /// <summary>Snapshot tests: watch the disks as if a browser were open.</summary>
+    public bool WatchAlways { get; set; }
+#endif
 
     /// <summary>
     /// Each in-progress file that went away, one by one (several downloads don't end together): it became a real file,
@@ -127,7 +140,7 @@ public sealed class TransferWatcher
         foreach (var v in _vanished.ToList())
         {
             var (path, file, gone) = v;
-            if (FinishedFile(path, file.Size, file.Final) is string finalPath) Report(finalPath);
+            if (FinishedFile(path, file.Size, file.Final, file.Speed) is string finalPath) Report(finalPath);
             // Zen/Firefox "save as": still being copied to the folder picked (a slow disk takes seconds); its end
             // is reported through the final file, so the temp itself never counts as canceled
             else if (SaveAsTemp.IsMatch(Path.GetFileName(path)))
@@ -155,6 +168,10 @@ public sealed class TransferWatcher
     private void Report(string finalPath)
     {
         if (!_reported.Add(finalPath)) return; // (it can get here through more than one name)
+        var now = DateTime.UtcNow;
+        if (_doneAt.TryGetValue(finalPath, out var at) && now - at < TimeSpan.FromMinutes(1)) return;
+        if (_doneAt.Count > 100) _doneAt.Clear();
+        _doneAt[finalPath] = now;
 #if DEBUG
         try { File.AppendAllText(Path.Combine(AppSettings.Folder, "transfer-test.log"), $"{DateTime.Now:HH:mm:ss} concluido {finalPath}\n"); } catch { }
 #endif
@@ -168,7 +185,7 @@ public sealed class TransferWatcher
     /// "name.crdownload" → "name"; Edge keeps "Unconfirmed 123.crdownload" until the very end, so then it's
     /// the file that just appeared in the folder with (about) the size we saw.
     /// </summary>
-    private string? FinishedFile(string partial, long bytes, string? knownFinal)
+    private string? FinishedFile(string partial, long bytes, string? knownFinal, double speed = 0)
     {
         if (MovedTo(partial) is string moved) return moved;
         if (RenamedStillDownloading(partial)) return null;
@@ -184,7 +201,7 @@ public sealed class TransferWatcher
                 .Where(f => !PartialExtensions.Contains(f.Extension, StringComparer.OrdinalIgnoreCase) && !_reported.Contains(f.FullName) &&
                             (DateTime.Now - f.LastWriteTime).TotalSeconds < 15 && f.Length >= bytes * 0.9)
                 .OrderByDescending(f => f.LastWriteTime).FirstOrDefault();
-            return fresh?.FullName ?? CreatedElsewhere(bytes) ??
+            return fresh?.FullName ?? CreatedElsewhere(bytes, speed) ??
                    LastDirFiles(Path.GetExtension(StripPartial(partial))).FirstOrDefault(f => f.Length == bytes && !_reported.Contains(f.FullName))?.FullName;
         }
         catch
@@ -231,9 +248,13 @@ public sealed class TransferWatcher
         }
     }
 
-    /// <summary>Saved on another disk there's no rename, just a new file there: the one that appeared just now with exactly the download's size.</summary>
-    private string? CreatedElsewhere(long bytes)
+    /// <summary>
+    /// Saved in another folder or disk there's no rename, just a new file there: the one that appeared just now with the
+    /// download's size - or a little more, what it could still write after our last look at its speed (a big download).
+    /// </summary>
+    private string? CreatedElsewhere(long bytes, double speed = 0)
     {
+        long slack = speed > 0 ? Math.Max(1 << 20, (long)(speed * 4)) : 0; // (4 s at its speed)
         if (bytes <= 0) return null;
         var since = DateTime.UtcNow - RecentFileWindow;
         foreach (var (path, when) in _recent.Reverse())
@@ -242,7 +263,7 @@ public sealed class TransferWatcher
             try
             {
                 var f = new FileInfo(path);
-                if (f.Exists && f.Length == bytes) return f.FullName;
+                if (f.Exists && f.Length >= bytes && f.Length <= bytes + slack) return f.FullName;
             }
             catch
             {
@@ -330,6 +351,7 @@ public sealed class TransferWatcher
             _pctSeen = -1;
             _estSum = _estWeight = 0;
             _exactTotal = false;
+            _lastName = ""; // (the next download is another one: no name of this one on it)
             return null;
         }
 
@@ -339,6 +361,7 @@ public sealed class TransferWatcher
         // Chrome renames "Unconfirmed 123.crdownload" to "name.crdownload" a moment in: same download
         if (_lastPath != newest.Key && !(_lastPath != "" && CleanName(_lastPath) == "" && active.Count == 1))
         {
+            _lastName = name; // (a new download: the last one's name doesn't carry over; "" until it has one)
             _browserTotal = null;
             _pctSeen = -1;
             _estSum = _estWeight = 0;
@@ -378,7 +401,8 @@ public sealed class TransferWatcher
         }
         double? progress = total is long t && t > 0 ? Math.Clamp((double)bytes / t, 0, 0.999) : null;
         TimeSpan? eta = total is long tt && rate > 1024 ? TimeSpan.FromSeconds((tt - bytes) / rate) : null;
-        return new TransferInfo(TransferKind.Download, name == "" ? _lastName : name, active.Count, progress, bytes, total,
+        // (no name yet - Edge's "Unconfirmed 123.crdownload" before its history says it - : "In progress")
+        return new TransferInfo(TransferKind.Download, name != "" ? name : _lastName != "" ? _lastName : Loc.T("dl.active"), active.Count, progress, bytes, total,
             rate > 0 ? rate : null, eta)
         {
             PartialPath = newest.Key,
@@ -519,6 +543,9 @@ public sealed class TransferWatcher
         }
 
         var roots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+#if DEBUG
+        browserOpen |= WatchAlways;
+#endif
         if (browserOpen)
         {
             foreach (var drive in DriveInfo.GetDrives())
@@ -563,6 +590,9 @@ public sealed class TransferWatcher
                     {
                         if (_moved.Count >= MaxMoves) _moved.Clear();
                         _moved[e.OldFullPath] = e.FullPath;
+                        // (a small download - a picture - can start and end between two looks: never seen growing,
+                        //  only this notice tells it happened)
+                        if (IsChromiumPartial(e.OldFullPath) && !IsPartial(e.FullPath)) _quickDone.Enqueue(e.FullPath);
                     }
                 };
                 w.EnableRaisingEvents = true;

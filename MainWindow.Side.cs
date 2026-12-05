@@ -109,7 +109,7 @@ public partial class MainWindow
     /// <summary>On a side, the window's middle is the pill's middle.</summary>
     private double SideWindowTop()
     {
-        var wa = SystemParameters.WorkArea;
+        var wa = PrimaryWorkArea;
         return Math.Clamp(wa.Top + wa.Height * SideCenterAt - Height / 2, wa.Top, Math.Max(wa.Top, wa.Bottom - Height));
     }
 
@@ -191,8 +191,8 @@ public partial class MainWindow
         double w = SidePillWidth;
         if (panel == CompactPanel)
         {
-            if (CompactText.Text != "" && CompactTextHost.Visibility == Visibility.Visible)
-                w = Math.Max(w, Math.Min(LyricPillWidth, MeasureText(CompactText, CompactText.Text) + 2 * PillPad));
+            if (ShownText(CompactText) != "" && CompactTextHost.Visibility == Visibility.Visible)
+                w = Math.Max(w, Math.Min(LyricPillWidth, MeasureText(CompactText, ShownText(CompactText)) + 2 * PillPad));
             if (CompactRight.Visibility == Visibility.Visible && CompactRight.Text != "")
                 w = Math.Max(w, MeasureText(CompactRight, CompactRight.Text) + 2 * PillPad);
         }
@@ -241,6 +241,30 @@ public partial class MainWindow
         }
 
         // music, focus, battery, update...: cover / icon on top, the text (wrapping), the wave or the time below
+        // standing (as chosen, "agenda above, moon below"): the calendar's dot, the bell and the alarm's time sit above the
+        // cover; "Não perturbe"'s moon under the wave (or the time). At the top they're all in one row after the wave.
+        var col0 = (StackPanel)CompactPanel.Children[0];
+        if (_compactRight == null && CompactAlarm.Parent is StackPanel right) _compactRight = right;
+        if (_compactRight != null && _musicMoon?.Parent is Panel moonIn && _musicSoon?.Parent is Panel musicHost)
+        {
+            ((Panel)CompactAlarm.Parent).Children.Remove(CompactAlarm);
+            moonIn.Children.Remove(_musicMoon);
+            if (side)
+            {
+                col0.Children.Insert(0, CompactAlarm);
+                _compactRight.Children.Add(_musicMoon);
+                _musicMoon.Margin = new Thickness(0, 6, 0, 0);
+            }
+            else
+            {
+                _compactRight.Children.Add(CompactAlarm);
+                CompactAlarm.Margin = new Thickness(0);
+                CompactAlarm.HorizontalAlignment = HorizontalAlignment.Stretch;
+                CompactAlarm.VerticalAlignment = VerticalAlignment.Center;
+                musicHost.Children.Add(_musicMoon);
+                _musicMoon.Margin = new Thickness(QuietMoonGap, 0, 0, 0);
+            }
+        }
         CompactPanel.RowDefinitions.Clear();
         if (side)
         {
@@ -266,9 +290,10 @@ public partial class MainWindow
         CompactText.TextWrapping = side ? TextWrapping.Wrap : TextWrapping.NoWrap;
         CompactText.TextAlignment = side ? TextAlignment.Center : TextAlignment.Left;
         CompactText.MaxWidth = side ? LyricPillWidth - 2 * PillPad : double.PositiveInfinity;
+        CapSideTitle();
 
-        // the resting island: what sits left of the eyes at the top (the calendar's dot) sits above them, what sits
-        // right of them (the alarm's bell; for its 15 seconds, the alarm's time in its place) below
+        // the resting island: at the top the calendar's dot sits left of the eyes, the bell (or the alarm's time) and the
+        // moon right of them; standing, the dot and the bell (or the time) above the eyes, side by side, the moon below
         IdlePanel.Width = IdleWidth;
         IdlePanel.Height = side ? IdlePillHeight : 30;
         Put(_idleCalDot, new Thickness(0, 12, 0, 0), HorizontalAlignment.Center, VerticalAlignment.Top);
@@ -277,12 +302,32 @@ public partial class MainWindow
         if (_idleBell?.Parent is StackPanel hint && _idleSoon != null)
         {
             hint.RenderTransform = side ? EyesLook : Transform.Identity;
-            Put(hint, new Thickness(0, 0, 0, 10), HorizontalAlignment.Center, VerticalAlignment.Bottom);
+            Put(hint, new Thickness(0, SideHintEdge, 0, 0), HorizontalAlignment.Center, VerticalAlignment.Top);
             hint.Orientation = side ? Orientation.Vertical : Orientation.Horizontal;
             _idleBell.HorizontalAlignment = HorizontalAlignment.Center;
             _idleSoon.HorizontalAlignment = HorizontalAlignment.Center;
             _idleSoon.Margin = side ? new Thickness(0) : new Thickness(AlarmTimeGap, 0, 0, 0);
-            _idleSoon.FontSize = side ? 10.5 : 11.5; // (room on both sides of it in the pill)
+            _idleSoon.FontSize = side ? 9.5 : 11.5; // (standing, room for the calendar's dot beside it in the pill)
+            if (_idleMoon != null && _idleMoon.Parent is Panel idleMoonIn)
+            {
+                idleMoonIn.Children.Remove(_idleMoon);
+                if (side)
+                {
+                    IdlePanel.Children.Add(_idleMoon);
+                    _idleMoon.Margin = new Thickness(0, 0, 0, SideHintEdge);
+                    _idleMoon.VerticalAlignment = VerticalAlignment.Bottom;
+                    _idleMoon.RenderTransform = new TransformGroup { Children = { new RotateTransform(), EyesLook } };
+                }
+                else
+                {
+                    hint.Children.Add(_idleMoon);
+                    _idleMoon.Margin = new Thickness(QuietMoonGap, 0, 0, 0);
+                    _idleMoon.VerticalAlignment = VerticalAlignment.Center;
+                    _idleMoon.RenderTransform = new RotateTransform();
+                }
+            }
+            // (Claude's: in the corner at the top, under the eyes standing)
+            if (_claudeMoon != null) Put(_claudeMoon, new Thickness(0, 0, 0, 10), HorizontalAlignment.Center, VerticalAlignment.Bottom);
             UpdateAlarmHint(force: true);
         }
 
@@ -336,6 +381,9 @@ public partial class MainWindow
         // the download icon at the bubble's top end, like the island's (on the left edge the bubble's "left" is at the bottom)
         DlPodIcon.HorizontalAlignment = OnSide && !PlaceRight ? HorizontalAlignment.Right : HorizontalAlignment.Left;
         DlPodIcon.Margin = !OnSide ? new Thickness(22, 0, 0, 0) : PlaceRight ? new Thickness(10, 0, 0, 0) : new Thickness(0, 0, 10, 0);
+        // the arrow and the %: side by side at the top, the arrow above the % in a standing (thin) bubble
+        DlPodPctRow.Orientation = OnSide ? Orientation.Vertical : Orientation.Horizontal;
+        DlPodArrow.Margin = OnSide ? new Thickness(0, 0, 0, 2) : new Thickness(0, 1, 4, 0);
         double r = SidePodThickness / 2;
         ClaudePod.CornerRadius = DownloadPod.CornerRadius = OnSide ? new CornerRadius(0, 0, r, r) : new CornerRadius(17);
         foreach (var pod in new[] { ClaudePod, DownloadPod })
@@ -454,30 +502,11 @@ public partial class MainWindow
         if (!side) NavPill.Height = 26;
         NavPillX.Y = 0;
 
-        // the home cards: a row of 4 at the top, 2 x 2 on a side
-        HomeTab.RowDefinitions.Clear();
-        if (side)
-        {
-            HomeTab.RowDefinitions.Add(new RowDefinition());
-            HomeTab.RowDefinitions.Add(new RowDefinition());
-        }
-        for (int c = 0; c < HomeTab.ColumnDefinitions.Count; c++)
-            HomeTab.ColumnDefinitions[c].Width = side && c >= 2 ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
-        int i = 0;
-        foreach (var card in HomeTab.Children)
-        {
-            if (card is not Button b) continue;
-            _homeCardMargins.TryAdd(b, b.Margin);
-            Grid.SetColumn(b, side ? i % 2 : i);
-            Grid.SetRow(b, side ? i / 2 : 0);
-            b.Margin = side ? new Thickness(i % 2 == 0 ? 0 : 5, i < 2 ? 0 : 5, i % 2 == 0 ? 5 : 0, i < 2 ? 5 : 0) : _homeCardMargins[b];
-            i++;
-        }
-        foreach (var (_, label) in _nav.Values) label.Margin = new Thickness(6, 0, 0, 0);
+        // the home widgets: the 4 x 2 grid (MainWindow.Widgets.cs)
+        ArrangeHomeCards();
+        foreach (var (_, label) in _nav.Values) label.Padding = new Thickness(6, 0, 0, 0);
         Dispatcher.InvokeAsync(() => MoveNavPill(false), System.Windows.Threading.DispatcherPriority.Loaded);
     }
-
-    private readonly System.Collections.Generic.Dictionary<Button, Thickness> _homeCardMargins = new();
 
     /// <summary>On a side the page loses the bottom row of tabs, but the island stays as tall as its column of tabs.</summary>
     private double ExpandedHeight(double topHeight) => !OnSide ? topHeight : Math.Max(RailMinHeight, topHeight - 40);
@@ -522,17 +551,20 @@ public partial class MainWindow
                     page.Margin = new Thickness(page.Margin.Left, page.Margin.Top, page.Margin.Right, 0);
                 }
 
-        // home: the 2 x 2 cards share the height
-        double card = side ? (SidePageHeight - SidePageBottom - 10) / 2 : 112;
-        foreach (var c in new[] { HomeClaudeCard, HomeMusicCard, HomeFocusCard, HomeWeatherCard }) c.Height = card;
+        // home: the widgets' cells are as tall as the page allows
+        LayoutWidgets(animate: false);
 
         // music: a big cover (the lyrics under it, with room for more lines)
-        ExpandedArt.Width = ExpandedArt.Height = side ? 96 : 54;
-        ExpandedArt.CornerRadius = new CornerRadius(side ? 14 : 10);
-        MusicTab.RowDefinitions[0].Height = new GridLength(side ? 106 : 62);
-        LyricCurrent.MaxHeight = side ? 66 : 44;
+        // (3.0: at the top too, the cover as big as on a side, the name and artist bigger; there the lyric keeps one line)
+        ExpandedArt.Width = ExpandedArt.Height = 96;
+        ExpandedArt.CornerRadius = new CornerRadius(14);
+        MusicTab.RowDefinitions[0].Height = new GridLength(106);
+        TitleText.FontSize = 20;
+        ArtistText.FontSize = 14;
+        LyricCurrent.MaxHeight = side ? 66 : 22;
+        if (_musicPoster) SetMusicPoster(true, animate: false); // (a song without lyrics keeps its big cover)
 
-        // focus: the ring big on the left with its buttons under it; the time, then the day's numbers, on the right
+        // focus: the ring on the left (session dots under it), the time and buttons in the middle, today on the right
         _focusRing ??= (FrameworkElement)FocusTab.Children[0];
         _focusMid ??= (Grid)FocusTab.Children[1];
         _focusToday ??= (Grid)FocusTab.Children[2];
@@ -541,59 +573,38 @@ public partial class MainWindow
         var buttons = _focusButtonRow;
         if (buttons == null) return;
         foreach (var f in new FrameworkElement[] { _focusRing, _focusMid, _focusToday, buttons! }) Keep(f);
-        FocusTab.ColumnDefinitions[0].Width = new GridLength(side ? 150 : 100);
-        FocusTab.ColumnDefinitions[2].Width = new GridLength(side ? 0 : 124);
-        if (side)
-        {
-            _focusRing.LayoutTransform = new ScaleTransform(1.35, 1.35);
-            _focusRing.HorizontalAlignment = HorizontalAlignment.Center;
-            _focusRing.VerticalAlignment = VerticalAlignment.Top;
-            _focusRing.Margin = new Thickness(0, 16, 0, 0);
-            if (buttons!.Parent == _focusMid)
-            {
-                _focusMid.Children.Remove(buttons);
-                FocusTab.Children.Add(buttons);
-            }
-            Grid.SetColumn(buttons, 0);
-            Grid.SetRow(buttons, 0);
-            buttons.HorizontalAlignment = HorizontalAlignment.Center;
-            buttons.VerticalAlignment = VerticalAlignment.Bottom;
-            buttons.Margin = new Thickness(0, 0, 0, 14);
-            _focusMid.VerticalAlignment = VerticalAlignment.Top;
-            Grid.SetColumn(_focusToday, 1);
-            _focusToday.VerticalAlignment = VerticalAlignment.Bottom;
-            _focusToday.Margin = new Thickness(2, 0, 10, 8);
-            _focusToday.Height = 118;
-            FocusWeek.Height = 34;
-        }
-        else
-        {
-            if (buttons!.Parent == FocusTab)
-            {
-                FocusTab.Children.Remove(buttons);
-                _focusMid.Children.Add(buttons);
-            }
-            Grid.SetRow(buttons, 4);
-            foreach (var f in new FrameworkElement[] { _focusRing, _focusMid, _focusToday, buttons }) Back(f);
-            _focusToday.Height = double.NaN;
-            FocusWeek.Height = 26;
-        }
+        // (3.0: on a side too the Foco is laid out as at the top - the same page, just taller)
+        FocusTab.ColumnDefinitions[0].Width = new GridLength(100);
+        FocusTab.ColumnDefinitions[2].Width = new GridLength(124);
 
-        // clock: the Timer and the Alarmes pages both showing, one above the other
+        if (buttons!.Parent == FocusTab)
+        {
+            FocusTab.Children.Remove(buttons);
+            _focusMid.Children.Add(buttons);
+        }
+        Grid.SetRow(buttons, 4);
+        foreach (var f in new FrameworkElement[] { _focusRing, _focusMid, _focusToday, buttons }) Back(f);
+        _focusToday.Height = double.NaN;
+        // (3.0: the page is taller: the ring a bit up, with the session dots under it; the middle column centred, no gap)
+        _focusRing.Margin = new Thickness(0, -34, 0, 0);
+        _focusMid.VerticalAlignment = VerticalAlignment.Center;
+        buttons.Margin = new Thickness(0, 12, 0, 0);
+        FocusWeek.Height = 60;
+
+        // clock: the Timer or the Alarmes, one page at a time (as at the top)
         PlaceClockPages(animate: false);
-        // (the little face before the next alarm goes: the Timer's ring just above already has eyes)
         if (_alarmFace != null)
         {
-            _alarmFace.Visibility = side ? Visibility.Collapsed : Visibility.Visible;
-            _alarmNext.Margin = new Thickness(side ? 0 : 9, 0, 0, 0);
+            _alarmFace.Visibility = Visibility.Visible; // (3.0: the same Relógio on a side as at the top)
+            _alarmNext.Margin = new Thickness(9, 0, 0, 0);
         }
-        UpdateHeader(); // (the Relógio's title: plain on a side)
+        UpdateHeader();
         ArrangeAlarmEditor();
 
         ArrangeShelf();
 
         // copied: the list takes the height
-        if (_clipScroller != null) _clipScroller.Height = side ? SidePageHeight - SidePageBottom - (ClipTabHeight - ClipListHeight) : ClipListHeight;
+        if (_clipScroller != null) _clipScroller.Height = (side ? SidePageHeight - SidePageBottom : TopPageHeight) - (ClipTabHeight - ClipListHeight);
 
         OnClaudeChanged(); // (more recent jobs standing, and the week)
     }
@@ -609,8 +620,7 @@ public partial class MainWindow
             var host = (Panel)ClaudeJobsSub.Parent;
             host.Children.Insert(host.Children.IndexOf(ClaudeJobsSub) + 1, _claudeWeek);
         }
-        _claudeWeek.Visibility = OnSide ? Visibility.Visible : Visibility.Collapsed;
-        if (!OnSide) return;
+        _claudeWeek.Visibility = Visibility.Visible; // (3.0: at the top too, there's room)
         _claudeWeek.Children.Clear();
         _claudeWeek.ColumnDefinitions.Clear();
         int[] counts = new int[7];
@@ -648,20 +658,23 @@ public partial class MainWindow
 
     private Grid? _shelfRowHost, _shelfGridHost;
 
+    /// <summary>3.0: false - a row of files on a side too, as at the top (the grid is kept for later).</summary>
+    private const bool ShelfAsGrid = false;
+
     private void ArrangeShelf()
     {
         if (_shelfRowHost == null || _shelfGridHost == null) return;
         var row = (ScrollViewer)_shelfRowHost.Children[0];
         var grid = (ScrollViewer)_shelfGridHost.Children[0];
-        var (from, to) = OnSide ? (row, grid) : (grid, row);
+        var (from, to) = ShelfAsGrid ? (row, grid) : (grid, row);
         if (to.Content == ShelfItems) return;
         bool shown = ShelfScroll.Visibility == Visibility.Visible;
-        from.Content = OnSide ? new Border() : null;
+        from.Content = ShelfAsGrid ? new Border() : null;
         to.Content = ShelfItems;
-        ShelfItems.VerticalAlignment = OnSide ? VerticalAlignment.Top : VerticalAlignment.Center;
-        ShelfItems.HorizontalAlignment = OnSide ? HorizontalAlignment.Left : HorizontalAlignment.Stretch;
-        _shelfRowHost.Visibility = OnSide ? Visibility.Collapsed : Visibility.Visible;
-        _shelfGridHost.Visibility = OnSide ? Visibility.Visible : Visibility.Collapsed;
+        ShelfItems.VerticalAlignment = ShelfAsGrid ? VerticalAlignment.Top : VerticalAlignment.Center;
+        ShelfItems.HorizontalAlignment = ShelfAsGrid ? HorizontalAlignment.Left : HorizontalAlignment.Center;
+        _shelfRowHost.Visibility = ShelfAsGrid ? Visibility.Collapsed : Visibility.Visible;
+        _shelfGridHost.Visibility = ShelfAsGrid ? Visibility.Visible : Visibility.Collapsed;
         ShelfScroll = to;
         ShelfScroll.Visibility = shown ? Visibility.Visible : Visibility.Collapsed;
         if (_shelfSel != null) _shelfSel.Viewer = to;
@@ -670,54 +683,41 @@ public partial class MainWindow
     // ---- the alarm editor, standing: the time big on top, "rings in…" under it, then the name, the days and the
     //      buttons, all in a centred column (at the top: the time on the left, the rest beside it, as it was)
 
-    private TextBlock? _edWhen;
     private bool? _editorArranged;
 
     private void ArrangeAlarmEditor()
     {
-        if (_alarmEditor?.Child is not Grid row || _editorArranged == OnSide) return;
-        _editorArranged = OnSide;
-        bool side = OnSide;
+        if (_alarmEditor?.Child is not Grid row || _editorArranged == false) return;
+        _editorArranged = false;
+        // (3.0: the editor as at the top, on a side too) the time on the left, the rest beside it
         var time = (StackPanel)row.Children[0];
         var right = (StackPanel)row.Children[1];
-        if (_edWhen == null)
-        {
-            _edWhen = new TextBlock { FontSize = 11.5, Foreground = White(0x80), HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, -2, 0, 0) };
-            Grid.SetRow(_edWhen, 1);
-            row.Children.Add(_edWhen);
-        }
         row.ColumnDefinitions.Clear();
         row.RowDefinitions.Clear();
-        if (side)
-            for (int i = 0; i < 3; i++) row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        else
-        {
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            row.ColumnDefinitions.Add(new ColumnDefinition());
-        }
-        _edWhen.Visibility = side ? Visibility.Visible : Visibility.Collapsed;
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition());
         Grid.SetRow(time, 0);
-        Grid.SetRow(right, side ? 2 : 0);
-        Grid.SetColumn(right, side ? 0 : 1);
-        row.HorizontalAlignment = side ? HorizontalAlignment.Center : HorizontalAlignment.Stretch;
-        row.VerticalAlignment = side ? VerticalAlignment.Center : VerticalAlignment.Stretch;
-        time.HorizontalAlignment = side ? HorizontalAlignment.Center : HorizontalAlignment.Left;
-        right.Margin = side ? new Thickness(0, 10, 0, 0) : new Thickness(16, 0, 0, 0);
-        foreach (FrameworkElement part in right.Children) part.HorizontalAlignment = side ? HorizontalAlignment.Center : HorizontalAlignment.Left;
+        Grid.SetRow(right, 0);
+        Grid.SetColumn(right, 1);
+        row.HorizontalAlignment = HorizontalAlignment.Stretch;
+        row.VerticalAlignment = VerticalAlignment.Stretch;
+        time.HorizontalAlignment = HorizontalAlignment.Left;
+        right.Margin = new Thickness(16, 0, 0, 0);
+        foreach (FrameworkElement part in right.Children) part.HorizontalAlignment = HorizontalAlignment.Left;
         // bigger: the time, the name field, the days (easy to click)
         foreach (var reel in new[] { _edHourText, _edMinuteText })
         {
-            reel.FontSize = side ? 56 : 44;
-            reel.Width = side ? 72 : 58;
+            reel.FontSize = 44;
+            reel.Width = 58;
         }
-        ((TextBlock)time.Children[1]).FontSize = side ? 50 : 40;
-        if (_edName.Parent is FrameworkElement nameGrid) nameGrid.Width = side ? 240 : 132;
+        ((TextBlock)time.Children[1]).FontSize = 40;
+        if (_edName.Parent is FrameworkElement nameGrid) nameGrid.Width = 132;
         foreach (var chip in _edDayChips)
         {
-            chip.Width = chip.Height = side ? 26 : 18;
-            chip.CornerRadius = new CornerRadius(side ? 13 : 9);
-            chip.Margin = new Thickness(side ? 3 : 0, 0, 3, 0);
-            ((TextBlock)chip.Child).FontSize = side ? 11 : 9.5;
+            chip.Width = chip.Height = 18;
+            chip.CornerRadius = new CornerRadius(9);
+            chip.Margin = new Thickness(0, 0, 3, 0);
+            ((TextBlock)chip.Child).FontSize = 9.5;
         }
         UpdateEditorTexts();
     }

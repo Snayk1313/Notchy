@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -72,6 +72,12 @@ public sealed class NotificationService
 
     public async void Start()
     {
+#if DEBUG
+        // (tests only: the list as it was before the restart, while the file that asks for it is there)
+        foreach (var kept in NoticeTestKeep.Load()) History.Insert(0, kept);
+        if (History.Count > 0) HistoryChanged?.Invoke();
+        HistoryChanged += () => NoticeTestKeep.SaveSoon(History);
+#endif
         try
         {
             var l = UserNotificationListener.Current;
@@ -105,8 +111,14 @@ public sealed class NotificationService
             if (!_primed)
             {
                 _primed = true;
-                foreach (var n in list.OrderBy(n => n.CreationTime).TakeLast(15))
+                LoadCleared(list.Select(n => n.Id));
+                // (not the ones cleared in Notchy before: they're still in Windows' notification center, but gone from here)
+                foreach (var n in list.Where(n => !_cleared.Contains(n.Id)).OrderBy(n => n.CreationTime).TakeLast(15))
+                {
+                    if (History.Any(h => h.Id == n.Id)) continue; // (there already: kept for a test)
                     if (await ToNoticeAsync(n, avatar: true) is { } old) History.Insert(0, old); // (with the photos, like when they arrived)
+                }
+                History.Sort((a, b) => b.Time.CompareTo(a.Time));
                 HistoryChanged?.Invoke();
                 return;
             }
@@ -137,10 +149,12 @@ public sealed class NotificationService
         HistoryChanged?.Invoke();
     }
 
-    /// <summary>Takes these out of the history (an app's, or one swiped away).</summary>
+    /// <summary>Takes these out of the history (an app's, or one swiped away); they stay out when Notchy starts again.</summary>
     public void Remove(ICollection<Notice> gone)
     {
         History.RemoveAll(gone.Contains);
+        foreach (var n in gone) if (FromWindows(n)) _cleared.Add(n.Id);
+        SaveCleared();
         HistoryChanged?.Invoke();
     }
 
@@ -148,10 +162,48 @@ public sealed class NotificationService
     public void Restore(IEnumerable<Notice> back)
     {
         foreach (var n in back)
+        {
             if (!History.Contains(n)) History.Add(n);
+            if (FromWindows(n)) _cleared.Remove(n.Id);
+        }
+        SaveCleared();
         History.Sort((a, b) => b.Time.CompareTo(a.Time));
         if (History.Count > 60) History.RemoveRange(60, History.Count - 60);
         HistoryChanged?.Invoke();
+    }
+
+    // ---- cleared in Notchy: they stay cleared ------------------------------------------
+
+    /// <summary>
+    /// Windows' ids of the notifications cleared in Notchy. Windows keeps them in its notification center, and on the
+    /// next start Notchy would read them back into the history; this list (in its own small file, never in the settings)
+    /// keeps them out. Only ids Windows still has are kept, so it never grows past what the center holds.
+    /// </summary>
+    private readonly HashSet<uint> _cleared = new();
+    private static string ClearedPath => Path.Combine(AppSettings.Folder, "notifications-cleared.json");
+
+    /// <summary>One of Windows' notifications (not Notchy's own card, the calendar's or a tray app's, which have no id there).</summary>
+    private static bool FromWindows(Notice n) => n.Id != 0 && n.Local == null && n.CalendarType == null;
+
+    private void LoadCleared(IEnumerable<uint> inWindows)
+    {
+        if (!SafeFile.TryRead(ClearedPath, out List<uint>? saved) || saved == null) return;
+        var still = inWindows.ToHashSet();
+        foreach (uint id in saved) if (still.Contains(id)) _cleared.Add(id);
+        if (_cleared.Count != saved.Count) SaveCleared(); // (the ones Windows has let go of, forgotten)
+    }
+
+    private void SaveCleared()
+    {
+        if (App.IsSnapshot) return; // (tests clear made-up ones: never on disk)
+        try
+        {
+            SafeFile.Write(ClearedPath, System.Text.Json.JsonSerializer.Serialize(_cleared.ToList()));
+        }
+        catch (Exception ex)
+        {
+            App.Log(ex);
+        }
     }
 
     // ---- tray apps during "Do not disturb" ----------------------------------------------
@@ -216,13 +268,17 @@ public sealed class NotificationService
         appId.Contains("Notchy", StringComparison.OrdinalIgnoreCase);
 
 #if DEBUG
+    internal int SeenCount => _seen.Count;
+
     /// <summary>Test: a real Windows notification. It goes out as Snipping Tool's because Windows only shows notifications from apps it knows.</summary>
     public void SendTest()
     {
         var xml = Windows.UI.Notifications.ToastNotificationManager.GetTemplateContent(Windows.UI.Notifications.ToastTemplateType.ToastText02);
         var lines = xml.GetElementsByTagName("text");
-        lines[0].AppendChild(xml.CreateTextNode("Teste do Notchy"));
-        lines[1].AppendChild(xml.CreateTextNode("Notificação de teste"));
+        // (long on purpose: it doesn't fit on one line, so it opens under the mouse and in the list)
+        lines[0].AppendChild(xml.CreateTextNode("Teste do Notchy: uma notificação com um título bem comprido"));
+        lines[1].AppendChild(xml.CreateTextNode("Esta é uma notificação de teste com bastante texto, para ver como ela cresce quando o mouse para em cima dela. "
+            + "Ela tem várias frases de propósito, assim não cabe em uma linha só e mostra tudo quando abre. Na lista de notificações, um clique também abre o texto inteiro."));
         Windows.UI.Notifications.ToastNotificationManager
             .CreateToastNotifier("Microsoft.ScreenSketch_8wekyb3d8bbwe!App")
             .Show(new Windows.UI.Notifications.ToastNotification(xml));
@@ -340,7 +396,8 @@ public sealed class NotificationService
         {
             cmd.CommandText = "SELECT Payload FROM Notification WHERE Id = $id";
             cmd.Parameters.AddWithValue("$id", (long)id);
-            if (cmd.ExecuteScalar() is { } p) return AsText(p);
+            // (a row with no content, Telegram's: DBNull, not a payload)
+            if (cmd.ExecuteScalar() is { } p and not DBNull) return AsText(p);
         }
         using (var cmd = con.CreateCommand())
         {
@@ -405,7 +462,7 @@ public sealed class NotificationService
             var bmp = new BitmapImage();
             bmp.BeginInit();
             bmp.StreamSource = new MemoryStream(bytes);
-            bmp.DecodePixelWidth = 96;
+            bmp.DecodePixelWidth = 192;
             bmp.CacheOption = BitmapCacheOption.OnLoad;
             bmp.EndInit();
             bmp.Freeze();

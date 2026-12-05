@@ -46,7 +46,7 @@ public static class SoundService
     /// <summary>Call once at startup so the first sound has no delay.</summary>
     public static void Warmup() => EnsureReady();
 
-    /// <summary>True while you focus with "Não perturbe" on: only the end-of-focus sound plays.</summary>
+    /// <summary>True while you focus with "Não perturbe" on: no notification or Claude sounds (UI sounds still play).</summary>
     public static bool Hushed { get; set; }
 
     public static void Play(Sfx sfx)
@@ -59,7 +59,8 @@ public static class SoundService
             return;
         }
         if (!st.SoundsEnabled) return;
-        if (Hushed && sfx != Sfx.FocusEnd) return;
+        // (focus hushes the alerts that come to you; your own clicks and the island opening still sound)
+        if (Hushed && sfx is Sfx.Notice or Sfx.Done or Sfx.Attention) return;
         bool allowed = sfx switch
         {
             Sfx.Expand or Sfx.Collapse or Sfx.Hello or Sfx.Wave => st.SoundOpenClose,

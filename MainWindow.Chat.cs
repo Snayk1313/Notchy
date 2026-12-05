@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -13,6 +13,7 @@ using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
+using System.Windows.Threading;
 
 namespace Notchy;
 
@@ -47,9 +48,25 @@ public partial class MainWindow
     private TextBlock _chatTitle = null!, _chatSub = null!;
     private TextBox _chatInput = null!;
     private TextBlock _chatPlaceholder = null!;
-    private TextBlock _answerLabel = null!, _answerText = null!, _thinking = null!;
+    private TextBlock _answerLabel = null!, _answerText = null!;
+    // thinking: the start screen's big eyes stay, with a pool of light under them, until the first word comes
+    private Grid _thinkingView = null!;
+    private TextBlock _thinkingHint = null!;
+    private Ellipse _thinkPool = null!;
+    private bool _thinkingOn;
+    private readonly TranslateTransform _thinkLook = new(), _thinkRise = new();
+    private readonly ScaleTransform _thinkShrink = new(1, 1), _thinkPoolScale = new(1, 1);
     private ScrollViewer _answerScroll = null!;
-    private Button _copyButton = null!, _replaceButton = null!;
+    private Button _copyButton = null!, _replaceButton = null!, _settingsButton = null!, _retryButton = null!;
+    private Button _ctxClear = null!,_newChatButton = null!, _sendButton = null!;
+    // the answer's header: the context card, shrunk to one line (variant B)
+    private Border _ansCard = null!, _ansThumb = null!;
+    private TextBlock _ansIcon = null!, _ansText = null!;
+    private readonly TranslateTransform _ansCardMove = new();
+    private StackPanel _errorPanel = null!;
+    private TextBlock _errTitle = null!, _errSub = null!;
+    private string _lastQuestion = "";
+    private bool _sendDimmed = true;
     private FrameworkElement _bigEyes = null!;
     private readonly ScaleTransform _bigEyesScale = new(1, 1);
     private Window? _ghost;
@@ -145,7 +162,7 @@ public partial class MainWindow
         var texts = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 6, 0) };
         texts.Children.Add(_ctxLabel);
         texts.Children.Add(_ctxPreview);
-        var clear = new Button { Style = (Style)FindResource("IconButton"), Content = G(0xE711), FontSize = 10, Padding = new Thickness(7), VerticalAlignment = VerticalAlignment.Center };
+        var clear = _ctxClear = new Button { Style = (Style)FindResource("IconButton"), Content = G(0xE711), FontSize = 10, Padding = new Thickness(7), VerticalAlignment = VerticalAlignment.Center };
         clear.Click += (_, _) => ClearContext();
         var cardGrid = new Grid();
         cardGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -174,26 +191,27 @@ public partial class MainWindow
 
         // quick actions
         var chips = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 10, 0, 0) };
-        chips.Children.Add(Chip("explain", 0xE82F, Color.FromRgb(0x6C, 0xC6, 0xFF)));
-        chips.Children.Add(Chip("spelling", 0xE8FB, Color.FromRgb(0x5E, 0xD6, 0x7D)));
-        chips.Children.Add(Chip("translate", 0xE774, Color.FromRgb(0x4F, 0xD8, 0xE8)));
-        chips.Children.Add(Chip("summarize", 0xE8FD, Color.FromRgb(0xC4, 0x9B, 0xFF)));
-        chips.Children.Add(Chip("lens", 0xE8B3, ChatColor));
+        chips.Children.Add(Chip("explain", 0xE82F));
+        chips.Children.Add(Chip("spelling", 0xE8FB));
+        chips.Children.Add(Chip("translate", 0xE774));
+        chips.Children.Add(Chip("summarize", 0xE8FD));
+        chips.Children.Add(Chip("lens", 0xE8B3));
         _idleView.Children.Add(chips);
     }
 
-    private Button Chip(string action, int glyph, Color color)
+    private Button Chip(string action, int glyph)
     {
-        var icon = new TextBlock { Text = G(glyph), FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 13, Foreground = new SolidColorBrush(color), VerticalAlignment = VerticalAlignment.Center };
+        // (white: the other features' colours belong to them; the Chat's amber is in the eyes)
+        var icon = new TextBlock { Text = G(glyph), FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 13, Foreground = new SolidColorBrush(Color.FromArgb(0xD9, 255, 255, 255)), VerticalAlignment = VerticalAlignment.Center };
         var label = new TextBlock { FontFamily = (FontFamily)FindResource("UiFont"), FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, Margin = new Thickness(7, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
         _chipLabels[action] = label;
         var content = new StackPanel { Orientation = Orientation.Horizontal };
         content.Children.Add(icon);
         content.Children.Add(label);
-        GlowUnder(icon, color, true, 8, 0.6);
         var b = new Button { Style = (Style)FindResource("PillButton"), Content = content, Padding = new Thickness(11, 6, 12, 6), Margin = new Thickness(3) };
         // Grab the selection the moment the button goes down, before anything can move the focus.
-        if (action != "lens") b.PreviewMouseLeftButtonDown += (_, _) => BeginSelectionCapture(action);
+        // (not with text typed in the box: that is what the button acts on, and the other app gets no Ctrl+C)
+        if (action != "lens") b.PreviewMouseLeftButtonDown += (_, _) => { if (_chatInput.Text.Trim().Length == 0) BeginSelectionCapture(action); else _pendingSelection = null; };
         b.Click += (_, _) =>
         {
             if (action == "lens") _ = LensCaptureAsync();
@@ -209,32 +227,88 @@ public partial class MainWindow
         _answerView.RowDefinitions.Add(new RowDefinition());
         _answerView.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-        var header = new Grid { Margin = new Thickness(0, 2, 0, 6) };
-        _answerLabel = new TextBlock { FontSize = 11, Foreground = new SolidColorBrush(Color.FromArgb(0x99, 255, 255, 255)), TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 70, 0) };
-        var newChat = new Button { Style = (Style)FindResource("IconButton"), Content = G(0xE711), FontSize = 10, Padding = new Thickness(7), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
-        newChat.Click += (_, _) => NewChat();
-        header.Children.Add(_answerLabel);
-        header.Children.Add(newChat);
+        // header: the context card from the start screen, shrunk to one line, and "new conversation"
+        var header = new Grid { Margin = new Thickness(0, 2, 0, 0) };
+        _ansThumb = new Border { Width = 20, Height = 20, CornerRadius = new CornerRadius(5), Visibility = Visibility.Collapsed, VerticalAlignment = VerticalAlignment.Center };
+        _ansIcon = new TextBlock { FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 12, Foreground = new SolidColorBrush(ChatColor), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 0, 0, 0) };
+        _ansText = new TextBlock { FontSize = 12, Foreground = Brushes.White, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
+        // (no X here: once answered, taking the text away left the answer in place and the card empty; + starts over)
+        var ansGrid = new Grid();
+        ansGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        ansGrid.ColumnDefinitions.Add(new ColumnDefinition());
+        var ansLead = new Grid();
+        ansLead.Children.Add(_ansThumb);
+        ansLead.Children.Add(_ansIcon);
+        ansGrid.Children.Add(ansLead);
+        Grid.SetColumn(_ansText, 1);
+        ansGrid.Children.Add(_ansText);
+        _ansCard = new Border
+        {
+            CornerRadius = new CornerRadius(12),
+            Background = new SolidColorBrush(Color.FromArgb(0x1A, 255, 255, 255)),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(0x30, ChatColor.R, ChatColor.G, ChatColor.B)),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(6, 2, 10, 2),
+            MinHeight = 28,
+            Margin = new Thickness(0, 0, 36, 0),
+            RenderTransform = _ansCardMove,
+            Child = ansGrid
+        };
+        _newChatButton = new Button { Style = (Style)FindResource("IconButton"), Content = G(0xE710), FontSize = 11, Padding = new Thickness(7), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+        _newChatButton.Click += (_, _) => NewChat();
+        header.Children.Add(_ansCard);
+        header.Children.Add(_newChatButton);
         _answerView.Children.Add(header);
 
-        _thinking = new TextBlock { FontSize = 13, Foreground = new SolidColorBrush(ChatColor), FontWeight = FontWeights.SemiBold };
-        _thinking.BeginAnimation(OpacityProperty, new DoubleAnimation(1, 0.35, TimeSpan.FromSeconds(0.7)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever });
+        _answerLabel = new TextBlock { FontSize = 11, Foreground = new SolidColorBrush(Color.FromArgb(0x99, 255, 255, 255)), TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 7, 0, 2) };
+        BuildThinkingView();
         _answerText = new TextBlock { FontSize = 13, Foreground = Brushes.White, TextWrapping = TextWrapping.Wrap, LineHeight = 19 };
+
+        // an error: what went wrong in white, the way out in the buttons below (the eyes are already sad)
+        _errTitle = new TextBlock { FontSize = 13, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, TextWrapping = TextWrapping.Wrap, LineHeight = 19 };
+        _errSub = new TextBlock { FontSize = 12, Foreground = new SolidColorBrush(Color.FromArgb(0x99, 255, 255, 255)), TextWrapping = TextWrapping.Wrap, LineHeight = 17, Margin = new Thickness(0, 2, 0, 0) };
+        var errTexts = new StackPanel();
+        errTexts.Children.Add(_errTitle);
+        errTexts.Children.Add(_errSub);
+        var errIcon = new TextBlock { Text = G(0xE783), FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 14, Foreground = new SolidColorBrush(Color.FromRgb(0xFF, 0x6B, 0x6B)), Margin = new Thickness(0, 3, 8, 0) };
+        var errGrid = new Grid();
+        errGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        errGrid.ColumnDefinitions.Add(new ColumnDefinition());
+        errGrid.Children.Add(errIcon);
+        Grid.SetColumn(errTexts, 1);
+        errGrid.Children.Add(errTexts);
+        _errorPanel = new StackPanel { Visibility = Visibility.Collapsed, Margin = new Thickness(0, 4, 0, 0) };
+        _errorPanel.Children.Add(errGrid);
+
         var answerStack = new StackPanel();
-        answerStack.Children.Add(_thinking);
+        answerStack.Children.Add(_answerLabel);
+        answerStack.Children.Add(_thinkingView);
         answerStack.Children.Add(_answerText);
+        answerStack.Children.Add(_errorPanel);
         var answerHost = Scroller(answerStack);
         _answerScroll = (ScrollViewer)answerHost.Children[0];
+        // (rises with the card: alone, the card slid over "Corrigir ortografia" under it)
+        answerHost.RenderTransform = _ansCardMove;
         Grid.SetRow(answerHost, 1);
         _answerView.Children.Add(answerHost);
 
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
+        // Copy keeps the conversation: the button says "Copiado!" for a moment, and you can still ask more
         _copyButton = SmallPill(0xE8C8, "chat.copy", async () =>
         {
             try { Clipboard.SetText(_answer); } catch { }
-            FlashLabel(Loc.T("chat.copied"));
             Happy();
-            await BackToChatHomeAsync();
+            var parts = ((StackPanel)_copyButton.Content).Children;
+            var icon = (TextBlock)parts[0];
+            var label = (TextBlock)parts[1];
+            icon.Text = G(0xE73E);
+            label.Text = Loc.T("chat.copied");
+            icon.Foreground = label.Foreground = new SolidColorBrush(ChatColor);
+            await Task.Delay(1600);
+            icon.Text = G(0xE8C8);
+            label.Text = Loc.T("chat.copy");
+            icon.ClearValue(TextBlock.ForegroundProperty);
+            label.ClearValue(TextBlock.ForegroundProperty);
         });
         _replaceButton = SmallPill(0xE8AB, "chat.replace", async () =>
         {
@@ -246,12 +320,129 @@ public partial class MainWindow
             Happy();
             await BackToChatHomeAsync();
         });
-        _copyButton.Visibility = Visibility.Collapsed;
-        _replaceButton.Visibility = Visibility.Collapsed;
-        buttons.Children.Add(_copyButton);
-        buttons.Children.Add(_replaceButton);
+        _settingsButton = SmallPill(0xE713, "chat.settings", () => App.OpenSettings("chat"));
+        _settingsButton.Background = new SolidColorBrush(ChatColor);
+        _settingsButton.Foreground = new SolidColorBrush(Color.FromRgb(0x14, 0x0E, 0x1E));
+        _retryButton = SmallPill(0xE72C, "chat.retry", RetryChat);
+        foreach (var b in new[] { _copyButton, _replaceButton, _settingsButton, _retryButton })
+        {
+            b.Visibility = Visibility.Collapsed;
+            buttons.Children.Add(b);
+        }
         Grid.SetRow(buttons, 2);
         _answerView.Children.Add(buttons);
+    }
+
+    private void BuildThinkingView()
+    {
+        // the same big eyes as the start screen, squinting a little ("hmm..."), looking up and drifting to the side
+        var eyes = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 28, 0, 0), RenderTransform = _thinkLook };
+        for (int i = 0; i < 2; i++)
+            eyes.Children.Add(new Ellipse
+            {
+                Width = 22,
+                Height = 14,
+                Margin = new Thickness(7, 0, 7, 0),
+                Fill = new SolidColorBrush(Color.FromRgb(0xFF, 0xA5, 0x3D)),
+                RenderTransformOrigin = new Point(0.5, 0.5),
+                RenderTransform = new TransformGroup { Children = { new ScaleTransform(1, 0.72), _blink } }
+            });
+        eyes.Effect = new DropShadowEffect { ShadowDepth = 0, BlurRadius = 14, Opacity = 0.9, Color = Color.FromRgb(0xFF, 0x96, 0x2E) };
+
+        var pool = new RadialGradientBrush(Color.FromArgb(0x3A, ChatColor.R, ChatColor.G, ChatColor.B), Color.FromArgb(0, ChatColor.R, ChatColor.G, ChatColor.B));
+        _thinkPool = new Ellipse { Width = 130, Height = 38, Fill = pool, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 34, 0, 0), RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = _thinkPoolScale };
+        _thinkingHint = new TextBlock { FontSize = 11, Foreground = new SolidColorBrush(Color.FromArgb(0x77, 255, 255, 255)), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 60, 0, 0) };
+
+        _thinkingView = new Grid
+        {
+            Height = 78,
+            Visibility = Visibility.Collapsed,
+            RenderTransformOrigin = new Point(0.5, 0.3),
+            RenderTransform = new TransformGroup { Children = { _thinkShrink, _thinkRise } }
+        };
+        _thinkingView.Children.Add(_thinkPool);
+        _thinkingView.Children.Add(eyes);
+        _thinkingView.Children.Add(_thinkingHint);
+    }
+
+    /// <summary>
+    /// On: the big eyes think in the answer's place (and the header's small pair steps aside: one pair at a time).
+    /// Off: they shrink and rise toward the header, where the small pair comes back.
+    /// </summary>
+    private void SetThinking(bool on)
+    {
+        if (on)
+        {
+            _thinkingOn = true;
+            _thinkingHint.Text = Loc.T("chat.thinking");
+            foreach (var p in new[] { ScaleTransform.ScaleXProperty, ScaleTransform.ScaleYProperty }) _thinkShrink.BeginAnimation(p, null);
+            _thinkRise.BeginAnimation(TranslateTransform.YProperty, null);
+            _thinkingView.BeginAnimation(OpacityProperty, null);
+            _thinkingView.Opacity = 1;
+            _thinkingView.Visibility = Visibility.Visible;
+            var slow = new SineEase { EasingMode = EasingMode.EaseInOut };
+            _thinkLook.Y = -3;
+            _thinkLook.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(1, 6, TimeSpan.FromSeconds(1.2)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = slow });
+            _thinkPool.BeginAnimation(OpacityProperty, new DoubleAnimation(0.5, 1, TimeSpan.FromSeconds(1.1)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = slow });
+            foreach (var p in new[] { ScaleTransform.ScaleXProperty, ScaleTransform.ScaleYProperty })
+                _thinkPoolScale.BeginAnimation(p, new DoubleAnimation(0.85, 1.1, TimeSpan.FromSeconds(1.1)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = slow });
+            return;
+        }
+        if (!_thinkingOn) return;
+        _thinkingOn = false;
+        void Stop()
+        {
+            _thinkingView.Visibility = Visibility.Collapsed;
+            _thinkLook.BeginAnimation(TranslateTransform.XProperty, null);
+            _thinkPool.BeginAnimation(OpacityProperty, null);
+            foreach (var p in new[] { ScaleTransform.ScaleXProperty, ScaleTransform.ScaleYProperty }) _thinkPoolScale.BeginAnimation(p, null);
+        }
+        if (!IsLoaded || S.SpeedFactor <= 0 || _state != IslandState.Expanded || _chatView != ChatView.Answer)
+        {
+            Stop();
+            return;
+        }
+        // shrink and rise toward the header, fading as the small pair grows back up there
+        var ease = new CubicEase { EasingMode = EasingMode.EaseInOut };
+        var d = TimeSpan.FromMilliseconds(Dur(340));
+        foreach (var p in new[] { ScaleTransform.ScaleXProperty, ScaleTransform.ScaleYProperty })
+            _thinkShrink.BeginAnimation(p, new DoubleAnimation(0.3, d) { EasingFunction = ease });
+        _thinkRise.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(-90, d) { EasingFunction = ease });
+        var fade = new DoubleAnimation(0, d) { EasingFunction = ease };
+        fade.Completed += (_, _) => { if (!_thinkingOn) Stop(); };
+        _thinkingView.BeginAnimation(OpacityProperty, fade);
+    }
+
+    private readonly IslandOutline _chatOutline = new();
+    private double _chatLightOpacity;
+
+    /// <summary>Every frame: while Notchy Chat thinks, the island's outline breathes in amber (unless another light is on).</summary>
+    private void UpdateChatLight()
+    {
+        bool otherLight = ClaudeLight.Visibility == Visibility.Visible || TransferLight.Visibility == Visibility.Visible || FocusLight.Visibility == Visibility.Visible;
+        bool show = _thinkingOn && _chatView == ChatView.Answer && _tab == Tab.Chat && _state == IslandState.Expanded &&
+                    !otherLight && !_introActive && !_islandMorphing && !IslandLightsOff;
+        double k = Ease(Math.Clamp(0.14 / Math.Max(0.3, S.SpeedFactor), 0.05, 0.5));
+        _chatLightOpacity += ((show ? 1 : 0) - _chatLightOpacity) * k;
+        if (IslandLightsOff || otherLight) _chatLightOpacity = 0;
+        if (_chatLightOpacity < 0.01 && !show)
+        {
+            if (ChatLight.Visibility == Visibility.Visible) ChatLight.Visibility = Visibility.Collapsed;
+            return;
+        }
+        ChatLight.Visibility = Visibility.Visible;
+        double W = Island.ActualWidth, H = Island.ActualHeight - _topHidden;
+        if (W < 2 || H < 2) return;
+        if (_chatOutline.Build(W, H, _topHidden, OutlineTurn))
+        {
+            ChatLight.Width = W;
+            ChatLight.Height = H + _topHidden;
+            ChatLight.Data = _chatOutline.Segment(0, _chatOutline.Length);
+        }
+        ChatLight.Margin = Island.Margin;
+        ChatLight.RenderTransform = Island.RenderTransform;
+        double breath = 0.25 + 0.75 * (0.5 + 0.5 * Math.Sin(AnimNow * Math.PI * 2 / 2.2));
+        ChatLight.Opacity = _chatLightOpacity * breath;
     }
 
     private Button SmallPill(int glyph, string key, Action action)
@@ -281,7 +472,17 @@ public partial class MainWindow
             FocusVisualStyle = null
         };
         _chatPlaceholder = new TextBlock { FontSize = 13, Foreground = new SolidColorBrush(Color.FromArgb(0x77, 255, 255, 255)), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(16, 0, 0, 0), IsHitTestVisible = false };
-        _chatInput.TextChanged += (_, _) => _chatPlaceholder.Visibility = _chatInput.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        _chatInput.TextChanged += (_, _) =>
+        {
+            bool empty = _chatInput.Text.Length == 0;
+            _chatPlaceholder.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
+            // the white send button only lights up when there is something to send (it was the brightest thing on the page)
+            if (empty != _sendDimmed)
+            {
+                _sendDimmed = empty;
+                _sendButton.BeginAnimation(OpacityProperty, new DoubleAnimation(empty ? 0.35 : 1, TimeSpan.FromMilliseconds(Dur(180))));
+            }
+        };
         _chatInput.PreviewMouseLeftButtonDown += (_, _) => FocusChatInput();
         _chatInput.KeyDown += (_, e) =>
         {
@@ -298,8 +499,9 @@ public partial class MainWindow
             }
         };
 
-        var send = new Button { Style = (Style)FindResource("CircleButton"), Width = 30, Height = 30, FontSize = 12, Content = G(0xE74A), FontFamily = (FontFamily)FindResource("IconFont"), Margin = new Thickness(0, 0, 5, 0), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+        var send = _sendButton = new Button { Style = (Style)FindResource("CircleButton"), Width = 30, Height = 30, FontSize = 12, Content = G(0xE74A), FontFamily = (FontFamily)FindResource("IconFont"), Margin = new Thickness(0, 0, 5, 0), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
         send.Click += (_, _) => SendTyped();
+        send.Opacity = 0.35;
 
         var grid = new Grid();
         grid.ColumnDefinitions.Add(new ColumnDefinition());
@@ -326,12 +528,22 @@ public partial class MainWindow
         if (_chatTitle == null) return;
         _chatTitle.Text = Loc.T("chat.title");
         if (!_chatSubFlashing) _chatSub.Text = Loc.T("chat.sub");
-        _chatPlaceholder.Text = Loc.T("chat.placeholder");
+        UpdatePlaceholder();
         foreach (var (key, label) in _chipLabels) label.Text = Loc.T("chat.a." + key);
-        foreach (var b in new[] { _copyButton, _replaceButton })
+        foreach (var b in new[] { _copyButton, _replaceButton, _settingsButton, _retryButton })
             if (b.Tag is TextBlock tb && tb.Tag is string k) tb.Text = Loc.T(k);
+        // icon-only buttons: a tip for the mouse, a name for screen readers
+        foreach (var (b, key) in new[] { (_ctxClear, "chat.clearctx"),(_newChatButton, "chat.new"), (_sendButton, "chat.send") })
+        {
+            b.ToolTip = Loc.T(key);
+            System.Windows.Automation.AutomationProperties.SetName(b, Loc.T(key));
+        }
         UpdateContextCard();
     }
+
+    /// <summary>"Pergunte ao Notchy…" to start, "Pergunte mais…" under an answer.</summary>
+    private void UpdatePlaceholder() =>
+        _chatPlaceholder.Text = Loc.T(_chatView == ChatView.Answer && _hasConversation ? "chat.placeholder.more" : "chat.placeholder");
 
     // =====================================================================================
     // view state
@@ -343,8 +555,16 @@ public partial class MainWindow
         var hide = _chatView == ChatView.Answer ? (UIElement)_idleView : _answerView;
         hide.Visibility = Visibility.Collapsed;
         show.Visibility = Visibility.Visible;
-        ChatTab.Height = ChatContentHeight - 0;
+        ChatTab.Height = TabHeight(Tab.Chat) - 76;
+        UpdatePlaceholder();
         if (animate) SlideIn((FrameworkElement)show);
+        if (animate && _chatView == ChatView.Answer && HasContext)
+        {
+            // the card rises from where it sat on the start screen (under the big eyes) to the top
+            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            var d = TimeSpan.FromMilliseconds(Dur(420));
+            _ansCardMove.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(36, 0, d) { EasingFunction = ease });
+        }
         if (_state == IslandState.Expanded && _tab == Tab.Chat)
             AnimateIslandSize(TargetSize(IslandState.Expanded), bigMove: false);
     }
@@ -397,6 +617,7 @@ public partial class MainWindow
 
     private void SetContext(CapturedText text)
     {
+        _ctxJustDropped = false;
         _ctxText = text;
         _ctxImage = null;
         _ctxChangedSinceAnswer = true;
@@ -406,6 +627,7 @@ public partial class MainWindow
 
     private void SetContextImage(string file)
     {
+        _ctxJustDropped = false;
         _ctxImage = file;
         _ctxText = null;
         _ctxChangedSinceAnswer = true;
@@ -418,7 +640,40 @@ public partial class MainWindow
         _ctxText = null;
         _ctxImage = null;
         UpdateContextCard();
+        UpdateAnswerHeader();
         UpdateChatView(animate: false);
+    }
+
+    /// <summary>
+    /// The answer's header: the card shows what Notchy is looking at (or, with nothing, your question), and the line
+    /// under it the action used, or your question when the card shows the context.
+    /// </summary>
+    private void UpdateAnswerHeader()
+    {
+        if (_ansCard == null) return;
+        bool ask = _lastAction == "ask";
+        _ansText.Inlines.Clear();
+        if (_ctxImage != null)
+        {
+            _ansIcon.Visibility = Visibility.Collapsed;
+            _ansThumb.Visibility = Visibility.Visible;
+            _ansThumb.Background = _ctxThumb.Background;
+            _ansText.Inlines.Add(new Run(Loc.T("chat.ctx.image")));
+        }
+        else
+        {
+            _ansThumb.Visibility = Visibility.Collapsed;
+            _ansIcon.Visibility = Visibility.Visible;
+            _ansIcon.Text = G(_ctxText == null ? 0xE8BD : _ctxText.FromSelection ? 0xE8E9 : 0xE8A5);
+            if (_ctxText != null && !string.IsNullOrWhiteSpace(_ctxText.App))
+                _ansText.Inlines.Add(new Run(_ctxText.App + " · ") { Foreground = new SolidColorBrush(Color.FromArgb(0x99, 255, 255, 255)) });
+            string body = _ctxText != null ? Regex.Replace(_ctxText.Text.Length > 300 ? _ctxText.Text[..300] : _ctxText.Text, @"\s+", " ") : _lastQuestion;
+            if (body.Length > 0 && char.IsHighSurrogate(body[^1])) body = body[..^1];
+            AddEmojiText(_ansText.Inlines, body, _ansText.FontSize, words => new Run(words));
+        }
+        string label = _lastAction.Length == 0 ? "" : !ask ? Loc.T("chat.a." + _lastAction) : HasContext ? _lastQuestion : "";
+        _answerLabel.Text = label;
+        _answerLabel.Visibility = label.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void UpdateContextCard()
@@ -426,6 +681,12 @@ public partial class MainWindow
         if (_ctxCard == null) return;
         bool has = HasContext;
         _ctxCard.Visibility = has ? Visibility.Visible : Visibility.Collapsed;
+        // (3.0: the card takes the title's place, so the page stays the empty Chat's height)
+        _chatTitle.Visibility = _chatSub.Visibility = has ? Visibility.Collapsed : Visibility.Visible;
+        // the card is a bit taller than the title it replaces: the eyes' room and the gap above the card shrink, so both rows
+        // of actions still sit above the question box (they were cut by it)
+        _bigEyes.Height = has ? 30 : 42;
+        _ctxCard.Margin = new Thickness(0, has ? 2 : 9, 0, 0);
         if (!has) return;
 
         if (_ctxImage != null)
@@ -437,7 +698,7 @@ public partial class MainWindow
                 var bmp = new BitmapImage();
                 bmp.BeginInit();
                 bmp.CacheOption = BitmapCacheOption.OnLoad;
-                bmp.DecodePixelWidth = 80;
+                bmp.DecodePixelWidth = 240;
                 bmp.UriSource = new Uri(_ctxImage);
                 bmp.EndInit();
                 _ctxThumb.Background = new ImageBrush(bmp) { Stretch = Stretch.UniformToFill };
@@ -447,7 +708,7 @@ public partial class MainWindow
                 _ctxThumb.Background = new SolidColorBrush(Color.FromArgb(0x30, 255, 255, 255));
             }
             _ctxLabel.Text = Loc.T("chat.ctx.image");
-            _ctxPreview.Text = Loc.T("chat.ctx.imagehint");
+            SetEmojiText(_ctxPreview, Loc.T("chat.ctx.imagehint"));
         }
         else if (_ctxText != null)
         {
@@ -456,7 +717,9 @@ public partial class MainWindow
             _ctxIcon.Text = G(_ctxText.FromSelection ? 0xE8E9 : 0xE8A5);
             string from = string.IsNullOrWhiteSpace(_ctxText.App) ? "" : " · " + _ctxText.App;
             _ctxLabel.Text = (_ctxText.FromSelection ? Loc.T("chat.ctx.selection") : Loc.T("chat.ctx.text")) + from;
-            _ctxPreview.Text = Regex.Replace(_ctxText.Text, @"\s+", " ");
+            // (one line, cut with "…": only its start can show; its emojis in colour)
+            string preview = Regex.Replace(_ctxText.Text.Length > 400 ? _ctxText.Text[..400] : _ctxText.Text, @"\s+", " ");
+            SetEmojiText(_ctxPreview, preview.Length > 0 && char.IsHighSurrogate(preview[^1]) ? preview[..^1] : preview);
         }
         SlideIn(_ctxCard);
     }
@@ -490,8 +753,17 @@ public partial class MainWindow
             _pendingSelection = null;
             return;
         }
-        _pendingSelection = CaptureSelectionAsync(_lastForeign, allowCopy: !(_ctxText is { Editable: true } c && c.Window == _lastForeign));
+        _pendingSelection = CaptureSelectionAsync(_lastForeign, allowCopy: CopyMayHelp);
     }
+
+    /// <summary>
+    /// Ctrl+C waits up to ~0.8 s for an answer that never comes when nothing is selected. Not worth it when the text
+    /// is already in hand: a text box the eyes read, or what the eyes were just dropped on (the selection check that
+    /// asks the app directly still runs).
+    /// </summary>
+    private bool CopyMayHelp => !(_ctxText is { Editable: true } c && c.Window == _lastForeign) && !_ctxJustDropped;
+
+    private bool _ctxJustDropped;
 
     private async Task<CapturedText?> CaptureSelectionAsync(IntPtr window, bool allowCopy = true)
     {
@@ -500,7 +772,7 @@ public partial class MainWindow
         if (viaUia != null) return viaUia;
         if (!allowCopy)
         {
-            ChatLog("   ctrl+c skipped (editable box already captured)");
+            ChatLog($"   ctrl+c skipped ({(_ctxJustDropped ? "eyes just dropped" : "editable box already captured")})");
             return null;
         }
         var viaCopy = await ScreenContext.SelectionViaCopyAsync(window);
@@ -540,7 +812,7 @@ public partial class MainWindow
         var pending = _pendingSelection;
         _pendingSelection = null;
         if (pending == null && _ctxImage == null && _lastForeign != IntPtr.Zero)
-            pending = CaptureSelectionAsync(_lastForeign, allowCopy: !(_ctxText is { Editable: true } c && c.Window == _lastForeign));
+            pending = CaptureSelectionAsync(_lastForeign, allowCopy: CopyMayHelp);
         if (pending != null)
         {
             var fresh = await pending;
@@ -602,6 +874,10 @@ public partial class MainWindow
         AnimateScale(_bigEyesScale, 0.8);
         ShowGhost();
         SoundService.Play(Sfx.Toggle);
+        _peekAsked = null;
+        EyesPassThrough(true);
+        _peekTimer ??= new DispatcherTimer(TimeSpan.FromMilliseconds(110), DispatcherPriority.Normal, (_, _) => PeekUnderEyes(), Dispatcher);
+        _peekTimer.Start();
     }
 
     private void EyesDragMove(object sender, MouseEventArgs e)
@@ -609,22 +885,97 @@ public partial class MainWindow
         if (_draggingEyes) MoveGhost();
     }
 
+    // ---- the highlighter: what the eyes would read, marked while you drag them
+    private TextMarker? _marker;
+    private DispatcherTimer? _peekTimer;
+    private bool _peeking;
+    private (int x, int y, bool ocr)? _peekAsked;
+    private (int x, int y) _peekAt;
+    private DateTime _peekMovedAt;
+
+    /// <summary>
+    /// Asks what is under the eyes (one question at a time; asking also wakes Chromium/Firefox's text up for the
+    /// drop). The screen-image reading is slower, so it waits until the eyes rest for a moment.
+    /// </summary>
+    private async void PeekUnderEyes()
+    {
+        if (!_draggingEyes)
+        {
+            _peekTimer?.Stop();
+            return;
+        }
+        Native.GetCursorPos(out var p);
+        if (Math.Abs(p.X - _peekAt.x) > 3 || Math.Abs(p.Y - _peekAt.y) > 3)
+        {
+            _peekAt = (p.X, p.Y);
+            _peekMovedAt = DateTime.UtcNow;
+        }
+        if (CursorOverIsland())
+        {
+            _peekAsked = null;
+            _marker?.Mark(Array.Empty<Rect>(), S.SpeedFactor);
+            return;
+        }
+        bool ocr = DateTime.UtcNow - _peekMovedAt > TimeSpan.FromMilliseconds(300);
+        var ask = (_peekAt.x, _peekAt.y, ocr);
+        if (_peeking || _peekAsked == ask || (_peekAsked is { } last && last.x == ask.x && last.y == ask.y && last.ocr)) return;
+        _peeking = true;
+        _peekAsked = ask;
+        CapturedText? seen = null;
+        try { seen = await ScreenContext.TextAtAsync(ask.x, ask.y, preview: true, ocr: ocr); }
+        catch (Exception ex) { App.Log(ex); }
+        _peeking = false;
+        if (!_draggingEyes) return;
+        _marker ??= new TextMarker();
+        _marker.Mark(seen?.Lines ?? Array.Empty<Rect>(), S.SpeedFactor);
+    }
+
+    private bool _eyesPassThrough;
+
+    /// <summary>
+    /// While the eyes are dragged, the island's window lets points through: it is bigger than the island (shadow,
+    /// glow), and text right next to the island was "the Notchy" for Windows, so nothing was marked or read there.
+    /// </summary>
+    private void EyesPassThrough(bool on)
+    {
+        if (_hwnd == IntPtr.Zero) return;
+        if (on) _eyesPassThrough |= Native.SetClickThrough(_hwnd, true);
+        else if (_eyesPassThrough)
+        {
+            _eyesPassThrough = false;
+            Native.SetClickThrough(_hwnd, false);
+        }
+    }
+
+    private void StopPeeking()
+    {
+        _peekTimer?.Stop();
+        _marker?.Clear();
+    }
+
     private async void EyesDragEnd(object sender, MouseButtonEventArgs e)
     {
         if (!_draggingEyes) return;
         _draggingEyes = false;
         _bigEyes.ReleaseMouseCapture();
+        StopPeeking();
         HideGhost();
         AnimateScale(_bigEyesScale, 1);
 
         Native.GetCursorPos(out var p);
-        if (CursorOverIsland()) return; // dropped back on the island
+        if (CursorOverIsland()) // dropped back on the island
+        {
+            EyesPassThrough(false);
+            return;
+        }
         await CaptureAtAsync(p.X, p.Y);
     }
 
     private void EndDragCancelled()
     {
         _draggingEyes = false;
+        StopPeeking();
+        EyesPassThrough(false);
         HideGhost();
         AnimateScale(_bigEyesScale, 1);
     }
@@ -656,7 +1007,12 @@ public partial class MainWindow
                     Child = eyes
                 }
             };
-            _ghost.SourceInitialized += (_, _) => Native.MakeClickThrough(new System.Windows.Interop.WindowInteropHelper(_ghost).Handle);
+            _ghost.SourceInitialized += (_, _) =>
+            {
+                var h = new System.Windows.Interop.WindowInteropHelper(_ghost).Handle;
+                Native.MakeClickThrough(h);
+                SetWindowDisplayAffinity(h, 0x11); // the screen-image reading looks right under it
+            };
         }
         MoveGhost();
         _ghost.Show();
@@ -679,7 +1035,9 @@ public partial class MainWindow
         _chatSubFlashing = true;
         _chatSub.Text = Loc.T("chat.reading");
         IntPtr dropWindow = ScreenContext.RootWindowAt(x, y);
-        var text = await ScreenContext.TextAtAsync(x, y);
+        CapturedText? text;
+        try { text = await ScreenContext.TextAtAsync(x, y); }
+        finally { EyesPassThrough(false); } // read: the island takes clicks again
 
         // Apps like Discord / WhatsApp don't report their selection to UI Automation. If you dropped the eyes
         // on the app you were using, copy its selection (carefully) and prefer it when it belongs to that spot.
@@ -698,6 +1056,7 @@ public partial class MainWindow
         {
             SoundService.Play(Sfx.Expand);
             SetContext(text);
+            _ctxJustDropped = true;
             // don't take the keyboard focus: the app keeps its selection, so Replace can paste over it
             OpenChatForTyping(focusInput: false);
             return;
@@ -820,7 +1179,15 @@ public partial class MainWindow
     private async void RunChatAction(string action, string question)
     {
         if (_runner == null) return;
-        if (action != "ask" && !await EnsureContextForActionAsync()) return;
+        string typed = _chatInput.Text.Trim();
+        if (action != "ask" && typed.Length > 0)
+        {
+            // text typed in the box: the button acts on it (Corrigir fixes what you wrote), like a selection would
+            _chatInput.Clear();
+            SetContext(new CapturedText(typed, "", IntPtr.Zero, false));
+        }
+        else if (action != "ask" && !await EnsureContextForActionAsync()) return;
+        _ctxJustDropped = false; // (used once: a later button looks for a newer selection again)
 
         string instruction = action switch
         {
@@ -865,16 +1232,14 @@ public partial class MainWindow
         bool followUp = action == "ask" && _hasConversation && !includeContext;
         _ctxChangedSinceAnswer = false;
         _lastAction = action;
+        _lastQuestion = question;
 
-        string actionLabel = action == "ask" ? question : Loc.T("chat.a." + action);
-        string source = _ctxImage != null ? Loc.T("chat.ctx.image") : _ctxText?.App ?? "";
-        _answerLabel.Text = string.IsNullOrWhiteSpace(source) || action == "ask" ? actionLabel : $"{actionLabel} · {source}";
+        UpdateAnswerHeader();
         _answer = "";
         _answerText.Inlines.Clear();
-        _thinking.Text = Loc.T("chat.thinking");
-        _thinking.Visibility = Visibility.Visible;
-        _copyButton.Visibility = Visibility.Collapsed;
-        _replaceButton.Visibility = Visibility.Collapsed;
+        _errorPanel.Visibility = Visibility.Collapsed;
+        SetThinking(true);
+        foreach (var b in new[] { _copyButton, _replaceButton, _settingsButton, _retryButton }) b.Visibility = Visibility.Collapsed;
         SetChatView(ChatView.Answer);
 
         if (_runner is GeminiRunner gemini) gemini.Quick = action is "spelling" or "translate";
@@ -885,16 +1250,22 @@ public partial class MainWindow
     {
         if (!isError) NavDone(Tab.Chat);
         _answer = isError ? "" : text;
-        _thinking.Visibility = Visibility.Collapsed;
+        SetThinking(false);
         FaceReact(isError ? Mood.Sad : Mood.Happy, isError ? 2.5 : 1.4);
-        if (!isError && _lastAction == "spelling" && _ctxText != null)
+        if (isError)
+            ShowChatError(text);
+        else if (_lastAction == "spelling" && _ctxText != null)
             RenderCorrection(_ctxText.Text, text);
         else
-            RenderAnswer(text, streaming: false, error: isError);
+            RenderAnswer(text, streaming: false);
         _hasConversation = !isError;
+        UpdatePlaceholder();
         FadeVisible(_copyButton, !isError);
+        FadeVisible(_retryButton, isError);
+        FadeVisible(_settingsButton, isError && IsSettingsError(text));
         // spelling and translation answer with just the new text, so it can go back where it came from
-        FadeVisible(_replaceButton, !isError && _lastAction is "spelling" or "translate" && _ctxText != null && _ctxImage == null &&
+        // (nothing fixed: nothing to put back)
+        FadeVisible(_replaceButton, !isError && (_lastAction == "translate" || _lastAction == "spelling" && _lastCorrections > 0) && _ctxText != null && _ctxImage == null &&
                                     (_ctxText.FromSelection || _ctxText.Editable) && _ctxText.Window != IntPtr.Zero);
         if (_lastAction is "spelling" or "translate")
             ChatLog($"   finished: error={isError} replace={_replaceButton.Visibility} (fromSelection={_ctxText?.FromSelection}, editable={_ctxText?.Editable}, sourceWindow={(_ctxText?.Window ?? IntPtr.Zero) != IntPtr.Zero})");
@@ -906,9 +1277,38 @@ public partial class MainWindow
         }
     }
 
+    /// <summary>The first sentence says what went wrong; the rest, smaller, what to do.</summary>
+    private void ShowChatError(string text)
+    {
+        _answerText.Inlines.Clear();
+        int cut = text.IndexOf(". ", StringComparison.Ordinal);
+        _errTitle.Text = cut < 0 ? text : text[..(cut + 1)];
+        _errSub.Text = cut < 0 ? "" : text[(cut + 2)..];
+        _errSub.Visibility = cut < 0 ? Visibility.Collapsed : Visibility.Visible;
+        _errorPanel.Visibility = Visibility.Visible;
+        // your question goes back in the box, so it isn't lost
+        if (_lastAction == "ask" && _chatInput.Text.Length == 0) _chatInput.Text = _lastQuestion;
+    }
+
+    /// <summary>Errors fixed in Settings > Notchy Chat (Claude Code missing or logged out, the Gemini key).</summary>
+    private static bool IsSettingsError(string text) =>
+        new[] { "chat.err.noclaude", "chat.err.login", "chat.err.start", "chat.err.gnokey", "chat.err.gkey" }
+            .Any(k => text.StartsWith(Loc.T(k), StringComparison.Ordinal));
+
+    private void RetryChat()
+    {
+        if (_lastAction == "ask")
+        {
+            _chatInput.Clear();
+            RunChatAction("ask", _lastQuestion);
+        }
+        else if (_lastAction.Length > 0) RunChatAction(_lastAction, "");
+    }
+
     private void NewChat()
     {
         _runner?.Cancel();
+        SetThinking(false);
         _hasConversation = false;
         _answer = "";
         ClearContext();
@@ -977,7 +1377,7 @@ public partial class MainWindow
         var tokens = Regex.Matches(corrected, @"\s+|[^\s]+").Select(m => m.Value).ToList();
         var newWords = tokens.Where(t => !string.IsNullOrWhiteSpace(t)).ToList();
         var oldWords = Regex.Matches(original, @"[^\s]+").Select(m => m.Value).ToList();
-        var same = MatchedWords(oldWords, newWords);
+        var (same, oldSame, ordered) = MatchedWords(oldWords, newWords);
 
         var underline = new TextDecorationCollection
         {
@@ -985,7 +1385,7 @@ public partial class MainWindow
                 TextDecorationUnit.FontRecommended, TextDecorationUnit.Pixel)
         };
 
-        int word = 0, changes = 0;
+        int word = 0;
         foreach (var t in tokens)
         {
             if (string.IsNullOrWhiteSpace(t))
@@ -997,27 +1397,70 @@ public partial class MainWindow
                 continue;
             }
             bool changed = !same[word++];
-            if (changed) changes++;
-            var run = new Run(t);
-            if (changed) run.TextDecorations = underline;
-            _answerText.Inlines.Add(run);
+            // (its emojis in colour; a changed word keeps its underline)
+            AddEmojiText(_answerText.Inlines, t, _answerText.FontSize, words => new Run(words) { TextDecorations = changed ? underline : null });
         }
 
+        int changes = _lastCorrections = CountCorrections(oldSame, same, ordered);
         _answerLabel.Text = changes == 0
             ? Loc.T("chat.nochanges")
             : Loc.F(changes == 1 ? "chat.changes1" : "chat.changes", changes) + (_ctxText?.App is { Length: > 0 } app ? " · " + app : "");
     }
 
-    /// <summary>For each new word: true if it is part of the longest common word sequence with the original.</summary>
-    private static bool[] MatchedWords(List<string> a, List<string> b)
+    private int _lastCorrections;
+
+    /// <summary>
+    /// One correction per changed stretch of the original ("oque" → "o que" is one, "eu nao" → "Eu não" two);
+    /// a stretch that only adds words counts each added word.
+    /// </summary>
+    private static int CountCorrections(bool[] oldSame, bool[] newSame, bool ordered)
+    {
+        if (!ordered) return newSame.Count(m => !m);
+        int i = 0, j = 0, count = 0;
+        while (true)
+        {
+            int oldGap = 0, newGap = 0;
+            while (i < oldSame.Length && !oldSame[i]) { i++; oldGap++; }
+            while (j < newSame.Length && !newSame[j]) { j++; newGap++; }
+            count += oldGap > 0 ? oldGap : newGap;
+            if (i >= oldSame.Length || j >= newSame.Length) return count;
+            i++;
+            j++;
+        }
+    }
+
+#if DEBUG
+    private static int CorrectionsOf(string original, string corrected)
+    {
+        var a = Regex.Matches(original, @"[^\s]+").Select(m => m.Value).ToList();
+        var b = Regex.Matches(corrected, @"[^\s]+").Select(m => m.Value).ToList();
+        var (inB, inA, ordered) = MatchedWords(a, b);
+        return CountCorrections(inA, inB, ordered);
+    }
+
+    static MainWindow()
+    {
+        System.Diagnostics.Debug.Assert(CorrectionsOf("eu nao sei oque fazer amanha, voce pode me ajuda?", "Eu não sei o que fazer amanhã, você pode me ajudar?") == 6);
+        System.Diagnostics.Debug.Assert(CorrectionsOf("oi tudo bem", "oi tudo bem") == 0);
+        System.Diagnostics.Debug.Assert(CorrectionsOf("eu vou casa", "eu vou para casa") == 1);
+        System.Diagnostics.Debug.Assert(CorrectionsOf("teste", "") == 1);
+    }
+#endif
+
+    /// <summary>
+    /// For each new word (and each old one): true if it is part of the longest common word sequence. Not ordered: the
+    /// texts were too long for that, and a word only counts as kept if the other text has it anywhere.
+    /// </summary>
+    private static (bool[] inB, bool[] inA, bool ordered) MatchedWords(List<string> a, List<string> b)
     {
         var result = new bool[b.Count];
-        if (a.Count == 0 || b.Count == 0) return result;
+        var inA = new bool[a.Count];
+        if (a.Count == 0 || b.Count == 0) return (result, inA, true);
         if ((long)a.Count * b.Count > 4_000_000)
         {
             var set = new HashSet<string>(a);
             for (int j = 0; j < b.Count; j++) result[j] = set.Contains(b[j]);
-            return result;
+            return (result, inA, false);
         }
         var lcs = new int[a.Count + 1, b.Count + 1];
         for (int i = a.Count - 1; i >= 0; i--)
@@ -1029,13 +1472,14 @@ public partial class MainWindow
             if (a[x] == b[y])
             {
                 result[y] = true;
+                inA[x] = true;
                 x++;
                 y++;
             }
             else if (lcs[x + 1, y] >= lcs[x, y + 1]) x++;
             else y++;
         }
-        return result;
+        return (result, inA, true);
     }
 
     // =====================================================================================
@@ -1044,7 +1488,7 @@ public partial class MainWindow
 
     private void RenderAnswer(string md, bool streaming, bool error = false)
     {
-        if (md.Length > 0) _thinking.Visibility = Visibility.Collapsed;
+        if (md.Length > 0) SetThinking(false);
         _answerText.Inlines.Clear();
         _answerText.Foreground = error ? new SolidColorBrush(Color.FromRgb(0xFF, 0x9A, 0x8A)) : Brushes.White;
         var mono = new FontFamily("Cascadia Mono, Consolas");
@@ -1078,11 +1522,11 @@ public partial class MainWindow
             {
                 string v = m.Value;
                 if (v.StartsWith("**") && v.EndsWith("**") && v.Length > 4)
-                    _answerText.Inlines.Add(new Run(v[2..^2]) { FontWeight = FontWeights.Bold });
+                    AddEmojiText(_answerText.Inlines, v[2..^2], _answerText.FontSize, words => new Run(words) { FontWeight = FontWeights.Bold });
                 else if (v.StartsWith("`") && v.EndsWith("`") && v.Length > 2)
                     _answerText.Inlines.Add(new Run(v[1..^1]) { FontFamily = mono, FontSize = 12, Foreground = new SolidColorBrush(Color.FromRgb(0xE8, 0xC6, 0x9A)) });
                 else
-                    _answerText.Inlines.Add(new Run(v) { FontWeight = heading ? FontWeights.Bold : FontWeights.Normal });
+                    AddEmojiText(_answerText.Inlines, v, _answerText.FontSize, words => new Run(words) { FontWeight = heading ? FontWeights.Bold : FontWeights.Normal }); // (emojis in colour)
             }
         }
         if (streaming) _answerScroll.ScrollToEnd();

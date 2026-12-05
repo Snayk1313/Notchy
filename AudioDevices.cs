@@ -18,17 +18,19 @@ public static class AudioDevices
     public static List<OutputDevice> List()
     {
         var result = new List<OutputDevice>();
+        IMMDeviceEnumerator? en = null;
+        IMMDeviceCollection? col = null;
         try
         {
             // the enumerator is shared per process (AudioService has one too): create it untyped, then QI
-            var en = (IMMDeviceEnumerator)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("BCDE0395-E52F-467C-8E3D-C4579291692E"))!)!;
+            en = (IMMDeviceEnumerator)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("BCDE0395-E52F-467C-8E3D-C4579291692E"))!)!;
             string? defId = null;
             if (en.GetDefaultAudioEndpoint(0, 1 /* eMultimedia */, out IMMDevice def) == 0 && def != null)
             {
                 def.GetId(out defId);
                 Marshal.ReleaseComObject(def);
             }
-            if (en.EnumAudioEndpoints(0 /* eRender */, 1 /* ACTIVE */, out IMMDeviceCollection col) != 0 || col == null) return result;
+            if (en.EnumAudioEndpoints(0 /* eRender */, 1 /* ACTIVE */, out col) != 0 || col == null) return result;
             col.GetCount(out uint n);
             for (uint i = 0; i < n; i++)
             {
@@ -69,11 +71,16 @@ public static class AudioDevices
                     Marshal.ReleaseComObject(d);
                 }
             }
-            Marshal.ReleaseComObject(col);
         }
         catch (Exception ex)
         {
             LastError = ex.GetType().Name + ": " + ex.Message; // no audio stack: empty list
+        }
+        finally
+        {
+            // (called every few seconds for the output icon: left to the garbage collector these piled up)
+            if (col != null) Marshal.ReleaseComObject(col);
+            if (en != null) Marshal.ReleaseComObject(en);
         }
         return result;
     }
@@ -86,6 +93,7 @@ public static class AudioDevices
             var pc = (IPolicyConfig)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("870AF99C-171D-4F9E-AF0D-E63DF40C2BC9"))!)!;
             bool ok = true;
             for (int role = 0; role < 3; role++) ok &= pc.SetDefaultEndpoint(id, role) == 0;
+            Marshal.ReleaseComObject(pc);
             return ok;
         }
         catch

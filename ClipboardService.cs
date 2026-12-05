@@ -31,6 +31,8 @@ public sealed class ClipItem
     public string Hash { get; set; } = "";
     /// <summary>The app it was copied from, as shown.</summary>
     public string App { get; set; } = "";
+    /// <summary>The program it was copied from (its .exe), for its icon; "" for copies kept before 3.0 or when Windows doesn't tell.</summary>
+    public string AppPath { get; set; } = "";
     public DateTime Time { get; set; } = DateTime.Now;
     public bool Pinned { get; set; }
     /// <summary>Images: the text read in them (null: not read yet), so a search finds them.</summary>
@@ -42,7 +44,7 @@ public sealed class ClipItem
     private BitmapSource? _thumb;
     /// <summary>A small copy of the image, for the list (read once).</summary>
     [JsonIgnore]
-    public BitmapSource? Thumb => Kind == ClipKind.Image ? _thumb ??= ClipboardService.LoadImage(ImagePath, 160) : null;
+    public BitmapSource? Thumb => Kind == ClipKind.Image ? _thumb ??= ClipboardService.LoadImage(ImagePath, 320) : null;
 }
 
 /// <summary>
@@ -239,7 +241,7 @@ public sealed class ClipboardService
     private async Task CaptureAsync()
     {
         if (!S.ClipEnabled || S.ClipPaused || DateTime.UtcNow < _ignoreUntil) return;
-        string app = OwnerApp(out string process, out IntPtr window);
+        string app = OwnerApp(out string process, out IntPtr window, out string exe);
         // a browser's private window (anônima, InPrivate…): nothing from it is kept
         if (window != IntPtr.Zero && Browsers.Contains(process) && await Task.Run(() => IsPrivateWindow(window))) return;
         await Task.Delay(60); // some apps put the data in a few steps
@@ -267,6 +269,7 @@ public sealed class ClipboardService
                 item = SaveImage(image);
             if (item == null) return;
             item.App = app;
+            item.AppPath = exe;
             Add(item);
         }
         catch (Exception ex)
@@ -333,6 +336,7 @@ public sealed class ClipboardService
             if (item.Kind == ClipKind.Image) TryDelete(item.ImagePath); // (the picture already kept is used)
             old.Time = item.Time;
             old.App = item.App;
+            old.AppPath = item.AppPath;
             item = old;
         }
         Items.Insert(0, item);
@@ -560,8 +564,9 @@ public sealed class ClipboardService
                 if (Directory.Exists(ImageFolder)) Directory.Delete(ImageFolder, true);
                 return;
             }
-            if (File.Exists(FilePath) && JsonSerializer.Deserialize<List<ClipItem>>(File.ReadAllText(FilePath)) is { } list)
-                Items.AddRange(list.Where(x => x.Kind != ClipKind.Image || File.Exists(x.ImagePath)));
+            // (unreadable: kept aside, and none of its pictures cleaned up below)
+            if (!SafeFile.TryRead(FilePath, out List<ClipItem>? list)) return;
+            if (list != null) Items.AddRange(list.Where(x => x.Kind != ClipKind.Image || File.Exists(x.ImagePath)));
             _ = ReadMissingTextAsync();
             Trim();
             // pictures no item points to (a crash during an undo…)
@@ -601,9 +606,10 @@ public sealed class ClipboardService
     // ---------------------------------------------------------------- the app it came from
 
     /// <summary>The app, and its window in front (the clipboard's owner is often a hidden window of the app).</summary>
-    private static string OwnerApp(out string process, out IntPtr window)
+    private static string OwnerApp(out string process, out IntPtr window, out string exe)
     {
         process = "";
+        exe = "";
         window = IntPtr.Zero;
         try
         {
@@ -617,7 +623,12 @@ public sealed class ClipboardService
             using var p = Process.GetProcessById((int)pid);
             process = p.ProcessName;
             string? name = null;
-            try { name = p.MainModule?.FileVersionInfo.FileDescription; } catch { } // (an app running as admin doesn't tell)
+            try
+            {
+                name = p.MainModule?.FileVersionInfo.FileDescription;
+                exe = p.MainModule?.FileName ?? "";
+            }
+            catch { } // (an app running as admin doesn't tell)
             return string.IsNullOrWhiteSpace(name) ? p.ProcessName : name.Trim();
         }
         catch

@@ -349,20 +349,12 @@ public sealed class CalendarService
 
     public static CalendarService Load()
     {
-        try
-        {
-            if (File.Exists(FilePath))
-            {
-                var c = JsonSerializer.Deserialize<CalendarService>(File.ReadAllText(FilePath)) ?? new CalendarService();
-                foreach (var x in c.Externals) foreach (var e in x.Events) e.Source = x;
-                return c;
-            }
-        }
-        catch (Exception ex)
-        {
-            App.Log(ex);
-        }
-        return new CalendarService();
+        SafeFile.TryRead(FilePath, out CalendarService? c);
+        c ??= new CalendarService();
+        if (c.Externals != null)
+            foreach (var x in c.Externals)
+                if (x.Events != null) foreach (var e in x.Events) e.Source = x;
+        return c;
     }
 
     public void Save()

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
@@ -59,6 +59,35 @@ public partial class MainWindow
 
     }
 
+    /// <summary>The header's status (update, music, devices battery, bell) in one capsule: each stays its own button, lit
+    ///     on its own on hover. Runs once, after all four are built.</summary>
+    private void BuildStatusCapsule()
+    {
+        var right = (Panel)MoreButton.Parent;
+        var parts = new FrameworkElement[] { _updateButton, _headerWave, _devChip, _bell };
+        var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var capsule = new Border { Child = row, Background = White(0x12), CornerRadius = new CornerRadius(11), VerticalAlignment = VerticalAlignment.Center };
+        right.Children.Insert(right.Children.IndexOf(_bell), capsule);
+        foreach (var p in parts)
+        {
+            // (a piece may sit in a holder of its own, like the update button: the holder moves with it)
+            var node = p;
+            while (LogicalTreeHelper.GetParent(node) is FrameworkElement up && up != right) node = up;
+            right.Children.Remove(node);
+            node.Margin = p.Margin = new Thickness(0);
+            row.Children.Add(node);
+        }
+        _updateButton.Padding = new Thickness(5, 2, 5, 2);
+        _headerWave.Padding = new Thickness(5, 3, 5, 3);
+        // (nothing to show: no capsule either, not an empty dot)
+        row.SizeChanged += (_, _) =>
+        {
+            bool any = row.ActualWidth > 0;
+            capsule.Padding = new Thickness(any ? 2 : 0);
+            capsule.Margin = new Thickness(0, 0, any ? 6 : 0, 0);
+        };
+    }
+
     /// <summary>Keeps the right side of the header clear of the time in the middle: when room is short the
     ///     waveform shortcut goes first, then the update button drops its label (only the arrow stays), then the devices
     ///     battery its low percentage (only the little battery stays). Returns whether the waveform fits.</summary>
@@ -66,7 +95,8 @@ public partial class MainWindow
     {
         var right = (FrameworkElement)BatteryText.Parent;
         var center = (FrameworkElement)HeaderClaudeDot.Parent;
-        double room = (((FrameworkElement)right.Parent).ActualWidth - center.ActualWidth) / 2 - 6;
+        double room = (((FrameworkElement)right.Parent).ActualWidth - center.ActualWidth) / 2 - 6
+                      - ((center.RenderTransform as TranslateTransform)?.X ?? 0); // (the selection count steps right of the title: NudgeSelPill)
         double label = _updateButton.Visibility == Visibility.Visible ? UpdateLabelWidth() : 0;
         double pct = _devChip.Visibility == Visibility.Visible && _devChipLow ? TextWidth(_devChipText) + _devChipText.Margin.Left : 0;
         double others = right.ActualWidth
@@ -79,7 +109,7 @@ public partial class MainWindow
         bool showLabel = others + label <= room;
         _updateLabel.Visibility = showLabel ? Visibility.Visible : Visibility.Collapsed;
         _updateIcon.Margin = new Thickness(0, 1, showLabel ? 5 : 0, 0);
-        const double wave = 20 + 10 + 4; // visualizer + padding + margin
+        const double wave = 20 + 10; // visualizer + padding (in the capsule: no margin)
         return others + (showLabel ? label : 0) + wave <= room;
     }
 
@@ -228,10 +258,11 @@ public partial class MainWindow
         _face.BaseMood = mood;
         _face.Update(dt, sway);
 
-        // a tab that already has eyes (the shelf's box, the downloads' sleepy cloud, the focus ring) doesn't need a second pair up here
+        // a tab that already has eyes (the shelf's box, the downloads' sleepy cloud, the focus ring, Claude's ring) doesn't need a second pair up here
         bool tabHasEyes = (_tab == Tab.Shelf && ShelfEmpty.Visibility == Visibility.Visible)
                           || (_tab == Tab.Downloads && _dlEmpty) || _tab == Tab.Focus || _tab == Tab.Clock || _tab == Tab.News
-                          || (_tab == Tab.Chat && _chatView == ChatView.Idle);
+                          || (_tab == Tab.Chat && (_chatView == ChatView.Idle || _thinkingOn)) // (thinking: the big eyes stay)
+                          || (_tab == Tab.Claude && _claudeRing is { IsVisible: true }); // (the ring has its own eyes)
         double faceTarget = tabHasEyes ? 0 : 1;
         if (_face.LayoutTransform is not ScaleTransform fs)
         {
@@ -247,7 +278,7 @@ public partial class MainWindow
 
         // waveform shortcut
         bool waveFits = FitHeader();
-        bool showWave = hasMusic && _tab != Tab.Music && waveFits;
+        bool showWave = hasMusic && _tab != Tab.Music && waveFits && !_waveHeld;
         _headerWave.Visibility = showWave ? Visibility.Visible : Visibility.Collapsed;
         if (showWave)
         {

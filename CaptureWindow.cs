@@ -115,7 +115,17 @@ public sealed partial class CaptureWindow : Window
         _screenPx = System.Windows.Forms.SystemInformation.VirtualScreen;
         _shot = new System.Drawing.Bitmap(_screenPx.Width, _screenPx.Height);
         using (var g = System.Drawing.Graphics.FromImage(_shot))
+        {
+#if DEBUG
+            if (TestPicture != null)
+            {
+                using var pic = new System.Drawing.Bitmap(TestPicture.Value.path);
+                g.DrawImage(pic, TestPicture.Value.at.X - _screenPx.Left, TestPicture.Value.at.Y - _screenPx.Top, pic.Width, pic.Height);
+            }
+            else
+#endif
             g.CopyFromScreen(_screenPx.Left, _screenPx.Top, 0, 0, _screenPx.Size);
+        }
         _src = ToBitmapSource(_shot);
 
         WindowStyle = WindowStyle.None;
@@ -136,6 +146,13 @@ public sealed partial class CaptureWindow : Window
         _islandAt = new Point((islandPx.X - _screenPx.Left) / kx, (islandPx.Y - _screenPx.Top) / ky);
         _islandW = islandWidthPx / kx;
         var tops = TopWindows();
+#if DEBUG
+        if (TestPicture is { } test)
+        {
+            using var pic = System.Drawing.Image.FromFile(test.path);
+            tops = new() { (test.hwnd, new System.Drawing.Rectangle(test.at.X, test.at.Y, pic.Width, pic.Height)) };
+        }
+#endif
         _windows = tops.Select(w => ToStage(w.r)).ToList();
         _windowHandles = tops.Select(w => w.h).ToList();
 
@@ -196,6 +213,14 @@ public sealed partial class CaptureWindow : Window
         PreviewKeyDown += OnKey;
         Closed += (_, _) => _shot.Dispose();
     }
+
+#if DEBUG
+    /// <summary>Tests: a picture in place of the screen, as one window at <c>at</c> (device pixels) whose elements are asked of <c>hwnd</c>.</summary>
+    internal static (string path, System.Drawing.Point at, IntPtr hwnd)? TestPicture;
+    internal Action<Rect>? LitChanged;
+    internal void TestTrack(Point p) => Track(p);
+    internal Point StageOf(double devX, double devY) => new((devX - _screenPx.Left) / Kx, (devY - _screenPx.Top) / Ky);
+#endif
 
     private static double Ms(double ms) => ms * AppSettings.Current.SpeedFactor;
     private double Kx => _screenPx.Width / Width;

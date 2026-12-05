@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using System;
 using System.Linq;
 using System.Windows;
@@ -27,12 +27,8 @@ public partial class SettingsWindow
         Row(keep, Loc.T("s.cl.days"), Loc.T("s.cl.days.d"),
             Segmented(new[] { (1, "1"), (7, "7"), (30, "30"), (90, "90") }, S.ClipMaxDays, v => S.ClipMaxDays = v));
 
-        var box = new TextBox
-        {
-            Text = string.Join(", ", S.ClipIgnoredApps), Width = 230, Background = new SolidColorBrush(Color.FromArgb(0x30, 0, 0, 0)), Foreground = Brushes.White, CaretBrush = Brushes.White,
-            BorderBrush = new SolidColorBrush(Color.FromArgb(0x24, 255, 255, 255)), BorderThickness = new Thickness(1), Padding = new Thickness(8, 6, 8, 6), FontSize = 12,
-            TextWrapping = TextWrapping.Wrap, VerticalContentAlignment = VerticalAlignment.Center
-        };
+        var box = FieldText(string.Join(", ", S.ClipIgnoredApps));
+        box.TextWrapping = TextWrapping.Wrap;
         box.LostKeyboardFocus += (_, _) =>
         {
             var list = box.Text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
@@ -41,15 +37,15 @@ public partial class SettingsWindow
             S.ClipIgnoredApps = list;
             AppSettings.Commit();
         };
-        Row(privacy, Loc.T("s.cl.ignore"), Loc.T("s.cl.ignore.d"), box);
+        Row(privacy, Loc.T("s.cl.ignore"), Loc.T("s.cl.ignore.d"), new FieldBox(box, _accent) { Width = 230 });
 
-        Row(privacy, Loc.T("s.cl.clear"), Loc.T("s.cl.clear.d"), ActionButton(Loc.T("s.cl.clear.b"), () =>
+        ConfirmRow(privacy, Loc.T("s.cl.clear"), Loc.T("s.cl.clear.d"), Loc.T("s.cl.clear.b"), Loc.T("s.cl.clear.warn"), Loc.T("s.cl.clear.yes"), Loc.T("s.cl.clear.done"), () =>
         {
             if (Island?.ClipHistory is not { } clip) return;
             var gone = clip.Unpinned;
             clip.Remove(gone);
             ClipboardService.Discard(gone);
-        }, danger: true));
+        });
     }
 
     // ---------------------------------------------------------------- the shortcut: a field that records it
@@ -75,8 +71,7 @@ public partial class SettingsWindow
         var inner = new StackPanel { Orientation = Orientation.Horizontal };
         inner.Children.Add(dot);
         inner.Children.Add(keys);
-        var edge = new SolidColorBrush(Color.FromArgb(0x24, 255, 255, 255));
-        var field = new Border { MinWidth = 170, Height = 32, CornerRadius = new CornerRadius(9), Padding = new Thickness(9, 0, 9, 0), Background = new SolidColorBrush(Color.FromArgb(0x30, 0, 0, 0)), BorderBrush = edge, BorderThickness = new Thickness(1.5), Child = inner };
+        var field = new FieldBox(new Border { Padding = new Thickness(9, 0, 9, 0), Child = inner }, _accent) { MinWidth = 170, Height = 32 };
         Button record = null!, remove = null!;
         var controls = new StackPanel { Orientation = Orientation.Horizontal };
         controls.Children.Add(field);
@@ -104,11 +99,11 @@ public partial class SettingsWindow
         void Idle()
         {
             dot.Visibility = Visibility.Collapsed;
-            field.BorderBrush = edge;
-            field.Background = new SolidColorBrush(Color.FromArgb(0x30, 0, 0, 0));
+            field.Edge(null);
+            field.Light(false);
             var labels = ShortcutLabels(spec.Get());
             Show(labels, false);
-            if (record.Content is TextBlock t) t.Text = Loc.T("s.cl.key.rec");
+            SetLabel(record, Loc.T("s.cl.key.rec"));
             remove.IsEnabled = labels.Length > 0;
             bool taken = spec.Taken();
             if (taken) Text(Loc.T("s.cl.key.taken"), bad);
@@ -138,7 +133,8 @@ public partial class SettingsWindow
                 spec.Apply(before);
                 Idle();
                 Text(Loc.F("s.cl.key.busy", string.Join(" + ", ShortcutLabels(name))), bad);
-                field.BorderBrush = new SolidColorBrush(bad);
+                field.Edge(bad);
+                field.Light(true);
                 return;
             }
             if (name != null) RaiseCheer();
@@ -154,9 +150,9 @@ public partial class SettingsWindow
             spec.Pause(); // (pressing the old one now must not open the island)
             uint held = 0;
             dot.Visibility = Visibility.Visible;
-            field.BorderBrush = new SolidColorBrush(accent);
-            field.Background = new SolidColorBrush(Color.FromArgb(0x14, accent.R, accent.G, accent.B));
-            if (record.Content is TextBlock t) t.Text = Loc.T("s.cl.key.cancel");
+            field.Edge(null);
+            field.Light(true);
+            SetLabel(record, Loc.T("s.cl.key.cancel"));
             Show(Array.Empty<string>(), true);
             Text(Loc.T("s.cl.key.recording"));
             IEnumerable<string> HeldLabels() => KeyboardHook.Labels(KeyboardHook.Format(held, 0x41)).SkipLast(1);
@@ -195,7 +191,7 @@ public partial class SettingsWindow
             if (!recHook.Active) Finish(null);
         }
 
-        record = ActionButton(Loc.T("s.cl.key.rec"), Record, primary: true);
+        record = ActionButton(Loc.T("s.cl.key.rec"), Record, primary: true, icon: IconRecord);
         remove = ActionButton(Loc.T("s.cl.key.remove"), () =>
         {
             Stop();
@@ -203,7 +199,7 @@ public partial class SettingsWindow
             AppSettings.Commit();
             spec.Apply("");
             Idle();
-        });
+        }, danger: true);
         record.Margin = new Thickness(8, 0, 0, 0);
         controls.Children.Add(record);
         controls.Children.Add(remove);

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -106,7 +106,7 @@ public partial class MainWindow
     private static Ellipse MakeCalDot()
     {
         var dot = new Ellipse { Width = CalDotSize, Height = CalDotSize, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed, IsHitTestVisible = false };
-        dot.BeginAnimation(OpacityProperty, new DoubleAnimation(1, 0.5, TimeSpan.FromSeconds(1.2)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever });
+        LoopWhileVisible(dot, dot, OpacityProperty, new DoubleAnimation(1, 0.5, TimeSpan.FromSeconds(1.2)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever });
         return dot;
     }
 
@@ -203,9 +203,13 @@ public partial class MainWindow
 
     private void UpdateDateDot()
     {
-        var first = _calendar.On(DateTime.Today).FirstOrDefault();
+        var today = _calendar.On(DateTime.Today);
+        var first = today.FirstOrDefault();
         DateDot.Visibility = first == null ? Visibility.Collapsed : Visibility.Visible;
         if (first != null) DateDot.Fill = Br(CalendarService.ColorOf(first));
+        // the dot says what it is: "Hoje: Reunião · 14:00 (+1)", then what a click does
+        DatePill.ToolTip = first == null ? Loc.T("cal.open")
+            : $"{Loc.T("cal.today")}: {first.Name}{(first.HasTime ? $" · {first.Hour:00}:{first.Minute:00}" : "")}{(today.Count > 1 ? $" (+{today.Count - 1})" : "")}\n{Loc.T("cal.open")}";
     }
 
     // =====================================================================================
@@ -443,7 +447,6 @@ public partial class MainWindow
     private FrameworkElement CalendarPage()
     {
         var left = new StackPanel { Background = Brushes.Transparent };
-        _wheelUsers.Add(left); // (the wheel turns the months)
         _calTop = new Decorator { Height = 26, Child = CalBar() };
         _calBody = new Grid { Height = CalBodyHeight, ClipToBounds = true };
         _calBody.Children.Add(CalPane());

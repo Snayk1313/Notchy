@@ -33,20 +33,14 @@ public partial class MainWindow
 
     private void ShelfClear_Click(object sender, RoutedEventArgs e)
     {
-        if (_shelfSel.Mode) // while selecting, this button is "Marcar todos"
-        {
-            SoundService.Play(Sfx.Click);
-            _shelfSel.MarkAll();
-            return;
-        }
         if (_shelfClearAt >= 0) return;
 
-        // the cards you can see, right to left
-        double view = ShelfScroll.ViewportWidth;
+        // the cards you can see, last to first (bottom row first, right to left)
+        double view = ShelfScroll.ViewportWidth, viewH = ShelfScroll.ViewportHeight;
         var cards = ShelfItems.Children.OfType<Border>()
-            .Select(c => (c, x: c.TranslatePoint(new Point(), ShelfScroll).X))
-            .Where(v => v.x + v.c.ActualWidth > 0 && v.x < view)
-            .OrderByDescending(v => v.x).Select(v => v.c).ToList();
+            .Select(c => (c, p: c.TranslatePoint(new Point(), ShelfScroll)))
+            .Where(v => v.p.X + v.c.ActualWidth > 0 && v.p.X < view && v.p.Y + v.c.ActualHeight > 0 && v.p.Y < viewH)
+            .OrderByDescending(v => Math.Round(v.p.Y)).ThenByDescending(v => v.p.X).Select(v => v.c).ToList();
 
         _shelf.Clear();
         SaveShelf();

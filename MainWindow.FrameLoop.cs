@@ -1,5 +1,9 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
+using System.Windows;
+using System.Windows.Media.Animation;
 using System.Windows.Media;
 
 namespace Notchy;
@@ -46,6 +50,41 @@ public partial class MainWindow
 
     private int _tickQueued;
 
+    // =====================================================================================
+    // looping animations
+    // =====================================================================================
+
+    private sealed class Loops
+    {
+        public readonly Dictionary<(IAnimatable, DependencyProperty), AnimationTimeline> Running = new();
+    }
+
+    private static readonly ConditionalWeakTable<UIElement, Loops> _loops = new();
+
+    /// <summary>
+    /// A looping animation (spinner, pulse, marquee...) that runs only while <paramref name="el"/> can be seen: a running
+    /// one keeps WPF redrawing the whole window every frame, even inside a hidden panel or a page that was closed.
+    /// A null <paramref name="anim"/> takes it away.
+    /// </summary>
+    private static void LoopWhileVisible(UIElement el, IAnimatable target, DependencyProperty dp, AnimationTimeline? anim)
+    {
+        if (!_loops.TryGetValue(el, out var loops))
+        {
+            loops = new Loops();
+            _loops.Add(el, loops);
+            el.IsVisibleChanged += (_, _) =>
+            {
+                foreach (var ((t, p), a) in loops.Running) t.BeginAnimation(p, el.IsVisible ? a : null);
+            };
+        }
+        if (anim == null) loops.Running.Remove((target, dp));
+        else loops.Running[(target, dp)] = anim;
+        target.BeginAnimation(dp, anim != null && el.IsVisible ? anim : null);
+    }
+#if DEBUG
+    private bool _testNoFrame; // (test: what the island costs at rest without the frame loop)
+#endif
+
     // Following the screen keeps WPF redrawing every refresh (~8% of a core here) even when nothing moves.
     // While the island sits empty, the ~32 Hz ticker drives OnFrame instead (polls, alarms, hover still react).
     private bool _vsync;
@@ -64,6 +103,8 @@ public partial class MainWindow
         _vsync = want;
         if (want) CompositionTarget.Rendering += OnRendering;
         else CompositionTarget.Rendering -= OnRendering;
+        SyncBlur();
+        if (!want) PerfFlush();
     }
 
     private void OnRendering(object? sender, EventArgs e)
@@ -73,19 +114,26 @@ public partial class MainWindow
         {
             if (r.RenderingTime == _lastRenderingTime) return;
             double gap = (r.RenderingTime - _lastRenderingTime).TotalMilliseconds;
+            PerfFrame(gap);
             _lastRenderingTime = r.RenderingTime;
             if (gap > 2 && gap < 40) _vsyncPeriod += (gap - _vsyncPeriod) * 0.05;
         }
         double now = AnimClock.Elapsed.TotalMilliseconds;
         int every = Math.Max(1, (int)Math.Floor(1000.0 / 60 / _vsyncPeriod + 0.05));
         if (_lastFrameMs >= 0 && now - _lastFrameMs < (every - 0.5) * _vsyncPeriod) return;
+        long t0 = Stopwatch.GetTimestamp();
         OnFrame();
+        _perfCode.Add(Stopwatch.GetElapsedTime(t0).TotalMilliseconds);
     }
 
     /// <summary>Drives the loop while the island is empty, and keeps it alive when nothing renders (screen off, locked).</summary>
     private void FrameFallback()
     {
+#if DEBUG
+        if (_testNoFrame) return;
+#endif
         if (!_vsync || AnimClock.Elapsed.TotalMilliseconds - _lastFrameMs > 200) OnFrame();
+        if (!_vsync) UpdateBlurRegion();
     }
 
     private void BeginFrame()

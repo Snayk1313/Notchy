@@ -213,15 +213,8 @@ public sealed class ClockService
 
     public static ClockService Load()
     {
-        try
-        {
-            if (File.Exists(FilePath)) return JsonSerializer.Deserialize<ClockService>(File.ReadAllText(FilePath)) ?? new ClockService();
-        }
-        catch (Exception ex)
-        {
-            App.Log(ex);
-        }
-        return new ClockService();
+        SafeFile.TryRead(FilePath, out ClockService? c);
+        return c ?? new ClockService();
     }
 
     public void Save()

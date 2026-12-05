@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Runtime.InteropServices;
 
 namespace Notchy;
@@ -26,38 +26,64 @@ public sealed class AudioService
     private System.Collections.Generic.List<IChannelAudioVolume> AppSessions(string process)
     {
         if (process == _appCacheName && (DateTime.UtcNow - _appCacheAt).TotalSeconds < 2) return _appCache;
-        _appCache.Clear();
+        ReleaseAll(_appCache);
         _appCacheName = process;
         _appCacheAt = DateTime.UtcNow;
         if (_sessions == null || string.IsNullOrEmpty(process)) return _appCache;
         try
         {
             if (_sessions.GetSessionEnumerator(out IAudioSessionEnumerator list) != 0 || list == null) return _appCache;
-            list.GetCount(out int count);
-            for (int i = 0; i < count; i++)
+            try
             {
-                if (list.GetSession(i, out IAudioSessionControl ctl) != 0 || ctl is not IAudioSessionControl2 ctl2) continue;
-                ctl2.GetProcessId(out uint pid);
-                if (pid == 0) continue;
-                string name;
-                try
+                list.GetCount(out int count);
+                for (int i = 0; i < count; i++)
                 {
-                    using var proc = System.Diagnostics.Process.GetProcessById((int)pid);
-                    name = proc.ProcessName;
+                    if (list.GetSession(i, out IAudioSessionControl ctl) != 0 || ctl == null) continue;
+                    if (ctl is IAudioSessionControl2 ctl2 && ctl2.GetProcessId(out uint pid) == 0 && pid != 0 && ctl is IChannelAudioVolume vol
+                        && string.Equals(ProcessName(pid), process, StringComparison.OrdinalIgnoreCase))
+                        _appCache.Add(vol);
+                    else
+                        Release(ctl);
                 }
-                catch
-                {
-                    continue;
-                }
-                if (string.Equals(name, process, StringComparison.OrdinalIgnoreCase) && ctl is IChannelAudioVolume vol)
-                    _appCache.Add(vol);
+            }
+            finally
+            {
+                Release(list);
             }
         }
         catch
         {
-            _appCache.Clear();
+            ReleaseAll(_appCache);
         }
         return _appCache;
+    }
+
+    private static string ProcessName(uint pid)
+    {
+        try
+        {
+            using var proc = System.Diagnostics.Process.GetProcessById((int)pid);
+            return proc.ProcessName;
+        }
+        catch
+        {
+            return "";
+        }
+    }
+
+    /// <summary>Hands a COM object back right away. Otherwise only the garbage collector frees it, which in an app that
+    ///     is mostly idle can take hours: with the meters looked up every 2 s that piled up over days.</summary>
+    private static void Release(object? o)
+    {
+        if (o == null || !Marshal.IsComObject(o)) return;
+        try { Marshal.ReleaseComObject(o); }
+        catch { /* already gone */ }
+    }
+
+    private static void ReleaseAll<T>(System.Collections.Generic.List<T> list) where T : class
+    {
+        foreach (var o in list) Release(o);
+        list.Clear();
     }
 
     private static float GetLevel(IChannelAudioVolume v)
@@ -153,32 +179,33 @@ public sealed class AudioService
         {
             if (_enumerator.GetDefaultAudioEndpoint(0 /* eRender */, 0 /* eConsole */, out IMMDevice device) != 0 || device == null)
             {
-                _volume = null;
-                _meter = null;
-                _deviceId = null;
+                DropDevice();
                 return;
             }
 
-            device.GetId(out string id);
-            if (id == _deviceId && _volume != null)
+            try
             {
-                Marshal.ReleaseComObject(device);
-                return;
+                device.GetId(out string id);
+                if (id == _deviceId && _volume != null) return;
+
+                DropDevice();
+                _deviceId = id;
+                Guid iidVol = typeof(IAudioEndpointVolume).GUID;
+                device.Activate(ref iidVol, 23 /* CLSCTX_ALL */, IntPtr.Zero, out object vol);
+                _volume = (IAudioEndpointVolume)vol;
+
+                Guid iidMeter = typeof(IAudioMeterInformation).GUID;
+                device.Activate(ref iidMeter, 23, IntPtr.Zero, out object meter);
+                _meter = (IAudioMeterInformation)meter;
+
+                Guid iidSessions = typeof(IAudioSessionManager2).GUID;
+                device.Activate(ref iidSessions, 23, IntPtr.Zero, out object sessions);
+                _sessions = (IAudioSessionManager2)sessions;
             }
-
-            _deviceId = id;
-            Guid iidVol = typeof(IAudioEndpointVolume).GUID;
-            device.Activate(ref iidVol, 23 /* CLSCTX_ALL */, IntPtr.Zero, out object vol);
-            _volume = (IAudioEndpointVolume)vol;
-
-            Guid iidMeter = typeof(IAudioMeterInformation).GUID;
-            device.Activate(ref iidMeter, 23, IntPtr.Zero, out object meter);
-            _meter = (IAudioMeterInformation)meter;
-
-            Guid iidSessions = typeof(IAudioSessionManager2).GUID;
-            device.Activate(ref iidSessions, 23, IntPtr.Zero, out object sessions);
-            _sessions = (IAudioSessionManager2)sessions;
-            _appCacheAt = DateTime.MinValue;
+            finally
+            {
+                Release(device);
+            }
         }
         catch (Exception ex)
         {
@@ -186,6 +213,21 @@ public sealed class AudioService
             _meter = null;
             LastError = ex.Message;
         }
+    }
+
+    /// <summary>Lets go of the old output (and the app sessions found on it) before taking the new one.</summary>
+    private void DropDevice()
+    {
+        ReleaseAll(_appCache);
+        ReleaseAll(_appMeters);
+        _appCacheAt = _meterAt = DateTime.MinValue;
+        Release(_volume);
+        Release(_meter);
+        Release(_sessions);
+        _volume = null;
+        _meter = null;
+        _sessions = null;
+        _deviceId = null;
     }
 
     public string? LastError { get; private set; }
@@ -238,22 +280,31 @@ public sealed class AudioService
     {
         _meterApp = appId;
         _meterAt = DateTime.UtcNow;
-        _appMeters.Clear();
+        ReleaseAll(_appMeters);
         try
         {
             if (_sessions!.GetSessionEnumerator(out IAudioSessionEnumerator list) != 0 || list == null) return;
-            list.GetCount(out int count);
-            for (int i = 0; i < count; i++)
+            try
             {
-                if (list.GetSession(i, out IAudioSessionControl ctl) != 0 || ctl is not IAudioSessionControl2 ctl2) continue;
-                ctl2.GetProcessId(out uint pid);
-                if (pid == 0 || !SessionBelongsTo(pid, appId)) continue;
-                if (ctl is IAudioMeterInformation meter) _appMeters.Add(meter);
+                list.GetCount(out int count);
+                for (int i = 0; i < count; i++)
+                {
+                    if (list.GetSession(i, out IAudioSessionControl ctl) != 0 || ctl == null) continue;
+                    if (ctl is IAudioSessionControl2 ctl2 && ctl2.GetProcessId(out uint pid) == 0 && pid != 0 && ctl is IAudioMeterInformation meter
+                        && SessionBelongsTo(pid, appId))
+                        _appMeters.Add(meter);
+                    else
+                        Release(ctl);
+                }
+            }
+            finally
+            {
+                Release(list);
             }
         }
         catch
         {
-            _appMeters.Clear();
+            ReleaseAll(_appMeters);
         }
     }
 

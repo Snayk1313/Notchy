@@ -85,6 +85,16 @@ internal sealed class GlideScrollViewer : ScrollViewer
         else ScrollToVerticalOffset(to);
     }
 
+    /// <summary>Glides to an offset (the wheel's glide), instead of jumping there.</summary>
+    public void GlideTo(double offset)
+    {
+        _target = Math.Clamp(offset, 0, Max);
+        if (_moving) return;
+        _moving = true;
+        _last = TimeSpan.Zero;
+        CompositionTarget.Rendering += Frame;
+    }
+
     protected override void OnMouseWheel(MouseWheelEventArgs e)
     {
         if (e.Handled || Max <= 1)

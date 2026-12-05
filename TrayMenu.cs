@@ -42,7 +42,7 @@ public sealed class TrayMenu : Window
         ResizeMode = ResizeMode.NoResize;
         SizeToContent = SizeToContent.WidthAndHeight;
         ShowActivated = true;
-        FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI");
+        FontFamily = (FontFamily)Application.Current.FindResource("UiFont");
 
         var list = new StackPanel { Margin = new Thickness(6) };
         list.Children.Add(Row("", Loc.T("menu.settings"), null, () =>
@@ -58,6 +58,17 @@ public sealed class TrayMenu : Window
             StartupManager.SetEnabled(startup);
             SetSwitch(sw!, startup);
         }));
+#if DEBUG
+        // (test builds: compare drawing by the GPU and by the processor on a machine that stutters; perf.log gets both)
+        bool cpu = MainWindow.CpuRender;
+        Border? cs = null;
+        list.Children.Add(Row("", "Teste: desenhar pela CPU", cs = Switch(cpu), () =>
+        {
+            cpu = !cpu;
+            (Application.Current.MainWindow as MainWindow)?.SetCpuRender(cpu);
+            SetSwitch(cs!, cpu);
+        }));
+#endif
         list.Children.Add(new Border { Height = 1, Background = new SolidColorBrush(Color.FromArgb(0x16, 255, 255, 255)), Margin = new Thickness(10, 4, 10, 4) });
         list.Children.Add(Row("", Loc.T("menu.quit"), null, () => Application.Current.Shutdown(), Red));
 

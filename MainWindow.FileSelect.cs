@@ -20,20 +20,22 @@ public partial class MainWindow
 {
     private FileSelector _shelfSel = null!, _dlSel = null!;
     private Border _selPill = null!;
-    private TextBlock _selPillText = null!;
+    private TextBlock _selPillText = null!, _selPillAll = null!;
+    private Border _selPillAllLine = null!;
+    private bool _selPillOn; // (the count is meant to show: it may still be fading)
     private TextBlock? _dlSelectText, _dlAllText;
-    private FrameworkElement? _dlAllLink;
+    private FrameworkElement? _dlAllLink, _dlClearPill, _dlDragHint;
     private bool _lassoing; // keeps the island open while you draw, even if the mouse wanders off it
 
     private void InitFileSelect()
     {
         DownloadsTab.Background = Brushes.Transparent; // the gaps between rows can start a lasso too
-        // the shelf row gets the thin bar too, lying along the bottom
+        // the shelf's files fill row by row and scroll down past two rows, with the thin bar on the right
         var shelfParent = (Panel)ShelfScroll.Parent;
         shelfParent.Children.Remove(ShelfScroll);
         ShelfScroll.Content = null;
-        var shelfHost = Scroller(ShelfItems, horizontal: true);
-        shelfHost.Margin = new Thickness(6, 2, 6, 2); // (the cards are 76 tall: with the bar below, a marked one's frame must still fit)
+        var shelfHost = Scroller(ShelfItems);
+        shelfHost.Margin = new Thickness(6, 2, 2, 2);
         ShelfScroll = (ScrollViewer)shelfHost.Children[0];
         shelfParent.Children.Add(shelfHost);
         // on a side the shelf is tall: the same files in a grid, scrolling down (they move to this one there)
@@ -54,6 +56,18 @@ public partial class MainWindow
         var pillRow = new StackPanel { Orientation = Orientation.Horizontal };
         pillRow.Children.Add(_selPillText);
         pillRow.Children.Add(new TextBlock { Text = "✕", FontSize = 9, Opacity = 0.65, Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
+        // (the shelf's "Todos": between the count and the ✕, after a thin line)
+        _selPillAll = new TextBlock { FontSize = 10.5, FontWeight = FontWeights.SemiBold, Opacity = 0.8, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(7, 0, 0, 0) };
+        _selPillAllLine = new Border { Child = _selPillAll, BorderThickness = new Thickness(1, 0, 0, 0), Margin = new Thickness(7, 1, 0, 1), Visibility = Visibility.Collapsed, Background = Brushes.Transparent };
+        _selPillAllLine.MouseLeftButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            SoundService.Play(Sfx.Click);
+            ActiveSelector?.MarkAll();
+        };
+        _selPillAllLine.MouseEnter += (_, _) => _selPillAll.Opacity = 1;
+        _selPillAllLine.MouseLeave += (_, _) => _selPillAll.Opacity = 0.8;
+        pillRow.Children.Insert(1, _selPillAllLine);
         _selPill = new Border
         {
             Child = pillRow, CornerRadius = new CornerRadius(10), Padding = new Thickness(9, 2.5, 8, 2.5),
@@ -63,10 +77,28 @@ public partial class MainWindow
         {
             e.Handled = true;
             SoundService.Play(Sfx.Click);
-            ActiveSelector?.ClearMarks();
+            ActiveSelector?.Reset(); // (the way out of selecting: marks and the mode go together)
         };
         // in the middle of the header, in place of the date while files are marked (the right side is full)
         ((Panel)HeaderClaudeDot.Parent).Children.Add(_selPill);
+        _selPill.SizeChanged += (_, _) => NudgeSelPill();
+    }
+
+    /// <summary>The count (with Todos and ✕) is wider than the date: centred, it could run over the title's end (the
+    /// eyes), so it steps right just enough.</summary>
+    private void NudgeSelPill()
+    {
+        var center = (FrameworkElement)_selPill.Parent;
+        var title = (FrameworkElement)HeaderA.Parent;
+        double shift = 0;
+        if (_selPillOn && title.IsVisible && center.Parent is FrameworkElement row)
+        {
+            double titleRight = title.TranslatePoint(new Point(title.ActualWidth, 0), row).X;
+            double left = (row.ActualWidth - center.ActualWidth) / 2; // (where centring puts it, before any shift)
+            shift = Math.Max(0, titleRight + 8 - left);
+        }
+        if (center.RenderTransform is not TranslateTransform t) center.RenderTransform = t = new TranslateTransform();
+        t.X = shift;
     }
 
     private FileSelector? ActiveSelector => _tab switch { Tab.Shelf => _shelfSel, Tab.Downloads => _dlSel, _ => null };
@@ -75,6 +107,7 @@ public partial class MainWindow
     private void ResetFileSelection()
     {
         if (_shelfSel == null || _draggingOut) return;
+        CloseShelfMenu();
         _shelfSel.Reset();
         _dlSel.Reset();
     }
@@ -85,27 +118,38 @@ public partial class MainWindow
         if (_shelfSel == null) return;
         var s = ActiveSelector;
         int n = s?.Marked.Count ?? 0;
-        if (n > 0 && s != null)
+        bool pill = _selPillOn = s != null && (n > 0 || s.Mode);
+        if (pill)
         {
-            _selPillText.Text = n == 1 ? Loc.T("sel.one") : Loc.F("sel.count", n);
-            var c = s.Color;
-            _selPillText.Foreground = new SolidColorBrush(c);
-            ((TextBlock)((Panel)_selPill.Child).Children[1]).Foreground = new SolidColorBrush(c);
+            _selPillText.Text = n == 0 ? Loc.T("sel.none") : n == 1 ? Loc.T("sel.one") : Loc.F("sel.count", n);
+            var c = s!.Color;
+            var brush = new SolidColorBrush(c);
+            _selPillText.Foreground = brush;
+            ((TextBlock)((Panel)_selPill.Child).Children[^1]).Foreground = brush;
             _selPill.Background = new SolidColorBrush(Color.FromArgb(0x24, c.R, c.G, c.B));
+            // the shelf runs its selection from here: Todos and the ✕ (its bottom row is left to the actions)
+            bool shelf = s == _shelfSel;
+            _selPillAll.Text = Loc.T("sel.allshort");
+            _selPillAll.Foreground = brush;
+            _selPillAllLine.BorderBrush = new SolidColorBrush(Color.FromArgb(0x55, c.R, c.G, c.B));
+            _selPillAllLine.Visibility = shelf && n < s.Items.Count ? Visibility.Visible : Visibility.Collapsed;
+            _selPill.ToolTip = shelf ? Loc.T("shelf.hint.sel") : null;
         }
         // (the count comes in where the date and the time were, and they come back the same way)
-        if (n > 0) DatePill.Visibility = HeaderTime.Visibility = Visibility.Collapsed;
+        if (pill) DatePill.Visibility = HeaderTime.Visibility = Visibility.Collapsed;
         else _selPill.Visibility = Visibility.Collapsed;
-        FadeVisible(_selPill, n > 0, rise: 0);
-        FadeVisible(DatePill, n == 0, rise: 0);
-        FadeVisible(HeaderTime, n == 0, rise: 0);
+        FadeVisible(_selPill, pill, rise: 0);
+        FadeVisible(DatePill, !pill, rise: 0);
+        FadeVisible(HeaderTime, !pill, rise: 0);
+        Dispatcher.BeginInvoke(NudgeSelPill, System.Windows.Threading.DispatcherPriority.Loaded);
 
         bool shelfMode = _shelfSel.Mode;
-        ShelfSelect.Visibility = _shelf.Count >= 2 ? Visibility.Visible : Visibility.Collapsed;
-        ShelfSelectText.Text = Loc.T(shelfMode ? "sel.done" : "sel.select");
-        ShelfSelectText.Foreground = shelfMode ? new SolidColorBrush(ShelfColor) : new SolidColorBrush(Color.FromArgb(0xB3, 255, 255, 255));
-        ShelfClearText.Text = Loc.T(shelfMode ? "sel.all" : "shelf.clear");
-        ShelfHint.Text = Loc.T(_shelfSel.Marked.Count > 0 ? "shelf.hint.sel" : "shelf.hint");
+        ShelfSelect.Visibility = _shelf.Count >= 2 && !shelfMode ? Visibility.Visible : Visibility.Collapsed;
+        ShelfSelectText.Text = Loc.T("sel.select");
+        ShelfClearText.Text = Loc.T("shelf.clear");
+        if (shelfMode) ShowShelfKeysHint();
+        else ShelfHint.Text = Loc.T("shelf.hint");
+        UpdateShelfActs();
 
         if (_dlSelectText != null)
         {
@@ -114,6 +158,9 @@ public partial class MainWindow
         }
         if (_dlAllText != null) _dlAllText.Text = Loc.T("sel.all");
         if (_dlAllLink != null) _dlAllLink.Visibility = _dlSel.Mode ? Visibility.Visible : Visibility.Collapsed;
+        bool dlMarking = _dlSel.Mode || _dlSel.Marked.Count > 0;
+        if (_dlClearPill != null) _dlClearPill.Visibility = dlMarking ? Visibility.Collapsed : Visibility.Visible;
+        if (_dlDragHint != null) _dlDragHint.Visibility = dlMarking ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void ShelfSelect_Click(object sender, RoutedEventArgs e)
@@ -174,7 +221,7 @@ public partial class MainWindow
         {
             if (files.Length > 1)
             {
-                ghost = new DragGhost(files.Take(3).Select(Thumb).ToList(), files.Length);
+                ghost = new DragGhost(files.Take(3).Select(f => Thumb(f)).ToList(), files.Length);
                 ghost.Show();
                 ghost.FollowCursor();
                 source.GiveFeedback += follow;
@@ -265,6 +312,7 @@ public partial class MainWindow
 
         private void Repaint()
         {
+            if (Marked.Count > 0) Mode = true; // (marking a file, however it was done, is selecting: one mode, one way out)
             foreach (var i in Items) i.Paint(Marked.Contains(i.Path), Mode);
             _w.UpdateSelChrome();
         }
@@ -381,7 +429,7 @@ public partial class MainWindow
         {
             if (p.Item is not { } item)
             {
-                if (!p.Ctrl && !p.Shift && Marked.Count > 0) ClearMarks(); // a click on nothing lets go
+                if (!p.Ctrl && !p.Shift) Reset(); // a click on nothing lets go (and leaves selecting)
                 return;
             }
             if (p.Shift)
@@ -418,7 +466,7 @@ public partial class MainWindow
             {
                 Marked.Clear();
                 _anchor = null;
-                if (_w._state != IslandState.Expanded) Mode = false;
+                Mode = false; // (the files went where they were taken: selecting ends)
                 Repaint();
                 AfterDrag?.Invoke();
             });

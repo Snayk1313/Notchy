@@ -1,6 +1,7 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
@@ -28,8 +29,10 @@ public static class NotificationOpener
             try
             {
                 // what it said when it arrived (exact, even after the app removed it from Windows), else Windows' copy
-                string? payload = n.Payload ?? NotificationService.PayloadFor(n);
-                if (payload == null) return false;
+                string? payload = string.IsNullOrEmpty(n.Payload) ? NotificationService.PayloadFor(n) : n.Payload;
+                // Windows keeps nothing of some apps' notifications (Telegram): handing them empty arguments did nothing,
+                // not even bring them forward; false opens the app instead
+                if (string.IsNullOrEmpty(payload)) return false;
                 var toast = Regex.Match(payload, "<toast[^>]*>").Value;
                 string launch = System.Net.WebUtility.HtmlDecode(Regex.Match(toast, "\\slaunch=\"([^\"]*)\"").Groups[1].Value);
                 string kind = Regex.Match(toast, "activationType=\"([^\"]*)\"").Groups[1].Value.ToLowerInvariant();
@@ -40,6 +43,10 @@ public static class NotificationOpener
                 // ("type=click&tag=<id>") and fires its click, like a click on Windows' own pop-up
                 if (launch.Length == 0 && (n.Tag ?? NotificationService.TagFor(n)) is { Length: > 0 } tag)
                     launch = $"type=click&tag={tag}";
+                // Telegram answers a notification only once (it forgets it when opened): the next clicks go by its link
+                bool again;
+                lock (Lock) again = !Handed.Add(n.AppId + "\n" + launch);
+                if (again && TelegramLink(launch) is { } link) return OpenLink(link);
                 return Activate(n.AppId, launch);
             }
             catch (Exception ex)
@@ -48,6 +55,26 @@ public static class NotificationOpener
                 return false;
             }
         });
+    }
+
+    private static readonly HashSet<string> Handed = new(); // (notifications already handed to their app, while Notchy runs)
+
+    /// <summary>
+    /// Telegram's own link to the message a notification is about ("peer=…&amp;msg=…" in its arguments): a group or
+    /// channel's post, or a person's chat. Null for anything else.
+    /// </summary>
+    internal static string? TelegramLink(string launch)
+    {
+        var args = Regex.Matches(launch, "([a-z]+)=([0-9]+)").ToDictionary(m => m.Groups[1].Value, m => m.Groups[2].Value);
+        if (!args.TryGetValue("peer", out var p) || !ulong.TryParse(p, out ulong peer) || !args.ContainsKey("pid")) return null;
+        ulong id = peer & ((1UL << 48) - 1), type = peer >> 48; // (Telegram Desktop's peer: its kind above bit 48)
+        args.TryGetValue("msg", out var msg);
+        return type switch
+        {
+            2 => $"tg://privatepost?channel={id}" + (msg is { Length: > 0 } ? $"&post={msg}" : ""),
+            0 => $"tg://user?id={id}",
+            _ => null
+        };
     }
 
     // ---- links (activationType="protocol") ---------------------------------------------
