@@ -14,7 +14,8 @@ namespace Notchy;
 public sealed class NoteFile
 {
     /// <summary>Above this, the file opens read-only (the editor isn't meant for logs and dumps).</summary>
-    public const long MaxEditBytes = 5 * 1024 * 1024;
+    /// <summary>Above this a file only opens to read, in the light viewer (a text box takes ~1 s per MB to show).</summary>
+    public const long MaxEditBytes = 1024 * 1024;
 
     public string Path { get; private set; }
     public Encoding Encoding { get; private set; }

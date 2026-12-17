@@ -45,6 +45,16 @@ public sealed class TrayMenu : Window
         FontFamily = (FontFamily)Application.Current.FindResource("UiFont");
 
         var list = new StackPanel { Margin = new Thickness(6) };
+        list.Children.Add(Row("\uE710", Loc.T("notes.new"), null, () =>
+        {
+            CloseOnce();
+            NotesWindow.OpenNew();
+        }));
+        list.Children.Add(Row("\uE70B", Loc.T("menu.notes"), null, () =>
+        {
+            CloseOnce();
+            NotesWindow.Open();
+        }));
         list.Children.Add(Row("", Loc.T("menu.settings"), null, () =>
         {
             CloseOnce();

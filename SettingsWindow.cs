@@ -1285,6 +1285,13 @@ public sealed partial class SettingsWindow : Window
         (name, labels) => name == "Snapshot" ? Loc.T("s.cap.key.prtsc") : Loc.F("s.cap.key.set", string.Join(" + ", labels)),
         Loc.T("s.cap.key.off"), Loc.T("s.cap.key.needmod"), true);
 
+    /// <summary>Notchy Notas' shortcut field: Win+Alt+N by default, any combination with Ctrl, Alt, Shift or Win.</summary>
+    private ShortcutSpec NotesShortcut() => new(Loc.T("s.no.key"),
+        () => S.NotesHotkey, v => S.NotesHotkey = v, v => Island?.SetNotesHotkey(v),
+        () => false, () => Island?.SetNotesHotkey(""),
+        (name, labels) => Loc.F("s.no.key.set", string.Join(" + ", labels)),
+        Loc.T("s.no.key.off"), Loc.T("s.no.key.needmod"), false);
+
     private StackPanel FilesPage()
     {
         var p = Page("files");
@@ -1292,6 +1299,7 @@ public sealed partial class SettingsWindow : Window
         Row(main, Loc.T("s.fi.xfer"), Loc.T("s.fi.xfer.d"), Toggle(S.TransferProgress, v => S.TransferProgress = v));
         Row(main, Loc.T("s.fi.shelf"), Loc.T("s.fi.shelf.d"), Toggle(S.ShelfEnabled, v => S.ShelfEnabled = v));
         Row(main, Loc.T("s.fi.notes"), Loc.T("s.fi.notes.d"), ActionButton(Loc.T("s.fi.notes.b"), NotesSend.OpenDefaultApps));
+        ShortcutRow(main, NotesShortcut());
 
         var cap = Section(p, Loc.T("s.sec.capture"));
         ShortcutRow(cap, CaptureShortcut());

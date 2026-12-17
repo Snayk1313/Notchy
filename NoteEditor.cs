@@ -36,6 +36,11 @@ public sealed class NoteEditor : Border
 
     private readonly RichTextBox? _rich;
     private readonly TextBox? _plain;
+    /// <summary>A big text (a log...): read in a list that draws only the lines on screen (a TextBox lays out all of them first: 6 s for 6 MB).</summary>
+    private readonly ListBox? _view;
+    private readonly string? _viewText;
+    private readonly ViewLine[]? _viewLines;
+    private sealed record ViewLine(int N, string T);
     private readonly Brush _accent;
     private bool _building;
 
@@ -44,6 +49,48 @@ public sealed class NoteEditor : Border
 
     /// <summary>The text changed (typed, a box ticked, a format applied); not raised while <see cref="Text"/> is set.</summary>
     public event Action? Changed;
+
+    /// <summary>
+    /// A big text, only to read: lines drawn as they scroll into view; select lines (Shift/Ctrl + click), Ctrl+C copies
+    /// them, find goes line by line. shortcut: no selecting part of a line here; a real big-file editor if that's missed.
+    /// </summary>
+    public static NoteEditor Viewer(string text, Color accent, double fontSize) => new(text, accent, fontSize);
+
+    private NoteEditor(string text, Color accent, double fontSize)
+    {
+        BaseSize = fontSize;
+        _accent = Frozen(accent);
+        _viewText = text;
+        _viewLines = text.Split('\n').Select((t, i) => new ViewLine(i, t)).ToArray();
+        var picked = Frozen(Color.FromArgb(0x55, accent.R, accent.G, accent.B));
+        // each line: a plain text, a soft accent behind the picked ones (not the ListBox's own blue)
+        var back = new FrameworkElementFactory(typeof(Border), "back");
+        var content = new FrameworkElementFactory(typeof(ContentPresenter));
+        back.AppendChild(content);
+        var template = new ControlTemplate(typeof(ListBoxItem)) { VisualTree = back };
+        var selected = new Trigger { Property = ListBoxItem.IsSelectedProperty, Value = true };
+        selected.Setters.Add(new Setter(Border.BackgroundProperty, picked, "back"));
+        template.Triggers.Add(selected);
+        var item = new Style(typeof(ListBoxItem));
+        item.Setters.Add(new Setter(Control.TemplateProperty, template));
+        item.Setters.Add(new Setter(FocusVisualStyleProperty, null));
+        var line = new FrameworkElementFactory(typeof(TextBlock));
+        line.SetBinding(TextBlock.TextProperty, new System.Windows.Data.Binding(nameof(ViewLine.T)));
+        line.SetValue(TextBlock.ForegroundProperty, Ink);
+        line.SetValue(TextBlock.FontSizeProperty, fontSize);
+        line.SetResourceReference(TextBlock.FontFamilyProperty, "UiFont");
+        _view = new ListBox
+        {
+            Background = Clear, BorderThickness = new Thickness(0), Padding = new Thickness(2, 0, 0, 0), ItemsSource = _viewLines,
+            SelectionMode = SelectionMode.Extended, ItemContainerStyle = item, ItemTemplate = new DataTemplate { VisualTree = line },
+            FocusVisualStyle = null,
+        };
+        VirtualizingPanel.SetIsVirtualizing(_view, true);
+        VirtualizingPanel.SetVirtualizationMode(_view, VirtualizationMode.Recycling);
+        ScrollViewer.SetHorizontalScrollBarVisibility(_view, ScrollBarVisibility.Auto);
+        _view.CommandBindings.Add(new CommandBinding(ApplicationCommands.Copy, (_, _) => { if (SelectedText.Length > 0) Clipboard.SetText(SelectedText); }));
+        Child = _view;
+    }
 
     public NoteEditor(bool markdown, Color accent, double fontSize = 13)
     {
@@ -82,7 +129,9 @@ public sealed class NoteEditor : Border
     }
 
     /// <summary>What's selected, as plain text (the window's find box starts with it).</summary>
-    public string SelectedText => _rich?.Selection.Text ?? _plain?.SelectedText ?? "";
+    public string SelectedText => _view != null
+        ? string.Join("\n", _view.SelectedItems.Cast<ViewLine>().OrderBy(l => l.N).Select(l => l.T))
+        : _rich?.Selection.Text ?? _plain?.SelectedText ?? "";
 
     /// <summary>Read-only (a file too big, or one Windows won't let us write): it can still be read, selected and copied.</summary>
     public bool ReadOnly
@@ -101,16 +150,25 @@ public sealed class NoteEditor : Border
         }
     }
 
-    public new void Focus() => ((UIElement?)_rich ?? _plain)?.Focus();
+    /// <summary>The keyboard on the text, at its end (the shortcut opens the note to go on writing).</summary>
+    public void FocusEnd()
+    {
+        if (_view != null) { _view.Focus(); return; }
+        if (_rich != null) { _rich.Focus(); _rich.CaretPosition = _rich.Document.ContentEnd; _rich.ScrollToEnd(); }
+        else if (_plain != null) { _plain.Focus(); _plain.CaretIndex = _plain.Text.Length; _plain.ScrollToEnd(); }
+    }
+
+    public new void Focus() => ((UIElement?)_rich ?? (UIElement?)_plain ?? _view)?.Focus();
 
     /// <summary>The note's text, with "\n" line breaks.</summary>
     public string Text
     {
-        get => _rich != null
+        get => _viewText ?? (_rich != null
             ? string.Join("\n", _rich.Document.Blocks.OfType<Paragraph>().Select(p => MarkdownLite.Emit(Read(p))))
-            : _plain!.Text.Replace("\r\n", "\n");
+            : _plain!.Text.Replace("\r\n", "\n"));
         set
         {
+            if (_view != null) return; // (a viewer shows the text it was made with)
             _building = true;
             try
             {
@@ -291,6 +349,19 @@ public sealed class NoteEditor : Border
     public bool FindNext(string q)
     {
         if (q.Length == 0) return false;
+        if (_view != null)
+        {
+            int from = _view.SelectedIndex + 1, n = _viewLines!.Length;
+            for (int k = 0; k < n; k++)
+            {
+                int i = (from + k) % n;
+                if (!_viewLines[i].T.Contains(q, StringComparison.CurrentCultureIgnoreCase)) continue;
+                _view.SelectedIndex = i;
+                _view.ScrollIntoView(_viewLines[i]);
+                return true;
+            }
+            return false;
+        }
         if (_plain != null)
         {
             string t = _plain.Text;
@@ -324,7 +395,7 @@ public sealed class NoteEditor : Border
     /// <summary>Replaces the selection when it's <paramref name="q"/>, then finds the next one.</summary>
     public bool ReplaceNext(string q, string with)
     {
-        if (q.Length == 0) return false;
+        if (q.Length == 0 || _view != null) return false;
         if (_plain != null)
         {
             if (string.Equals(_plain.SelectedText, q, StringComparison.CurrentCultureIgnoreCase)) _plain.SelectedText = with;
@@ -340,7 +411,7 @@ public sealed class NoteEditor : Border
     /// <summary>Every <paramref name="q"/> becomes <paramref name="with"/>; how many.</summary>
     public int ReplaceAll(string q, string with)
     {
-        if (q.Length == 0) return 0;
+        if (q.Length == 0 || _view != null) return 0;
         int n = 0;
         if (_plain != null)
         {

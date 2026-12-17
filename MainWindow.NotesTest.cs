@@ -1,4 +1,4 @@
-#if DEBUG
+﻿#if DEBUG
 using System;
 using System.IO;
 using System.Linq;
@@ -426,6 +426,7 @@ public partial class MainWindow
     {
         string log = Path.Combine(folder, "notasabrir.txt");
         File.WriteAllText(log, "");
+        WatchHangs(log);
         int fails = 0;
         void Check(string what, bool ok, string got = "")
         {
@@ -447,12 +448,14 @@ public partial class MainWindow
         await Task.Delay(3000);
 
         // "Notchy.exe --notas compras.txt" while Notchy runs: over the local channel
+        _hangStep = "--notas compras.txt";
         bool sent = ShelfSend.ToRunning(new[] { a }, NotesSend.Key);
         await Task.Delay(1200);
         Check("--notas pelo canal local", sent && NotesWindow.Current?.TestFile?.Path == a, sent ? NotesWindow.Current?.TestFile?.Path ?? "janela não abriu" : "canal fechado");
         Check("vira arquivo recente", S.NotesRecent.FirstOrDefault() == a);
 
         // several at once: the last stays open, all in the recent files
+        _hangStep = "vários (registro.log de 6 MB + LEIA-ME.md)";
         OpenInNotesWindow(new[] { big, b });
         await Task.Delay(500);
         var w = NotesWindow.Current!;
@@ -460,11 +463,21 @@ public partial class MainWindow
         Check("vários: todos nos recentes", S.NotesRecent.Take(3).SequenceEqual(new[] { b, big, a }), string.Join(" | ", S.NotesRecent.Select(Path.GetFileName)));
         Check("md de fora com formatação", w.TestFormat);
         await ShotAsync(folder, "na1_md_de_fora", 200, (FrameworkElement)w.Content);
+        _hangStep = "abrir registro.log (6 MB)";
         w.OpenFile(big);
         await Task.Delay(400);
+        _hangStep = "registro.log aberto";
+        await Task.Delay(2000);
         Check("arquivo grande só leitura", w.TestFile?.ReadOnly == true && w.TestBar == Loc.T("notes.ro"), w.TestBar ?? "sem aviso");
         await ShotAsync(folder, "na2_grande", 200, (FrameworkElement)w.Content);
+        // the light viewer: find goes to the line, the picked line is what Ctrl+C copies, nothing to replace
+        var ed = w.TestEditor!;
+        Check("arquivo grande no visualizador leve", ed.Child is ListBox, ed.Child?.GetType().Name ?? "nada");
+        bool found = ed.FindNext("comprida");
+        Check("buscar no arquivo grande", found && ed.SelectedText.Contains("comprida"), ed.SelectedText);
+        Check("nada a substituir no arquivo grande", !ed.ReplaceNext("comprida", "x") && ed.ReplaceAll("comprida", "x") == 0);
         // none: just the window
+        _hangStep = "fechar a janela";
         w.Close();
         OpenInNotesWindow(Array.Empty<string>());
         await Task.Delay(500);
@@ -472,6 +485,7 @@ public partial class MainWindow
         NotesWindow.Current?.Close();
 
         // "Abrir com": written for this exe, then removed
+        _hangStep = "registro do Abrir com";
         NotesSend.Register(repoint: true);
         using (var cmd = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Classes\Notchy.Notas\shell\open\command"))
             Check("abrir com: comando", (cmd?.GetValue(null) as string) == $"\"{Environment.ProcessPath}\" --notas \"%1\"", cmd?.GetValue(null) as string ?? "nada");
@@ -483,6 +497,103 @@ public partial class MainWindow
         using (var gone = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Classes\Notchy.Notas"))
             Check("desinstalar remove", gone == null && Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Classes\.md\OpenWithProgids")?.GetValueNames().Contains("Notchy.Notas") != true);
         File.AppendAllText(log, fails == 0 ? "TUDO OK" + Environment.NewLine : $"{fails} ERRO(S)" + Environment.NewLine);
+    }
+
+    /// <summary>
+    /// The shortcut and the tray (NOTCHY_NOTESKEYTEST, quick): Win+Alt+N pressed for real opens the island on Notas with
+    /// the keyboard at the end of the note, again closes it, "" turns it off; the tray's "Nova nota". Test folders only.
+    /// </summary>
+    private async Task NotesKeyTestAsync(string folder)
+    {
+        string log = Path.Combine(folder, "notasatalho.txt");
+        File.WriteAllText(log, "");
+        WatchHangs(log);
+        int fails = 0;
+        void Check(string what, bool ok, string got = "")
+        {
+            if (!ok) fails++;
+            File.AppendAllText(log, $"{(ok ? "ok  " : "ERRO")} {what}{(got.Length > 0 ? ": " + got : "")}" + Environment.NewLine);
+        }
+        _notesDontCommit = true;
+        NotesWindow.DontCommit = true;
+        string dir = Path.Combine(folder, "notas");
+        foreach (var d in new[] { dir, Path.Combine(folder, "rascunhos") }) { if (Directory.Exists(d)) Directory.Delete(d, true); Directory.CreateDirectory(d); }
+        NotesStore.Folder = dir;
+        NoteDrafts.Folder = Path.Combine(folder, "rascunhos");
+        S.NotesPinned = new();
+        S.NotesWindow = "";
+        string mercado = Path.Combine(dir, "Mercado.md");
+        File.WriteAllText(mercado, "- [ ] Café\n- [ ] Leite");
+        await Task.Delay(4000);
+
+        void Press()
+        {
+            foreach (byte k in new byte[] { 0x5B, 0x12, 0x4E }) keybd_event(k, 0, 0, UIntPtr.Zero);
+            foreach (byte k in new byte[] { 0x4E, 0x12, 0x5B }) keybd_event(k, 0, 2, UIntPtr.Zero);
+        }
+        Check("atalho padrão", S.NotesHotkey == "Win+Alt+N", S.NotesHotkey);
+        _hangStep = "atalho abre";
+        File.AppendAllText(log, $"antes: estado={_state} frente={Native.IsForeground(_hwnd)} tela cheia={FullscreenHidesIsland}" + Environment.NewLine);
+        Press();
+        for (int i = 0; i < 30 && _state != IslandState.Expanded; i++) await Task.Delay(100);
+        File.AppendAllText(log, $"depois: estado={_state}" + Environment.NewLine);
+        await Task.Delay(300);
+        Check("Win+Alt+N abre a aba Notas", _state == IslandState.Expanded && _tab == Tab.Notes, $"estado={_state} aba={_tab}");
+        Check("pronta para escrever", _noteEditor?.IsKeyboardFocusWithin == true, $"ilha na frente={Native.IsForeground(_hwnd)}");
+        bool atEnd = _noteEditor?.Rich?.CaretPosition.GetOffsetToPosition(_noteEditor.Rich.Document.ContentEnd) is int left && left <= 2;
+        Check("cursor no fim da nota", atEnd);
+        _hangStep = "print";
+        await ShotAsync(folder, "nk1_atalho", 300);
+        _hangStep = "atalho fecha";
+        _noteEditor!.BreakLine();
+        Press();
+        await Task.Delay(1000);
+        Check("de novo fecha", _state != IslandState.Expanded && _noteEditor?.IsKeyboardFocusWithin != true, $"estado={_state}");
+        Check("e salva o que foi escrito", !_noteDirty);
+
+        // turned off
+        _hangStep = "sem atalho";
+        SetNotesHotkey("");
+        Press();
+        await Task.Delay(800);
+        Check("sem atalho, não abre", _state != IslandState.Expanded, $"estado={_state}");
+        SetNotesHotkey(S.NotesHotkey);
+
+        // the tray's "Nova nota"
+        _hangStep = "bandeja abre a janela";
+        NotesWindow.OpenNew();
+        await Task.Delay(800);
+        _hangStep = "janela aberta";
+        await Task.Delay(3000);
+        var w = NotesWindow.Current;
+        Check("bandeja: nova nota na janela", w?.TestFile != null && Path.GetFileName(w.TestFile.Path) == Loc.T("notes.new") + ".md" && File.Exists(w.TestFile.Path), w?.TestFile?.Path ?? "nada");
+        Check("bandeja: nome pronto para digitar", w?.TestTitle.IsKeyboardFocused == true);
+        _hangStep = "fechando a janela";
+        w?.Close();
+        await Task.Delay(1500);
+        _hangStep = "fim";
+        File.AppendAllText(log, fails == 0 ? "TUDO OK" + Environment.NewLine : $"{fails} ERRO(S)" + Environment.NewLine);
+    }
+
+    /// <summary>Snapshot tests: the step the app is in, for <see cref="WatchHangs"/>.</summary>
+    private static volatile string _hangStep = "abrindo";
+
+    /// <summary>A watcher for the snapshot tests: every time the app takes over 150 ms to answer, how long and in which step.</summary>
+    private void WatchHangs(string log)
+    {
+        var ui = Dispatcher;
+        new System.Threading.Thread(() =>
+        {
+            var clock = new System.Diagnostics.Stopwatch();
+            while (!ui.HasShutdownStarted)
+            {
+                clock.Restart();
+                try { ui.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.Input, System.Threading.CancellationToken.None, TimeSpan.FromSeconds(30)); }
+                catch (Exception) { break; }
+                if (clock.ElapsedMilliseconds > 150) File.AppendAllText(log, $"TRAVOU {clock.ElapsedMilliseconds} ms em: {_hangStep}" + Environment.NewLine);
+                System.Threading.Thread.Sleep(50);
+            }
+        }) { IsBackground = true }.Start();
     }
 
     /// <summary>The window as it is on screen (its glass included), for the snapshot tests.</summary>

@@ -62,6 +62,9 @@ public sealed class NotesWindow : Window
         return w;
     }
 
+    /// <summary>The window with a new note, its name ready to type (the tray's "Nova nota").</summary>
+    public static void OpenNew() => Open().NewNote();
+
     private NotesWindow()
     {
         Current = this;
@@ -339,7 +342,10 @@ public sealed class NotesWindow : Window
         _dirty = _failed = false;
         if (!InFolder(file.Path)) Remember(file.Path);
 
-        var ed = new NoteEditor(file.IsMarkdown, Accent, 14) { ReadOnly = file.ReadOnly, Wrap = _wrap, LayoutTransform = new ScaleTransform(_zoom, _zoom) };
+        // a big text (a log...): the light viewer, a text box lays out every line before showing it (6 MB held the app 6 s)
+        bool huge = file.Text.Length > NoteFile.MaxEditBytes;
+        var ed = huge ? NoteEditor.Viewer(file.Text, Accent, 14) : new NoteEditor(file.IsMarkdown, Accent, 14) { ReadOnly = file.ReadOnly, Wrap = _wrap };
+        ed.LayoutTransform = new ScaleTransform(_zoom, _zoom);
         ed.Text = file.Text;
         HideBar();
         // what was typed here and not saved last time comes back
@@ -369,7 +375,7 @@ public sealed class NotesWindow : Window
         _title.Text = TitleOf(file);
         _title.IsReadOnly = !IsNote;
         _format.Visibility = file.IsMarkdown && !file.ReadOnly ? Visibility.Visible : Visibility.Collapsed;
-        _wrapBtn.Visibility = file.IsMarkdown ? Visibility.Collapsed : Visibility.Visible;
+        _wrapBtn.Visibility = file.IsMarkdown || huge ? Visibility.Collapsed : Visibility.Visible;
         Title = $"{TitleOf(file)} - {Loc.T("notes.window")}";
         UpdateMeta();
         UpdateStatus();
@@ -691,12 +697,27 @@ public sealed class NotesWindow : Window
         if (!_dirty) UpdateMeta();
     }
 
+    private void ShowCounts((int words, int done, int tasks) c)
+    {
+        _words.Text = Loc.F(c.words == 1 ? "notes.word" : "notes.words", c.words);
+        _tasks.Text = c.tasks > 0 ? Loc.F("notes.tasks", c.done, c.tasks) : "";
+        _tasks.Visibility = _tasks.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     private void UpdateCounts()
     {
         if (_file == null || _editor == null) return;
-        var (words, done, tasks) = NoteEditor.Count(_editor.Text, _file.IsMarkdown);
-        _words.Text = Loc.F(words == 1 ? "notes.word" : "notes.words", words);
-        _tasks.Text = tasks > 0 ? Loc.F("notes.tasks", done, tasks) : "";
+        string text = _editor.Text;
+        if (text.Length > 200_000)
+        {
+            // a big text is counted aside (6 MB: half a second), the footer filled in when done if it's still the same file
+            var file = _file;
+            _words.Text = "";
+            _tasks.Text = "";
+            System.Threading.Tasks.Task.Run(() => NoteEditor.Count(text, file.IsMarkdown))
+                .ContinueWith(t => { if (_file == file) ShowCounts(t.Result); }, System.Threading.Tasks.TaskScheduler.FromCurrentSynchronizationContext());
+        }
+        else ShowCounts(NoteEditor.Count(text, _file.IsMarkdown));
         _enc.Text = $"{_file.EncodingName} · {_file.EolName}";
         _zoomText.Text = Math.Abs(_zoom - 1) < 0.01 ? "" : $"{_zoom * 100:0}%";
         foreach (var t in new[] { _tasks, _zoomText }) t.Visibility = t.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
