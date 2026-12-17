@@ -21,17 +21,20 @@ public static class ShelfSend
 
     public static bool IsCommand(string arg) => arg is "--prateleira" or "--shelf";
 
-    /// <summary>Hands the files to the running Notchy; false when there's none.</summary>
-    public static bool ToRunning(string[] paths)
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool AllowSetForegroundWindow(int processId);
+
+    /// <summary>Hands the files to the running Notchy (under <paramref name="key"/>: the shelf, or Notchy Notas); false when there's none.</summary>
+    public static bool ToRunning(string[] paths, string key = Key)
     {
         try
         {
+            AllowSetForegroundWindow(-1); // (this start came from a click: the running Notchy may bring its window forward)
             using var client = new TcpClient();
             var connect = client.ConnectAsync("127.0.0.1", Program.HookPort);
             if (!connect.Wait(400) || !client.Connected) return false;
             using var net = client.GetStream();
             net.WriteTimeout = 800;
-            byte[] payload = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new System.Collections.Generic.Dictionary<string, string[]> { [Key] = paths }));
+            byte[] payload = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new System.Collections.Generic.Dictionary<string, string[]> { [key] = paths }));
             net.Write(payload, 0, payload.Length);
             return true;
         }

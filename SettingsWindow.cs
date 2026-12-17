@@ -1291,6 +1291,7 @@ public sealed partial class SettingsWindow : Window
         var main = Section(p);
         Row(main, Loc.T("s.fi.xfer"), Loc.T("s.fi.xfer.d"), Toggle(S.TransferProgress, v => S.TransferProgress = v));
         Row(main, Loc.T("s.fi.shelf"), Loc.T("s.fi.shelf.d"), Toggle(S.ShelfEnabled, v => S.ShelfEnabled = v));
+        Row(main, Loc.T("s.fi.notes"), Loc.T("s.fi.notes.d"), ActionButton(Loc.T("s.fi.notes.b"), NotesSend.OpenDefaultApps));
 
         var cap = Section(p, Loc.T("s.sec.capture"));
         ShortcutRow(cap, CaptureShortcut());

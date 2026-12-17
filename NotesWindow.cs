@@ -286,6 +286,21 @@ public sealed class NotesWindow : Window
         };
         Activated += (_, _) => CheckDisk();
         Closing += (_, _) => { LeaveFile(); DropEmptyCreated(null); SavePlace(); };
+        // files dragged in open here (before the editor, which would paste them into the text)
+        AllowDrop = true;
+        PreviewDragOver += (_, e) =>
+        {
+            if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+            e.Effects = e.Data.GetData(DataFormats.FileDrop) is string[] f && f.Any(File.Exists) ? DragDropEffects.Copy : DragDropEffects.None;
+            e.Handled = true;
+        };
+        PreviewDrop += (_, e) =>
+        {
+            if (e.Data.GetData(DataFormats.FileDrop) is not string[] files) return;
+            e.Handled = true;
+            foreach (var f in files.Where(File.Exists)) OpenFile(f);
+            Activate();
+        };
         Loaded += (_, _) => SyncGlass();
         IsVisibleChanged += (_, _) => SyncGlass();
         Closed += (_, _) => { _glass.Close(); if (Current == this) Current = null; };
@@ -339,6 +354,7 @@ public sealed class NotesWindow : Window
             else NoteDrafts.Delete(file.Path);
         }
         if (problem != null) ShowBar(problem);
+        else if (file.ReadOnly) ShowBar(Loc.T("notes.ro"));
         ed.Changed += () =>
         {
             _dirty = true;

@@ -85,6 +85,8 @@ public sealed class ClaudeService
 
     /// <summary>Files sent to the shelf from outside (on the UI thread).</summary>
     public event Action<string[]>? ShelfFiles;
+    /// <summary>Files for the Notchy Notas window ("Notchy.exe --notas", "Abrir com"); none: just the window.</summary>
+    public event Action<string[]>? NotesFiles;
 
     public ClaudeService(Dispatcher ui)
     {
@@ -192,6 +194,13 @@ public sealed class ClaudeService
                 var paths = files.EnumerateArray().Where(f => f.ValueKind == JsonValueKind.String).Select(f => f.GetString()!).ToArray();
                 doc.Dispose();
                 _ui.InvokeAsync(() => ShelfFiles?.Invoke(paths));
+                return;
+            }
+            if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty(NotesSend.Key, out var notes) && notes.ValueKind == JsonValueKind.Array)
+            {
+                var paths = notes.EnumerateArray().Where(f => f.ValueKind == JsonValueKind.String).Select(f => f.GetString()!).ToArray();
+                doc.Dispose();
+                _ui.InvokeAsync(() => NotesFiles?.Invoke(paths));
                 return;
             }
             if (Str(root, "hook_event_name") == "PermissionRequest" && AppSettings.Current.ClaudeEnabled && AppSettings.Current.ClaudeAnswerOnIsland

@@ -418,6 +418,73 @@ public partial class MainWindow
         File.AppendAllText(log, fails == 0 ? "TUDO OK" + Environment.NewLine : $"{fails} ERRO(S)" + Environment.NewLine);
     }
 
+    /// <summary>
+    /// Files from outside (NOTCHY_NOTESOPENTEST, quick): "Notchy.exe --notas" over the local channel, several at once,
+    /// a big file read-only with its notice, and the "Abrir com" entries written and removed. Test folders only.
+    /// </summary>
+    private async Task NotesOpenTestAsync(string folder)
+    {
+        string log = Path.Combine(folder, "notasabrir.txt");
+        File.WriteAllText(log, "");
+        int fails = 0;
+        void Check(string what, bool ok, string got = "")
+        {
+            if (!ok) fails++;
+            File.AppendAllText(log, $"{(ok ? "ok  " : "ERRO")} {what}{(got.Length > 0 ? ": " + got : "")}" + Environment.NewLine);
+        }
+        _notesDontCommit = true;
+        NotesWindow.DontCommit = true;
+        string dir = Path.Combine(folder, "notas"), outside = Path.Combine(folder, "fora");
+        foreach (var d in new[] { dir, outside, Path.Combine(folder, "rascunhos") }) { if (Directory.Exists(d)) Directory.Delete(d, true); Directory.CreateDirectory(d); }
+        NotesStore.Folder = dir;
+        NoteDrafts.Folder = Path.Combine(folder, "rascunhos");
+        S.NotesRecent = new();
+        S.NotesWindow = "";
+        string a = Path.Combine(outside, "compras.txt"), b = Path.Combine(outside, "LEIA-ME.md"), big = Path.Combine(outside, "registro.log");
+        File.WriteAllText(a, "pão\r\nleite\r\n");
+        File.WriteAllText(b, "# Projeto\n\n- [ ] testar o Abrir com\n");
+        File.WriteAllText(big, string.Concat(Enumerable.Repeat("linha de registro bem comprida para encher o arquivo\r\n", 110_000)));
+        await Task.Delay(3000);
+
+        // "Notchy.exe --notas compras.txt" while Notchy runs: over the local channel
+        bool sent = ShelfSend.ToRunning(new[] { a }, NotesSend.Key);
+        await Task.Delay(1200);
+        Check("--notas pelo canal local", sent && NotesWindow.Current?.TestFile?.Path == a, sent ? NotesWindow.Current?.TestFile?.Path ?? "janela não abriu" : "canal fechado");
+        Check("vira arquivo recente", S.NotesRecent.FirstOrDefault() == a);
+
+        // several at once: the last stays open, all in the recent files
+        OpenInNotesWindow(new[] { big, b });
+        await Task.Delay(500);
+        var w = NotesWindow.Current!;
+        Check("vários: o último fica aberto", w.TestFile?.Path == b, w.TestFile?.Path ?? "");
+        Check("vários: todos nos recentes", S.NotesRecent.Take(3).SequenceEqual(new[] { b, big, a }), string.Join(" | ", S.NotesRecent.Select(Path.GetFileName)));
+        Check("md de fora com formatação", w.TestFormat);
+        await ShotAsync(folder, "na1_md_de_fora", 200, (FrameworkElement)w.Content);
+        w.OpenFile(big);
+        await Task.Delay(400);
+        Check("arquivo grande só leitura", w.TestFile?.ReadOnly == true && w.TestBar == Loc.T("notes.ro"), w.TestBar ?? "sem aviso");
+        await ShotAsync(folder, "na2_grande", 200, (FrameworkElement)w.Content);
+        // none: just the window
+        w.Close();
+        OpenInNotesWindow(Array.Empty<string>());
+        await Task.Delay(500);
+        Check("sem arquivo: só a janela", NotesWindow.Current != null);
+        NotesWindow.Current?.Close();
+
+        // "Abrir com": written for this exe, then removed
+        NotesSend.Register(repoint: true);
+        using (var cmd = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Classes\Notchy.Notas\shell\open\command"))
+            Check("abrir com: comando", (cmd?.GetValue(null) as string) == $"\"{Environment.ProcessPath}\" --notas \"%1\"", cmd?.GetValue(null) as string ?? "nada");
+        using (var with = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Classes\.md\OpenWithProgids"))
+            Check("abrir com: .md", with?.GetValueNames().Contains("Notchy.Notas") == true);
+        using (var reg = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\RegisteredApplications"))
+            Check("apps padrão do Windows", (reg?.GetValue(NotesSend.AppName) as string) == @"Software\Notchy\Notas\Capabilities");
+        NotesSend.Unregister();
+        using (var gone = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Classes\Notchy.Notas"))
+            Check("desinstalar remove", gone == null && Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Classes\.md\OpenWithProgids")?.GetValueNames().Contains("Notchy.Notas") != true);
+        File.AppendAllText(log, fails == 0 ? "TUDO OK" + Environment.NewLine : $"{fails} ERRO(S)" + Environment.NewLine);
+    }
+
     /// <summary>The window as it is on screen (its glass included), for the snapshot tests.</summary>
     private static void GrabWindow(Window w, string file)
     {

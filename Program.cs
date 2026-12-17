@@ -1,5 +1,6 @@
 ﻿using System;
 using System.IO;
+using System.Linq;
 using System.Net.Sockets;
 
 namespace Notchy;
@@ -41,6 +42,14 @@ public static class Program
             var paths = ShelfSend.Paths(args);
             if (paths.Length == 0 || ShelfSend.ToRunning(paths)) return 0;
             ShelfSend.Pending = paths;
+        }
+
+        // a text file for Notchy Notas ("--notas", also "Abrir com" in Explorer): to the running Notchy, or for this one
+        if (args.Length > 0 && NotesSend.IsCommand(args[0]))
+        {
+            var paths = ShelfSend.Paths(args).Where(File.Exists).ToArray();
+            if (ShelfSend.ToRunning(paths, NotesSend.Key)) return 0;
+            NotesSend.Pending = paths;
         }
 
         // install / update / uninstall events from the installer, then keep hooks + autostart on this exe

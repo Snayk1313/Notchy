@@ -282,3 +282,100 @@ public static class NoteDrafts
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { App.Log(ex); }
     }
 }
+
+/// <summary>
+/// Text files from outside for the Notchy Notas window: <c>Notchy.exe --notas "a.txt"</c>, which is what Explorer's
+/// "Abrir com → Notchy Notas" runs. Over the same local channel as the shelf (<see cref="ShelfSend"/>); without a Notchy
+/// running, this start opens them. Notchy Notas is offered in "Abrir com" for .txt and .md and listed in Windows'
+/// default apps, but never made the default by itself: that's the user's choice, in Windows.
+/// </summary>
+public static class NotesSend
+{
+    public const string Key = "notchy_notes";
+    /// <summary>The name Windows lists it by (default apps, "Abrir com").</summary>
+    public const string AppName = "Notchy Notas";
+    private const string ProgId = "Notchy.Notas", Caps = @"Software\Notchy\Notas\Capabilities";
+    private static readonly string[] Types = { ".txt", ".md", ".markdown" };
+
+    /// <summary>Files asked for when Notchy wasn't running yet (this start opens them; none: just the window).</summary>
+    public static string[]? Pending { get; set; }
+
+    public static bool IsCommand(string arg) => arg is "--notas" or "--notes";
+
+    [System.Runtime.InteropServices.DllImport("shell32.dll")] private static extern void SHChangeNotify(int eventId, int flags, IntPtr item1, IntPtr item2);
+
+    /// <summary>
+    /// Writes the "Abrir com" entries (current user only) when missing or pointing at an exe that's gone; the installed
+    /// Notchy (<paramref name="repoint"/>) also takes them back from a test copy.
+    /// </summary>
+    public static void Register(bool repoint)
+    {
+        try
+        {
+            string exe = Environment.ProcessPath ?? "";
+            if (exe.Length == 0) return;
+            string command = $"\"{exe}\" --notas \"%1\"";
+            using var classes = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(@"Software\Classes");
+            using (var old = classes.OpenSubKey(ProgId + @"\shell\open\command"))
+            {
+                string? was = old?.GetValue(null) as string;
+                if (was == command) return;
+                if (was != null && !repoint && ExeOf(was) is { } prev && File.Exists(prev)) return;
+            }
+            using (var prog = classes.CreateSubKey(ProgId))
+            {
+                prog.SetValue(null, AppName);
+                using (var icon = prog.CreateSubKey("DefaultIcon")) icon.SetValue(null, exe + ",0");
+                using (var app = prog.CreateSubKey("Application")) app.SetValue("ApplicationName", AppName);
+                using (var open = prog.CreateSubKey(@"shell\open")) open.SetValue("FriendlyAppName", AppName);
+                using (var cmd = prog.CreateSubKey(@"shell\open\command")) cmd.SetValue(null, command);
+            }
+            foreach (string ext in Types)
+                using (var with = classes.CreateSubKey(ext + @"\OpenWithProgids")) with.SetValue(ProgId, Array.Empty<byte>(), Microsoft.Win32.RegistryValueKind.None);
+            using (var caps = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(Caps))
+            {
+                caps.SetValue("ApplicationName", AppName);
+                caps.SetValue("ApplicationDescription", AppName);
+                using var assoc = caps.CreateSubKey("FileAssociations");
+                foreach (string ext in Types) assoc.SetValue(ext, ProgId);
+            }
+            using (var reg = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(@"Software\RegisteredApplications")) reg.SetValue(AppName, Caps);
+            SHChangeNotify(0x08000000 /* SHCNE_ASSOCCHANGED */, 0, IntPtr.Zero, IntPtr.Zero);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or System.Security.SecurityException)
+        {
+            App.Log(ex);
+        }
+    }
+
+    /// <summary>Uninstalling: every entry goes (a file made default here falls back to Windows' choice).</summary>
+    public static void Unregister()
+    {
+        try
+        {
+            var user = Microsoft.Win32.Registry.CurrentUser;
+            user.DeleteSubKeyTree(@"Software\Classes\" + ProgId, false);
+            foreach (string ext in Types)
+                using (var with = user.OpenSubKey($@"Software\Classes\{ext}\OpenWithProgids", true)) with?.DeleteValue(ProgId, false);
+            user.DeleteSubKeyTree(@"Software\Notchy\Notas", false);
+            using (var reg = user.OpenSubKey(@"Software\RegisteredApplications", true)) reg?.DeleteValue(AppName, false);
+            SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or System.Security.SecurityException)
+        {
+            App.Log(ex);
+        }
+    }
+
+    /// <summary>The exe in a command line like <c>"C:\…\Notchy.exe" --notas "%1"</c>.</summary>
+    private static string? ExeOf(string command) =>
+        command.StartsWith('"') && command.IndexOf('"', 1) is int end and > 1 ? command[1..end] : null;
+
+    /// <summary>Windows' default apps page, on Notchy Notas (where the user can make it open .txt / .md).</summary>
+    public static void OpenDefaultApps()
+    {
+        Register(repoint: false);
+        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ms-settings:defaultapps?registeredAppUser=" + Uri.EscapeDataString(AppName)) { UseShellExecute = true }); }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { App.Log(ex); }
+    }
+}

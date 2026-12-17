@@ -566,6 +566,12 @@ public partial class MainWindow
     private void Island_DragOver(object sender, DragEventArgs e)
     {
         e.Handled = true;
+        // on the Notas tab, files go to the Notchy Notas window instead of the shelf
+        if (_tab == Tab.Notes && _state == IslandState.Expanded && !_draggingOut && e.Data.GetData(DataFormats.FileDrop) is string[] text && text.Any(File.Exists))
+        {
+            e.Effects = DragDropEffects.Copy;
+            return;
+        }
         if (!S.ShelfEnabled || _draggingOut || !e.Data.GetDataPresent(DataFormats.FileDrop))
         {
             e.Effects = DragDropEffects.None;
@@ -588,6 +594,7 @@ public partial class MainWindow
         _dragOver = false;
         ShelfDropZone.Background = new SolidColorBrush(Color.FromArgb(0x0D, 255, 255, 255));
         if (_draggingOut || e.Data.GetData(DataFormats.FileDrop) is not string[] files) return;
+        if (_tab == Tab.Notes && _state == IslandState.Expanded) { OpenInNotesWindow(files.Where(File.Exists).ToArray()); return; }
         AddToShelf(files);
     }
 

@@ -264,6 +264,7 @@ public static class Updater
                     try { if (ClaudeHooks.IsInstalled) ClaudeHooks.Uninstall(); } catch { }
                     try { QuietMode.Undo(); } catch { }
                     ShelfSend.RemoveSendTo();
+                    NotesSend.Unregister();
                 })
                 .Run();
         }
@@ -278,6 +279,8 @@ public static class Updater
     {
         // "Enviar para → Notchy": made if missing; the installed Notchy keeps it pointing at itself
         ShelfSend.EnsureSendTo(repoint: IsInstalled);
+        // Notchy Notas in Explorer's "Abrir com" for .txt / .md (never made the default by itself)
+        NotesSend.Register(repoint: IsInstalled);
         if (!IsInstalled) return;
         try
         {

@@ -42,6 +42,13 @@ public partial class MainWindow
         _notesTab.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
         _notesTab.ColumnDefinitions.Add(new ColumnDefinition());
         _noteSaveTimer.Tick += (_, _) => FlushNote();
+        // text files from outside ("Abrir com", Notchy.exe --notas) open in the window
+        _claude.NotesFiles += OpenInNotesWindow;
+        if (NotesSend.Pending is { } pending)
+        {
+            NotesSend.Pending = null;
+            Dispatcher.BeginInvoke(() => OpenInNotesWindow(pending), DispatcherPriority.ApplicationIdle);
+        }
         // another app taken in front: the note saved and the island back to never taking the keyboard
         Deactivated += (_, _) => { if (_noteEditor?.IsKeyboardFocusWithin == true || _noteTitle.IsKeyboardFocused) LeaveNotes(); };
 
@@ -98,6 +105,14 @@ public partial class MainWindow
         card.Child = inside;
         _notesTab.Children.Add(card);
         ApplyNotesTexts();
+    }
+
+    /// <summary>Files for the Notchy Notas window, each in turn (the last stays open, all go to "Arquivos recentes"); none: the window.</summary>
+    internal void OpenInNotesWindow(string[] files)
+    {
+        if (_tab == Tab.Notes) LeaveNotes();
+        if (files.Length == 0) { NotesWindow.Open(); return; }
+        foreach (var f in files) NotesWindow.Open(f);
     }
 
     /// <summary>"Abrir na janela": the note goes on in the Notchy Notas window (saved first; the island gives the keyboard back).</summary>
