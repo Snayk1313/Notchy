@@ -2563,6 +2563,18 @@ public partial class MainWindow : Window
             Application.Current.Shutdown();
             return;
         }
+        if (Environment.GetEnvironmentVariable("NOTCHY_NOTESTYPETEST") == "1")
+        {
+            await NotesTypeTestAsync(folder);
+            Application.Current.Shutdown();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("NOTCHY_NOTESPOLISHTEST") == "1")
+        {
+            await NotesPolishTestAsync(folder);
+            Application.Current.Shutdown();
+            return;
+        }
         if (Environment.GetEnvironmentVariable("NOTCHY_NOTESKEYTEST") == "1")
         {
             await NotesKeyTestAsync(folder);

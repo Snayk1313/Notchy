@@ -1300,6 +1300,8 @@ public sealed partial class SettingsWindow : Window
         Row(main, Loc.T("s.fi.shelf"), Loc.T("s.fi.shelf.d"), Toggle(S.ShelfEnabled, v => S.ShelfEnabled = v));
         Row(main, Loc.T("s.fi.notes"), Loc.T("s.fi.notes.d"), ActionButton(Loc.T("s.fi.notes.b"), NotesSend.OpenDefaultApps));
         ShortcutRow(main, NotesShortcut());
+        Row(main, Loc.T("s.no.scale"), Loc.T("s.no.scale.d"),
+            Segmented(NotesWindow.Scales.Select(s => (s, $"{s * 100:0}%")), S.NotesScale, v => { S.NotesScale = v; NotesWindow.Current?.SetScale(v); }));
 
         var cap = Section(p, Loc.T("s.sec.capture"));
         ShortcutRow(cap, CaptureShortcut());

@@ -38,9 +38,13 @@
   <PropertyGroup>
     <WindowsFramework>$(WINDIR)\Microsoft.NET\Framework64\v4.0.30319</WindowsFramework>
     <UpdateCardExe>$(MSBuildProjectDirectory)\obj\UpdateCard\UpdateCard.exe</UpdateCardExe>
+    <NotesLauncherExe>$(MSBuildProjectDirectory)\obj\NotesLauncher\Notchy Notas.exe</NotesLauncherExe>
   </PropertyGroup>
   <ItemGroup>
     <Compile Remove="UpdateCard\**" />
+    <Compile Remove="NotesLauncher\**" />
+    <!-- Notchy Notas' "Abrir com" entry: a tiny exe with its own icon, beside Notchy.exe (NotesLauncher.cs) -->
+    <None Include="$(NotesLauncherExe)" Link="Notchy Notas.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" />
     <EmbeddedResource Include="$(UpdateCardExe)" LogicalName="UpdateCard.exe" Visible="false" />
     <!-- 3.0: the Inter font, inside the app (SIL Open Font License: its text goes along) -->
     <Resource Include="Fonts\*.ttf" />
@@ -49,6 +53,10 @@
   <Target Name="BuildUpdateCard" BeforeTargets="BeforeBuild" Inputs="UpdateCard\UpdateCard.cs" Outputs="$(UpdateCardExe)">
     <MakeDir Directories="$(MSBuildProjectDirectory)\obj\UpdateCard" />
     <Exec WorkingDirectory="$(MSBuildProjectDirectory)" Command="&quot;$(WindowsFramework)\csc.exe&quot; /nologo /target:winexe /optimize+ /platform:anycpu /win32icon:Notchy.ico /out:&quot;$(UpdateCardExe)&quot; /r:&quot;$(WindowsFramework)\WPF\PresentationFramework.dll&quot; /r:&quot;$(WindowsFramework)\WPF\PresentationCore.dll&quot; /r:&quot;$(WindowsFramework)\WPF\WindowsBase.dll&quot; /r:&quot;$(WindowsFramework)\System.Xaml.dll&quot; UpdateCard\UpdateCard.cs" />
+  </Target>
+  <Target Name="BuildNotesLauncher" BeforeTargets="BeforeBuild" Inputs="NotesLauncher\NotesLauncher.cs;NotchyNotas.ico" Outputs="$(NotesLauncherExe)">
+    <MakeDir Directories="$(MSBuildProjectDirectory)\obj\NotesLauncher" />
+    <Exec WorkingDirectory="$(MSBuildProjectDirectory)" Command="&quot;$(WindowsFramework)\csc.exe&quot; /nologo /target:winexe /optimize+ /platform:anycpu /win32icon:NotchyNotas.ico /out:&quot;$(NotesLauncherExe)&quot; NotesLauncher\NotesLauncher.cs" />
   </Target>
 
 </Project>

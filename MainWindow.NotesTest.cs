@@ -488,7 +488,7 @@ public partial class MainWindow
         _hangStep = "registro do Abrir com";
         NotesSend.Register(repoint: true);
         using (var cmd = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Classes\Notchy.Notas\shell\open\command"))
-            Check("abrir com: comando", (cmd?.GetValue(null) as string) == $"\"{Environment.ProcessPath}\" --notas \"%1\"", cmd?.GetValue(null) as string ?? "nada");
+            Check("abrir com: pelo Notchy Notas.exe", (cmd?.GetValue(null) as string) == $"\"{Path.Combine(Path.GetDirectoryName(Environment.ProcessPath)!, "Notchy Notas.exe")}\" \"%1\"", cmd?.GetValue(null) as string ?? "nada");
         using (var with = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Classes\.md\OpenWithProgids"))
             Check("abrir com: .md", with?.GetValueNames().Contains("Notchy.Notas") == true);
         using (var reg = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\RegisteredApplications"))
@@ -594,6 +594,251 @@ public partial class MainWindow
                 System.Threading.Thread.Sleep(50);
             }
         }) { IsBackground = true }.Start();
+    }
+
+    /// <summary>
+    /// The polish (NOTCHY_NOTESPOLISHTEST, quick): the highlight glides and the text comes in when switching notes, a pinned
+    /// note glows and slides, the list put away and peeked, a .txt turned into .md and back, the icon. Test folders only.
+    /// </summary>
+    private async Task NotesPolishTestAsync(string folder)
+    {
+        string log = Path.Combine(folder, "notaspolimento.txt");
+        File.WriteAllText(log, "");
+        WatchHangs(log);
+        int fails = 0;
+        void Check(string what, bool ok, string got = "")
+        {
+            if (!ok) fails++;
+            File.AppendAllText(log, $"{(ok ? "ok  " : "ERRO")} {what}{(got.Length > 0 ? ": " + got : "")}" + Environment.NewLine);
+        }
+        _notesDontCommit = true;
+        NotesWindow.DontCommit = true;
+        bool sideWas = S.NotesSideAway;
+        S.NotesSideAway = false;
+        string dir = Path.Combine(folder, "notas"), outside = Path.Combine(folder, "fora");
+        foreach (var d in new[] { dir, outside, Path.Combine(folder, "rascunhos") }) { if (Directory.Exists(d)) Directory.Delete(d, true); Directory.CreateDirectory(d); }
+        NotesStore.Folder = dir;
+        NoteDrafts.Folder = Path.Combine(folder, "rascunhos");
+        string a = Path.Combine(dir, "Ideias.md"), b = Path.Combine(dir, "Mercado.md"), c = Path.Combine(dir, "Viagem.md"), txt = Path.Combine(outside, "lista.txt");
+        File.WriteAllText(a, "Olhos que piscam ao salvar.");
+        File.WriteAllText(b, "- [ ] Café\n- [ ] Leite");
+        File.WriteAllText(c, "Passaporte e mala.");
+        File.SetLastWriteTime(b, DateTime.Now.AddMinutes(-5));
+        File.SetLastWriteTime(c, DateTime.Now.AddMinutes(-10));
+        File.WriteAllText(txt, "**Viagem**\r\n- [ ] passaporte\r\n", new System.Text.UTF8Encoding(false));
+        S.NotesPinned = new();
+        S.NotesRecent = new();
+        S.NotesWindow = "";
+        await Task.Delay(3000);
+
+        // switching: the highlight glides down, the text comes in from below
+        _hangStep = "janela";
+        var w = NotesWindow.Open(a);
+        await Task.Delay(1200);
+        Check("destaque na nota aberta", w.TestSel.IsVisible && Math.Abs(((TranslateTransform)w.TestSel.RenderTransform).Y - w.TestRowY(a)) < 1);
+        _hangStep = "trocar de nota";
+        w.OpenFile(c);
+        await Task.Delay(70); // (an animation shows its first value only on the next frame)
+        double mid = ((TranslateTransform)w.TestSel.RenderTransform).Y;
+        Check("texto entrando", w.TestBody.Opacity < 0.5 && w.TestBody.RenderTransform is TranslateTransform { Y: > 0 }, $"opacidade {w.TestBody.Opacity:0.00}");
+        await Task.Delay(50);
+        GrabWindow(w, Path.Combine(folder, "np1_trocando.png"));
+        await Task.Delay(450);
+        double end = ((TranslateTransform)w.TestSel.RenderTransform).Y;
+        Check("destaque deslizou até a nota", mid < end && Math.Abs(end - w.TestRowY(c)) < 1 && w.TestBody.Opacity > 0.99, $"de {mid:0} a {end:0}, linha {w.TestRowY(c):0}");
+
+        // pinned: glows, then sits on top under Fixadas
+        _hangStep = "fixar";
+        w.TestPin();
+        Check("fixar brilha", w.TestSel.Effect != null);
+        await Task.Delay(150);
+        GrabWindow(w, Path.Combine(folder, "np2_fixando.png"));
+        await Task.Delay(900);
+        Check("brilho some e nota no topo", w.TestSel.Effect == null && w.TestRowY(c) < w.TestRowY(a), $"{w.TestRowY(c):0} < {w.TestRowY(a):0}");
+        w.TestPin();
+        await Task.Delay(500);
+
+        // the list put away, peeked from the edge, back
+        _hangStep = "recolher lista";
+        w.TestSideAway(true);
+        await Task.Delay(500);
+        Check("lista recolhida", w.TestSideRoom.ActualWidth < 1 && w.TestSidePanel.Opacity < 0.01 && S.NotesSideAway, $"{w.TestSideRoom.ActualWidth:0}");
+        GrabWindow(w, Path.Combine(folder, "np3_recolhida.png"));
+        w.TestPeek(true);
+        await Task.Delay(450);
+        Check("espiar mostra a lista por cima", w.TestSidePanel.Opacity > 0.99 && w.TestSideRoom.ActualWidth < 1);
+        GrabWindow(w, Path.Combine(folder, "np4_espiando.png"));
+        w.TestPeek(false);
+        await Task.Delay(150);
+        Check("sai deslizando com o mesmo visual", w.TestSidePanel.Background is SolidColorBrush { Color.A: > 0 } && w.TestSidePanel.Opacity is > 0.05 and < 0.95, $"opacidade {w.TestSidePanel.Opacity:0.00}");
+        await Task.Delay(400);
+        Check("e só depois volta ao normal", w.TestSidePanel.Background is SolidColorBrush { Color.A: 0 } && w.TestSidePanel.Opacity < 0.01);
+
+        // window scale: Ctrl+Shift+= twice → 130%, the whole grid drawn bigger
+        var s0 = w.TestScaleState;
+        w.TestScale(1); w.TestScale(1);
+        await Task.Delay(450);
+        var s1 = w.TestScaleState;
+        Check("escala 130%", Math.Abs(s1.scale - 1.3) < 0.01 && s1.label == "130%", $"{s1.scale:0.00} {s1.label}");
+        Check("a janela inteira cresce junto (cabe na janela)", s1.width < s0.width * 0.8, $"{s0.width:0} → {s1.width:0}");
+        GrabWindow(w, Path.Combine(folder, "np5_escala130.png"));
+        w.TestScale(-2);
+        await Task.Delay(450);
+        Check("volta a 100%", w.TestScaleState.label == "100%");
+        w.TestSideAway(false);
+        await Task.Delay(500);
+        Check("lista de volta", w.TestSideRoom.ActualWidth > 200 && w.TestSidePanel.Opacity > 0.99, $"{w.TestSideRoom.ActualWidth:0}");
+
+        // .txt into .md and back
+        _hangStep = "converter";
+        w.OpenFile(txt);
+        await Task.Delay(500);
+        Check("botão converter no .txt", w.TestMdButton);
+        GrabWindow(w, Path.Combine(folder, "np5_txt.png"));
+        w.TestConvert();
+        await Task.Delay(500);
+        string md = Path.ChangeExtension(txt, ".md");
+        Check("virou .md", File.Exists(md) && !File.Exists(txt) && w.TestFile?.IsMarkdown == true && !w.TestMdButton && w.TestFormat, w.TestFile?.Path ?? "nada");
+        Check("mesmo texto", File.ReadAllText(md) == "**Viagem**\r\n- [ ] passaporte\r\n");
+        Check("aviso com desfazer", w.TestBar == Loc.T("notes.tomd.done"), w.TestBar ?? "sem aviso");
+        GrabWindow(w, Path.Combine(folder, "np6_md.png"));
+        w.TestBarButton(0);
+        await Task.Delay(400);
+        Check("desfazer volta ao .txt", File.Exists(txt) && !File.Exists(md) && w.TestFile?.Path == txt && S.NotesRecent.Contains(txt));
+
+        // the icon
+        string? ico = NotesIcon.EnsureFile();
+        Check("ícone gravado", ico != null && File.Exists(ico) && new FileInfo(ico).Length > 1000, ico ?? "nada");
+        Check("ícone na janela", w.Icon != null);
+        var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
+        enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(NotesIcon.Render(256)));
+        using (var fs = File.Create(Path.Combine(folder, "np7_icone.png"))) enc.Save(fs);
+        w.Close();
+
+        // the island's tab moves the same way
+        _hangStep = "aba da ilha";
+        _clickOpened = true;
+        UpdateState();
+        SelectTab(Tab.Notes, animate: false);
+        await Task.Delay(800);
+        OpenNote(a);
+        await Task.Delay(400);
+        OpenNote(c);
+        await Task.Delay(70);
+        bool moving = _noteHost.Opacity < 0.5;
+        await Task.Delay(500);
+        Check("aba: texto entra e destaque vai junto", moving && _notesSel.IsVisible && _noteHost.Opacity > 0.99);
+        await ShotAsync(folder, "np8_aba", 100);
+        S.NotesSideAway = sideWas;
+        File.AppendAllText(log, fails == 0 ? "TUDO OK" + Environment.NewLine : $"{fails} ERRO(S)" + Environment.NewLine);
+    }
+
+    /// <summary>
+    /// Typing lag (NOTCHY_NOTESTYPETEST): real keys typed in the window, in a .md and a .txt, normal size and maximized;
+    /// how long each key takes until the app is idle again, and the frames' gaps meanwhile. Test folders only.
+    /// </summary>
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
+
+    private async Task NotesTypeTestAsync(string folder)
+    {
+        string log = Path.Combine(folder, "notasdigitar.txt");
+        File.WriteAllText(log, "");
+        void Log(string t) => File.AppendAllText(log, t + Environment.NewLine);
+        _notesDontCommit = true;
+        NotesWindow.DontCommit = true;
+        string dir = Path.Combine(folder, "notas"), outside = Path.Combine(folder, "fora");
+        foreach (var d in new[] { dir, outside, Path.Combine(folder, "rascunhos") }) { if (Directory.Exists(d)) Directory.Delete(d, true); Directory.CreateDirectory(d); }
+        NotesStore.Folder = dir;
+        NoteDrafts.Folder = Path.Combine(folder, "rascunhos");
+        var sb = new System.Text.StringBuilder("# Plano da semana\n\n");
+        for (int i = 0; i < 30; i++) sb.Append(i % 3 == 0 ? $"- [ ] Tarefa número {i} com **negrito** e *itálico*\n" : $"Linha {i} de texto comum para encher a nota um pouco.\n");
+        string md = Path.Combine(dir, "Plano.md"), txt = Path.Combine(outside, "texto.txt");
+        File.WriteAllText(md, sb.ToString());
+        File.WriteAllText(txt, sb.ToString().Replace("**", "").Replace("- [ ] ", ""));
+        for (int i = 0; i < 6; i++) File.WriteAllText(Path.Combine(dir, $"Nota {i}.md"), "texto");
+        S.NotesPinned = new();
+        S.NotesRecent = new();
+        S.NotesWindow = "";
+        await Task.Delay(3000);
+
+        // every queued job over 50 ms: which one
+        var started = new System.Collections.Generic.Dictionary<System.Windows.Threading.DispatcherOperation, long>();
+        var method = typeof(System.Windows.Threading.DispatcherOperation).GetField("_method", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        Dispatcher.Hooks.OperationStarted += (_, e) => started[e.Operation] = System.Diagnostics.Stopwatch.GetTimestamp();
+        Dispatcher.Hooks.OperationCompleted += (_, e) =>
+        {
+            if (!started.Remove(e.Operation, out long t0)) return;
+            double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            if (ms > 50 && method?.GetValue(e.Operation) is Delegate d) Log($"      tarefa {ms:0} ms [{e.Operation.Priority}]: {d.Method.DeclaringType?.FullName}.{d.Method.Name}");
+        };
+        var gaps = new System.Collections.Generic.List<double>();
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        double last = 0;
+        EventHandler frame = (_, _) => { double t = clock.Elapsed.TotalMilliseconds; if (last > 0) gaps.Add(t - last); last = t; };
+        foreach (var (file, max, wide) in new[] { (md, false, true), (md, true, true), (txt, false, true), (txt, true, true) })
+        {
+            // bare: a plain WPF window with only a RichTextBox (or a TextBox), to see if it's WPF itself
+            Window w;
+            if (file.StartsWith("bare"))
+            {
+                Control box = file == "bare" ? new RichTextBox { FontSize = 14 } : new TextBox { FontSize = 14, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap };
+                if (box is RichTextBox rb) { rb.Document.Blocks.Clear(); foreach (var l in sb.ToString().Split('\n')) rb.Document.Blocks.Add(new System.Windows.Documents.Paragraph(new System.Windows.Documents.Run(l))); }
+                else ((TextBox)box).Text = sb.ToString();
+                w = new Window { Content = box, WindowState = WindowState.Maximized };
+                w.Show();
+            }
+            else w = NotesWindow.Open(file);
+            w.WindowState = max ? WindowState.Maximized : WindowState.Normal;
+            // (wide = the mouse over the text this time; else away from the window)
+            if (!max) { w.Left = 200; w.Top = 150; w.Width = 1000; w.Height = 640; }
+            await Task.Delay(1200);
+            w.Activate();
+            Native.FocusWindow(new System.Windows.Interop.WindowInteropHelper(w).Handle);
+            var ed0 = (FrameworkElement?)(w as NotesWindow)?.TestEditor ?? (FrameworkElement)w.Content;
+            if (w is NotesWindow nw) nw.TestEditor!.FocusEnd(); else { ((Control)w.Content).Focus(); if (w.Content is RichTextBox r0) r0.CaretPosition = r0.Document.ContentEnd; else ((TextBox)w.Content).CaretIndex = ((TextBox)w.Content).Text.Length; }
+            var over = ed0.PointToScreen(new Point(200, 60));
+            if (wide) SetCursorPos((int)over.X, (int)over.Y); else SetCursorPos(5, 5);
+            await Task.Delay(400);
+            var lat = new System.Collections.Generic.List<double>();
+            gaps.Clear();
+            last = 0;
+            System.Windows.Media.CompositionTarget.Rendering += frame;
+            foreach (char ch in "abc def ghi jkl mno pqr stu vwx yz abc def ghi")
+            {
+                byte vk = ch == ' ' ? (byte)0x20 : (byte)char.ToUpperInvariant(ch);
+                var t0 = clock.Elapsed.TotalMilliseconds;
+                int g0 = GC.CollectionCount(0), g2 = GC.CollectionCount(2);
+                keybd_event(vk, 0, 0, UIntPtr.Zero);
+                keybd_event(vk, 0, 2, UIntPtr.Zero);
+                await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Input);
+                await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ContextIdle);
+                lat.Add(clock.Elapsed.TotalMilliseconds - t0);
+                if (lat[^1] > 120) Log($"    lenta {lat[^1]:0} ms: gc0 +{GC.CollectionCount(0) - g0}, gc2 +{GC.CollectionCount(2) - g2}");
+                await Task.Delay(60);
+            }
+            // Enter on a to-do and Ctrl+B (the .md's own work)
+            if (file == md && w is NotesWindow)
+                foreach (var keys in new[] { new byte[] { 0x0D }, new byte[] { 0x11, 0x42 } })
+                {
+                    var t0 = clock.Elapsed.TotalMilliseconds;
+                    foreach (var k in keys) keybd_event(k, 0, 0, UIntPtr.Zero);
+                    foreach (var k in keys.Reverse()) keybd_event(k, 0, 2, UIntPtr.Zero);
+                    await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Input);
+                    await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ContextIdle);
+                    lat.Add(clock.Elapsed.TotalMilliseconds - t0);
+                    await Task.Delay(100);
+                }
+            await Task.Delay(900); // (the autosave too)
+            System.Windows.Media.CompositionTarget.Rendering -= frame;
+            Log("  " + string.Join(" ", lat.Select(x => x.ToString("0"))));
+            lat.Sort();
+            var g = gaps.OrderBy(x => x).ToList();
+            Log($"{(file.StartsWith("bare") ? file : Path.GetExtension(file))} {(max ? "maximizada" : "normal")} {w.ActualWidth:0}x{w.ActualHeight:0}: " +
+                $"tecla mediana {lat[lat.Count / 2]:0} ms, pior {lat[^1]:0} ms | quadros {g.Count}, intervalo mediano {(g.Count > 0 ? g[g.Count / 2] : 0):0} ms, pior {(g.Count > 0 ? g[^1] : 0):0} ms");
+            w.Close();
+            await Task.Delay(500);
+        }
+        Log("FIM");
     }
 
     /// <summary>The window as it is on screen (its glass included), for the snapshot tests.</summary>

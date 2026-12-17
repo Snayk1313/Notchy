@@ -25,6 +25,10 @@ public partial class MainWindow
     private TextBlock _noteOpenWin = null!;
     private TextBlock _noteMeta = null!, _notePin = null!, _noteStatus = null!, _newNoteText = null!;
     private Border _noteStatusDot = null!;
+    /// <summary>The open note's highlight, behind the list: it glides from row to row (<see cref="NotesMotion"/>).</summary>
+    private Border _notesSel = null!;
+    /// <summary>Title, when and text: they come in from the side the note was picked on.</summary>
+    private FrameworkElement[] _noteParts = Array.Empty<FrameworkElement>();
     private NoteEditor? _noteEditor;
     private NoteFile? _noteFile;
     private bool _noteDirty, _noteFailed;
@@ -58,9 +62,15 @@ public partial class MainWindow
         left.RowDefinitions.Add(new RowDefinition());
         left.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         _notesList = new StackPanel();
-        left.Children.Add(Scroller(_notesList));
+        _notesSel = new Border
+        {
+            Background = new SolidColorBrush(Color.FromArgb(0x2E, NotesColor.R, NotesColor.G, NotesColor.B)), CornerRadius = new CornerRadius(10),
+            VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false, Visibility = Visibility.Collapsed,
+        };
+        left.Children.Add(Scroller(new Grid { Children = { _notesSel, _notesList } }));
         _newNoteText = new TextBlock { FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center };
         var add = NoteRow("", _newNoteText, White(0x78));
+        NotesMotion.Lift(add, NotesColor, Colors.Transparent, Color.FromArgb(0x26, NotesColor.R, NotesColor.G, NotesColor.B));
         add.MouseLeftButtonUp += (_, e) => { e.Handled = true; SoundService.Play(Sfx.Click); NewNote(); };
         Grid.SetRow(add, 1);
         left.Children.Add(add);
@@ -104,6 +114,7 @@ public partial class MainWindow
         Grid.SetRow(foot, 3);
         inside.Children.Add(foot);
         card.Child = inside;
+        _noteParts = new FrameworkElement[] { _noteTitle, meta, _noteHost };
         _notesTab.Children.Add(card);
         ApplyNotesTexts();
     }
@@ -232,6 +243,11 @@ public partial class MainWindow
             App.Log(ex);
             file = NoteFile.Empty(NotesStore.FreeName(NotesStore.Folder, Loc.T("notes.new"), ".md"));
         }
+        // the text comes from the side the note was picked on (lower in the list: from below)
+        var was = NotesMotion.Read(_notesList, _notesSel);
+        int dir = _noteFile != null && !string.Equals(_noteFile.Path, file.Path, StringComparison.OrdinalIgnoreCase)
+            && was.Rows.TryGetValue(file.Path, out double to) && was.Rows.TryGetValue(_noteFile.Path, out double from) ? Math.Sign(to - from) : 0;
+        foreach (var part in _noteParts) NotesMotion.Enter(part, dir, 14);
         _noteFile = file;
         _noteDirty = _noteFailed = false;
         var ed = new NoteEditor(file.IsMarkdown, NotesColor, 12.5) { IsEnabled = !file.ReadOnly };
@@ -356,6 +372,7 @@ public partial class MainWindow
         CommitNotesSettings();
         UpdateNoteMeta();
         RenderNotesList();
+        if (i < 0) NotesMotion.Glow(_notesSel, NotesColor);
     }
 
     /// <summary>Tests never save the settings (another Notchy's copy would lose what the user just changed).</summary>
@@ -396,6 +413,7 @@ public partial class MainWindow
     /// <summary>The left column: pinned notes first, then the newest. Only redrawn when notes come, go or move.</summary>
     private void RenderNotesList()
     {
+        var was = NotesMotion.Read(_notesList, _notesSel);
         _notesList.Children.Clear();
         var all = NotesStore.List();
         var ordered = all.Where(e => IsPinned(e.Path)).OrderBy(e => S.NotesPinned.FindIndex(p => string.Equals(p, e.Path, StringComparison.OrdinalIgnoreCase)))
@@ -411,15 +429,13 @@ public partial class MainWindow
             var name = new TextBlock { Text = e.Title, FontSize = 11.5, Foreground = open ? Brushes.White : White(0xB3), VerticalAlignment = VerticalAlignment.Center };
             var row = NoteRow(pinned ? "" : e.IsList ? "" : "", name, ink);
             row.ToolTip = e.Preview.Length > 0 ? e.Preview : null;
-            if (open) row.Background = new SolidColorBrush(Color.FromArgb(0x2E, NotesColor.R, NotesColor.G, NotesColor.B));
-            else
-            {
-                row.MouseEnter += (_, _) => row.Background = White(0x10);
-                row.MouseLeave += (_, _) => row.Background = Brushes.Transparent;
-            }
+            row.Tag = e.Path;
+            // (the open one's highlight is _notesSel, behind the list, so it can glide to the next one)
+            if (!open) NotesMotion.Hover(row, name, Color.FromArgb(0x10, 255, 255, 255));
             string path = e.Path;
             row.MouseLeftButtonUp += (_, ev) => { ev.Handled = true; if (!open) { SoundService.Play(Sfx.Click); OpenNote(path); } };
             _notesList.Children.Add(row);
         }
+        NotesMotion.Settle(_notesList, _notesSel, was, _noteFile?.Path);
     }
 }

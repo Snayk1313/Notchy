@@ -315,19 +315,26 @@ public static class NotesSend
         {
             string exe = Environment.ProcessPath ?? "";
             if (exe.Length == 0) return;
-            string command = $"\"{exe}\" --notas \"%1\"";
+            // the little "Notchy Notas.exe" beside Notchy.exe carries the notes icon ("Abrir com" shows the exe's icon)
+            string launcher = Path.Combine(Path.GetDirectoryName(exe)!, "Notchy Notas.exe");
+            bool own = File.Exists(launcher);
+            string command = own ? $"\"{launcher}\" \"%1\"" : $"\"{exe}\" --notas \"%1\"";
+            string icon = own ? launcher + ",0" : NotesIcon.EnsureFile() is { } ico ? ico + ",0" : exe + ",0";
             using var classes = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(@"Software\Classes");
             using (var old = classes.OpenSubKey(ProgId + @"\shell\open\command"))
             {
                 string? was = old?.GetValue(null) as string;
-                if (was == command) return;
-                if (was != null && !repoint && ExeOf(was) is { } prev && File.Exists(prev)) return;
+                using var oldIcon = classes.OpenSubKey(ProgId + @"\DefaultIcon");
+                if (was == command && oldIcon?.GetValue(null) as string == icon) return;
+                // another copy of Notchy (the installed one, a Debug build) keeps it; this same copy updates its own entry
+                if (was != null && !repoint && ExeOf(was) is { } prev && File.Exists(prev)
+                    && !string.Equals(Path.GetDirectoryName(prev), Path.GetDirectoryName(exe), StringComparison.OrdinalIgnoreCase)) return;
             }
             using (var prog = classes.CreateSubKey(ProgId))
             {
                 prog.SetValue(null, AppName);
-                using (var icon = prog.CreateSubKey("DefaultIcon")) icon.SetValue(null, exe + ",0");
-                using (var app = prog.CreateSubKey("Application")) app.SetValue("ApplicationName", AppName);
+                using (var def = prog.CreateSubKey("DefaultIcon")) def.SetValue(null, icon);
+                using (var app = prog.CreateSubKey("Application")) { app.SetValue("ApplicationName", AppName); app.SetValue("ApplicationIcon", icon); }
                 using (var open = prog.CreateSubKey(@"shell\open")) open.SetValue("FriendlyAppName", AppName);
                 using (var cmd = prog.CreateSubKey(@"shell\open\command")) cmd.SetValue(null, command);
             }
@@ -337,6 +344,7 @@ public static class NotesSend
             {
                 caps.SetValue("ApplicationName", AppName);
                 caps.SetValue("ApplicationDescription", AppName);
+                caps.SetValue("ApplicationIcon", icon);
                 using var assoc = caps.CreateSubKey("FileAssociations");
                 foreach (string ext in Types) assoc.SetValue(ext, ProgId);
             }

@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Threading.Tasks;
 using Velopack;
 using Velopack.Sources;
@@ -280,7 +281,8 @@ public static class Updater
         // "Enviar para → Notchy": made if missing; the installed Notchy keeps it pointing at itself
         ShelfSend.EnsureSendTo(repoint: IsInstalled);
         // Notchy Notas in Explorer's "Abrir com" for .txt / .md (never made the default by itself)
-        NotesSend.Register(repoint: IsInstalled);
+        // (a snapshot test's copy never takes "Abrir com" over: it lives in a temp folder that goes away)
+        if (!Environment.GetCommandLineArgs().Contains("--snapshot")) NotesSend.Register(repoint: IsInstalled);
         if (!IsInstalled) return;
         try
         {

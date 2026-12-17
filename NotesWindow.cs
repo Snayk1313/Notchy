@@ -8,6 +8,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Shell;
 using System.Windows.Threading;
 
@@ -39,7 +40,19 @@ public sealed class NotesWindow : Window
     private readonly BackdropWindow _glass = new();
     private IntPtr _hwnd;
     private readonly StackPanel _format, _replacePart, _barButtons;
-    private readonly Border _wrapBtn, _pinBtn, _deleteBtn;
+    private readonly Border _wrapBtn, _pinBtn, _deleteBtn, _mdBtn;
+    /// <summary>The open note's highlight, behind the list: it glides from row to row.</summary>
+    private readonly Border _sel;
+    /// <summary>Title, when and text: comes in from the side the note was picked on.</summary>
+    private readonly DockPanel _body;
+    /// <summary>The list's room (shrinks to nothing when it's put away), the list itself over it, the edge that peeks it.</summary>
+    private readonly Border _sideRoom, _sidePanel, _sideEdge, _doc;
+    private bool _sideAway;
+    /// <summary>The whole window drawn bigger or smaller (list, buttons, text): <see cref="SetScale"/>.</summary>
+    private readonly Grid _grid;
+    private readonly TextBlock _scaleText;
+    private System.Windows.Controls.Primitives.Popup? _scalePop;
+    public static readonly double[] Scales = { 0.9, 1, 1.15, 1.3, 1.5 };
     private readonly TextBlock _pinText;
     private readonly DispatcherTimer _saveTimer = new() { Interval = TimeSpan.FromMilliseconds(700) };
     private readonly DispatcherTimer _countTimer = new() { Interval = TimeSpan.FromMilliseconds(400) };
@@ -87,6 +100,7 @@ public sealed class NotesWindow : Window
         SourceInitialized += (_, _) =>
         {
             _hwnd = new WindowInteropHelper(this).Handle;
+            NotesIcon.Apply(this, _hwnd);
             // the glass follows every move, resize and change of order
             HwndSource.FromHwnd(_hwnd)?.AddHook((IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled) =>
             {
@@ -95,7 +109,7 @@ public sealed class NotesWindow : Window
             });
         };
 
-        var grid = new Grid();
+        var grid = _grid = new Grid();
         grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(38) });
         grid.RowDefinitions.Add(new RowDefinition());
         _root = new Border
@@ -105,11 +119,12 @@ public sealed class NotesWindow : Window
         };
         Content = _root;
         // the content keeps inside the rounded corners (the close button's red, mostly)
-        _root.SizeChanged += (_, _) =>
+        _root.SizeChanged += (_, _) => SyncGlass();
+        // (in the grid's own units: scaled, its corners shrink by the same amount)
+        grid.SizeChanged += (_, _) =>
         {
-            double r = WindowState == WindowState.Maximized ? 0 : Radius - 1;
+            double r = WindowState == WindowState.Maximized ? 0 : (Radius - 1) / S.NotesScale;
             grid.Clip = new RectangleGeometry(new Rect(0, 0, grid.ActualWidth, grid.ActualHeight), r, r);
-            SyncGlass();
         };
 
         // ---- title bar: icon, name, Windows' three buttons
@@ -120,8 +135,20 @@ public sealed class NotesWindow : Window
         max.Child = _maxGlyph;
         var min = Caption("", () => WindowState = WindowState.Minimized);
         foreach (var b in new[] { close, max, min }) { DockPanel.SetDock(b, Dock.Right); bar.Children.Add(b); }
-        var appIcon = Glyph("", 14, Br(Accent));
-        appIcon.Margin = new Thickness(0, 0, 10, 0);
+        // a rounded pill (not the caption buttons' full-height square: the window's corners are round)
+        var sideBtn = new Border
+        {
+            Width = 30, Height = 26, CornerRadius = new CornerRadius(8), Background = Clear, Margin = new Thickness(-6, 0, 6, 0),
+            VerticalAlignment = VerticalAlignment.Center, Child = Glyph("\uE700", 11, T2), ToolTip = Loc.T("notes.side") + " (Ctrl+\\)",
+        };
+        WindowChrome.SetIsHitTestVisibleInChrome(sideBtn, true);
+        var sideBg = new SolidColorBrush(Colors.Transparent);
+        sideBtn.Background = sideBg;
+        sideBtn.MouseEnter += (_, _) => sideBg.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(Color.FromArgb(0x1C, 255, 255, 255), TimeSpan.FromMilliseconds(150)));
+        sideBtn.MouseLeave += (_, _) => sideBg.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(Colors.Transparent, TimeSpan.FromMilliseconds(150)));
+        sideBtn.MouseLeftButtonUp += (_, e) => { e.Handled = true; SetSideAway(!_sideAway); };
+        bar.Children.Add(sideBtn);
+        var appIcon = new Image { Source = NotesIcon.Render(32), Width = 16, Height = 16, Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
         bar.Children.Add(appIcon);
         bar.Children.Add(new TextBlock { Text = Loc.T("notes.window"), FontSize = 12, Foreground = T2, VerticalAlignment = VerticalAlignment.Center });
         grid.Children.Add(bar);
@@ -139,12 +166,23 @@ public sealed class NotesWindow : Window
         var main = new Grid();
         Grid.SetRow(main, 1);
         grid.Children.Add(main);
-        main.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(250) });
+        main.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         main.ColumnDefinitions.Add(new ColumnDefinition());
 
-        // ---- left: "Nova nota", search, the lists
+        // ---- left: "Nova nota", search, the lists (over its room, so it can be put away and peeked from the edge)
         var side = new DockPanel { Margin = new Thickness(12, 6, 12, 12) };
-        main.Children.Add(side);
+        _sideRoom = new Border { Width = SideWidth };
+        main.Children.Add(_sideRoom);
+        _sidePanel = new Border { Width = SideWidth, HorizontalAlignment = HorizontalAlignment.Left, Child = side, CornerRadius = new CornerRadius(12), RenderTransform = new TranslateTransform() };
+        Grid.SetColumnSpan(_sidePanel, 2);
+        Panel.SetZIndex(_sidePanel, 2);
+        _sideEdge = new Border { Width = 10, HorizontalAlignment = HorizontalAlignment.Left, Background = Clear, Visibility = Visibility.Collapsed };
+        Grid.SetColumnSpan(_sideEdge, 2);
+        Panel.SetZIndex(_sideEdge, 3);
+        _sideEdge.MouseEnter += (_, _) => Peek(true);
+        _sidePanel.MouseLeave += (_, _) => { if (_sideAway) Peek(false); };
+        main.Children.Add(_sidePanel);
+        main.Children.Add(_sideEdge);
         var newRow = new DockPanel();
         var newKey = new TextBlock { Text = "Ctrl+N", FontSize = 11, Foreground = Frozen(Color.FromArgb(0x99, 0xFA, 0xD6, 0xFF)), VerticalAlignment = VerticalAlignment.Center };
         DockPanel.SetDock(newKey, Dock.Right);
@@ -155,9 +193,10 @@ public sealed class NotesWindow : Window
         newRow.Children.Add(new TextBlock { Text = Loc.T("notes.new"), FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Frozen(Color.FromRgb(0xFA, 0xD6, 0xFF)), VerticalAlignment = VerticalAlignment.Center });
         var newBtn = new Border
         {
-            Background = Frozen(Color.FromArgb(0x26, Accent.R, Accent.G, Accent.B)), BorderBrush = Frozen(Color.FromArgb(0x44, Accent.R, Accent.G, Accent.B)),
+            BorderBrush = Frozen(Color.FromArgb(0x44, Accent.R, Accent.G, Accent.B)),
             BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(13), Padding = new Thickness(12, 7, 12, 7), Margin = new Thickness(0, 0, 0, 6), Cursor = Cursors.Hand, Child = newRow,
         };
+        NotesMotion.Lift(newBtn, Accent, Color.FromArgb(0x26, Accent.R, Accent.G, Accent.B), Color.FromArgb(0x3D, Accent.R, Accent.G, Accent.B));
         newBtn.MouseLeftButtonUp += (_, e) => { e.Handled = true; NewNote(); };
         DockPanel.SetDock(newBtn, Dock.Top);
         side.Children.Add(newBtn);
@@ -168,10 +207,15 @@ public sealed class NotesWindow : Window
         _search.KeyDown += (_, e) => { if (e.Key == Key.Escape) { _search.Text = ""; _editor?.Focus(); } };
         DockPanel.SetDock(searchBox, Dock.Top);
         side.Children.Add(searchBox);
-        side.Children.Add(new ScrollViewer { Content = _list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false });
+        _sel = new Border
+        {
+            Background = W(0x16), BorderBrush = Line, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12),
+            VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false, Visibility = Visibility.Collapsed,
+        };
+        side.Children.Add(new ScrollViewer { Content = new Grid { Children = { _sel, _list } }, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false });
 
         // ---- right: the open note
-        var doc = new Border { Margin = new Thickness(0, 0, 12, 12), Background = Veil, BorderBrush = Line, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(16) };
+        var doc = _doc = new Border { Margin = new Thickness(0, 0, 12, 12), Background = Veil, BorderBrush = Line, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(16) };
         Grid.SetColumn(doc, 1);
         main.Children.Add(doc);
         var page = new Grid();
@@ -200,6 +244,8 @@ public sealed class NotesWindow : Window
         _wrapBtn = Btn("", Loc.T("notes.wrap"), "", () => { _wrap = !_wrap; if (_editor != null) _editor.Wrap = _wrap; Act(_wrapBtn!, _wrap); });
         Act(_wrapBtn, true);
         tools.Children.Add(_wrapBtn);
+        _mdBtn = MdButton();
+        tools.Children.Add(_mdBtn);
         tools.Children.Add(new Border()); // (the last child fills: keeps the buttons on the left)
 
         // find / replace (Ctrl+F / Ctrl+H)
@@ -239,7 +285,7 @@ public sealed class NotesWindow : Window
         barDock.Children.Add(_barText);
 
         // the page: title, when, text
-        var body = new DockPanel { Margin = new Thickness(34, 20, 20, 4) };
+        var body = _body = new DockPanel { Margin = new Thickness(34, 20, 20, 4) };
         Grid.SetRow(body, 3);
         page.Children.Add(body);
         _title = new TextBox
@@ -276,7 +322,11 @@ public sealed class NotesWindow : Window
         _zoomText.Cursor = Cursors.Hand;
         _zoomText.ToolTip = "Ctrl+0";
         _zoomText.MouseLeftButtonUp += (_, _) => Zoom(1);
-        foot.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Children = { _words, _tasks, _enc, _zoomText } });
+        _scaleText = FootText();
+        _scaleText.Cursor = Cursors.Hand;
+        _scaleText.ToolTip = Loc.T("notes.scale.tip");
+        _scaleText.MouseLeftButtonUp += (_, e) => { e.Handled = true; ShowScales(); };
+        foot.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Children = { _words, _tasks, _enc, _zoomText, _scaleText } });
 
         _saveTimer.Tick += (_, _) => Flush();
         _countTimer.Tick += (_, _) => { _countTimer.Stop(); UpdateCounts(); };
@@ -304,6 +354,8 @@ public sealed class NotesWindow : Window
             foreach (var f in files.Where(File.Exists)) OpenFile(f);
             Activate();
         };
+        if (S.NotesSideAway) SetSideAway(true, animate: false);
+        SetScale(S.NotesScale, animate: false);
         Loaded += (_, _) => SyncGlass();
         IsVisibleChanged += (_, _) => SyncGlass();
         Closed += (_, _) => { _glass.Close(); if (Current == this) Current = null; };
@@ -338,6 +390,9 @@ public sealed class NotesWindow : Window
             problem = Loc.F("notes.cantopen", Path.GetFileName(path!));
             file = NewEmpty();
         }
+        // the text comes from the side the note was picked on (lower in the list: from below)
+        var was = NotesMotion.Read(_list, _sel);
+        int dir = _file != null && !Same(_file.Path, file.Path) && was.Rows.TryGetValue(file.Path, out double to) && was.Rows.TryGetValue(_file.Path, out double from) ? Math.Sign(to - from) : 0;
         _file = file;
         _dirty = _failed = false;
         if (!InFolder(file.Path)) Remember(file.Path);
@@ -376,6 +431,8 @@ public sealed class NotesWindow : Window
         _title.IsReadOnly = !IsNote;
         _format.Visibility = file.IsMarkdown && !file.ReadOnly ? Visibility.Visible : Visibility.Collapsed;
         _wrapBtn.Visibility = file.IsMarkdown || huge ? Visibility.Collapsed : Visibility.Visible;
+        _mdBtn.Visibility = file.IsMarkdown || file.ReadOnly ? Visibility.Collapsed : Visibility.Visible;
+        NotesMotion.Enter(_body, dir, 22);
         Title = $"{TitleOf(file)} - {Loc.T("notes.window")}";
         UpdateMeta();
         UpdateStatus();
@@ -532,6 +589,7 @@ public sealed class NotesWindow : Window
         Commit();
         UpdateMeta();
         RenderList();
+        if (i < 0) NotesMotion.Glow(_sel, Accent);
     }
 
     /// <summary>The note goes to the Recycle Bin (it can be brought back from there).</summary>
@@ -645,6 +703,9 @@ public sealed class NotesWindow : Window
             (true, _, Key.OemPlus or Key.Add) => () => Zoom(_zoom + 0.1),
             (true, _, Key.OemMinus or Key.Subtract) => () => Zoom(_zoom - 0.1),
             (true, _, Key.D0 or Key.NumPad0) => () => Zoom(1),
+            (true, _, Key.Oem5 or Key.OemBackslash) => () => SetSideAway(!_sideAway),
+            (_, true, Key.OemPlus or Key.Add) => () => StepScale(1),
+            (_, true, Key.OemMinus or Key.Subtract) => () => StepScale(-1),
             (false, false, Key.F3) when mods == ModifierKeys.None => FindNext,
             _ => null,
         };
@@ -728,6 +789,7 @@ public sealed class NotesWindow : Window
     /// <summary>Fixadas, Todas, Arquivos recentes; the search looks in names and in the text.</summary>
     private void RenderList()
     {
+        var was = NotesMotion.Read(_list, _sel);
         _list.Children.Clear();
         string q = _search.Text.Trim();
         var all = NotesStore.List();
@@ -742,6 +804,7 @@ public sealed class NotesWindow : Window
         Section(Loc.T("notes.sec.recent"), recent.Select(FileItem));
         if (_list.Children.Count == 0 && q.Length > 0)
             _list.Children.Add(new TextBlock { Text = Loc.T("notes.notfound"), FontSize = 11.5, Foreground = T3, Margin = new Thickness(6, 10, 0, 0) });
+        NotesMotion.Settle(_list, _sel, was, _file?.Path);
     }
 
     private static bool Same(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
@@ -776,15 +839,15 @@ public sealed class NotesWindow : Window
         var line = new TextBlock { FontSize = 11, Foreground = T3, Margin = new Thickness(17, 3, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis };
         line.Inlines.Add(new System.Windows.Documents.Run(when) { Foreground = W(0x55) });
         if (preview.Length > 0) line.Inlines.Add(new System.Windows.Documents.Run("  " + preview));
+        // (the open one's highlight is _sel, behind the list, so it can glide to the next one)
         var row = new Border
         {
             Padding = new Thickness(10, 8, 10, 8), CornerRadius = new CornerRadius(12), BorderThickness = new Thickness(1), Cursor = Cursors.Hand,
-            Background = open ? W(0x16) : Clear, BorderBrush = open ? Line : Clear, Child = new StackPanel { Children = { head, line } },
+            Background = Clear, BorderBrush = Clear, Child = new StackPanel { Children = { head, line } }, Tag = path,
         };
         if (!open)
         {
-            row.MouseEnter += (_, _) => row.Background = Veil;
-            row.MouseLeave += (_, _) => row.Background = Clear;
+            NotesMotion.Hover(row, head, Color.FromArgb(0x0E, 255, 255, 255));
             row.MouseLeftButtonUp += (_, ev) => { ev.Handled = true; OpenFile(path); };
         }
         return row;
@@ -799,6 +862,17 @@ public sealed class NotesWindow : Window
     internal string TestFoot => $"{_words.Text} | {_tasks.Text} | {_enc.Text} | {_zoomText.Text}";
     internal string TestMeta => _meta.Text;
     internal string? TestBar => _bar.IsVisible ? _barText.Text : null;
+    internal Border TestSel => _sel;
+    internal FrameworkElement TestBody => _body;
+    internal Border TestSideRoom => _sideRoom;
+    internal Border TestSidePanel => _sidePanel;
+    internal bool TestMdButton => _mdBtn.Visibility == Visibility.Visible;
+    internal void TestSideAway(bool away) => SetSideAway(away);
+    internal void TestScale(int step) => StepScale(step);
+    internal (double scale, string label, double width) TestScaleState => (((ScaleTransform)_grid.LayoutTransform).ScaleX, _scaleText.Text, _grid.ActualWidth);
+    internal void TestPeek(bool show) => Peek(show);
+    internal void TestConvert() => ConvertToMd();
+    internal double TestRowY(string path) => _list.Children.OfType<Border>().First(r => Same(r.Tag as string ?? "", path)).TranslatePoint(new Point(), _list).Y;
     internal bool TestFormat => _format.IsVisible;
     internal string TestFindInfo => _findInfo.Text;
     internal int TestRows => _list.Children.OfType<Border>().Count();
@@ -818,6 +892,154 @@ public sealed class NotesWindow : Window
 #endif
 
     // ---------------------------------------------------------------- place on screen
+
+    // ---------------------------------------------------------------- the list put away / .txt into .md
+
+    private const double SideWidth = 250;
+
+    /// <summary>The list put away (Ctrl+\\ or the title bar's button) gives the text the whole window; the mouse on the left edge peeks it.</summary>
+    private void SetSideAway(bool away, bool animate = true)
+    {
+        _sideAway = away;
+        if (S.NotesSideAway != away) { S.NotesSideAway = away; Commit(); }
+        var span = TimeSpan.FromMilliseconds(animate ? 320 : 0);
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        _sideRoom.BeginAnimation(WidthProperty, new DoubleAnimation(away ? 0 : SideWidth, span) { EasingFunction = ease });
+        _doc.BeginAnimation(MarginProperty, new ThicknessAnimation(new Thickness(away ? 12 : 0, 0, 12, 12), span) { EasingFunction = ease });
+        _sideEdge.Visibility = away ? Visibility.Visible : Visibility.Collapsed;
+        Peek(!away, animate);
+    }
+
+    /// <summary>The list shown over the text (put away: as a floating panel) or hidden past the left edge.</summary>
+    private void Peek(bool show, bool animate = true)
+    {
+        var span = TimeSpan.FromMilliseconds(animate ? 320 : 0);
+        var ease = new CubicEase { EasingMode = EasingMode.EaseInOut };
+        // floating while it's out over the text, and while it slides away (the look changes only once it's gone)
+        if (show) Float(_sideAway);
+        var slide = new DoubleAnimation(show ? 0 : -SideWidth - 12, span) { EasingFunction = ease };
+        if (!show) slide.Completed += (_, _) => { if (!_sidePanel.IsHitTestVisible) Float(false); };
+        ((TranslateTransform)_sidePanel.RenderTransform).BeginAnimation(TranslateTransform.XProperty, slide);
+        _sidePanel.BeginAnimation(OpacityProperty, new DoubleAnimation(show ? 1 : 0, span) { EasingFunction = ease });
+        _sidePanel.IsHitTestVisible = show;
+    }
+
+    private void Float(bool on)
+    {
+        _sidePanel.Background = on ? Frozen(Color.FromArgb(0xF2, 0x16, 0x12, 0x1C)) : Clear;
+        _sidePanel.BorderBrush = Line;
+        _sidePanel.BorderThickness = new Thickness(on ? 1 : 0);
+        _sidePanel.Effect = on ? new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 24, ShadowDepth = 8, Direction = 0, Opacity = 0.5 } : null;
+        _sidePanel.Margin = new Thickness(on ? 6 : 0, 0, 0, on ? 6 : 0);
+    }
+
+    /// <summary>The window's scale (Configurações → Arquivos, the footer's "100%", Ctrl+Shift+= / −), kept in the settings.</summary>
+    public void SetScale(double s, bool animate = true)
+    {
+        s = Scales.OrderBy(x => Math.Abs(x - s)).First();
+        if (S.NotesScale != s) { S.NotesScale = s; Commit(); }
+        var t = _grid.LayoutTransform as ScaleTransform ?? new ScaleTransform(1, 1);
+        _grid.LayoutTransform = t;
+        var span = TimeSpan.FromMilliseconds(animate ? 260 : 0);
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        t.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(s, span) { EasingFunction = ease });
+        t.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(s, span) { EasingFunction = ease });
+        _scaleText.Text = $"{s * 100:0}%";
+    }
+
+    private void StepScale(int d) => SetScale(Scales[Math.Clamp(Array.IndexOf(Scales, S.NotesScale) + d, 0, Scales.Length - 1)]);
+
+    /// <summary>The footer's "100%": the scales right above it.</summary>
+    private void ShowScales()
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal };
+        _scalePop = new System.Windows.Controls.Primitives.Popup
+        {
+            PlacementTarget = _scaleText, Placement = System.Windows.Controls.Primitives.PlacementMode.Top, VerticalOffset = -6,
+            AllowsTransparency = true, StaysOpen = false, PopupAnimation = System.Windows.Controls.Primitives.PopupAnimation.Fade,
+            Child = new Border
+            {
+                Background = Frozen(Color.FromArgb(0xF5, 0x23, 0x20, 0x26)), BorderBrush = Line, BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10), Padding = new Thickness(3), Child = row,
+            },
+        };
+        foreach (double s in Scales)
+        {
+            bool on = Math.Abs(s - S.NotesScale) < 0.001;
+            var item = new Border
+            {
+                CornerRadius = new CornerRadius(7), Padding = new Thickness(9, 5, 9, 5), Cursor = Cursors.Hand,
+                Background = on ? Frozen(Color.FromArgb(0x33, Accent.R, Accent.G, Accent.B)) : Clear,
+                Child = new TextBlock { Text = $"{s * 100:0}%", FontSize = 11.5, Foreground = on ? Frozen(Color.FromRgb(0xFA, 0xD6, 0xFF)) : T2 },
+            };
+            if (!on)
+            {
+                item.MouseEnter += (_, _) => item.Background = Veil;
+                item.MouseLeave += (_, _) => item.Background = Clear;
+            }
+            double pick = s;
+            item.MouseLeftButtonUp += (_, e) => { e.Handled = true; _scalePop!.IsOpen = false; SetScale(pick); };
+            row.Children.Add(item);
+        }
+        _scalePop.IsOpen = true;
+    }
+
+    private Border MdButton()
+    {
+        var b = Btn("\uE8AB", Loc.T("notes.tomd"), Loc.T("notes.tomd.tip"), ConvertToMd);
+        b.Background = Frozen(Color.FromArgb(0x2E, Accent.R, Accent.G, Accent.B));
+        b.BorderBrush = Frozen(Color.FromArgb(0x55, Accent.R, Accent.G, Accent.B));
+        b.BorderThickness = new Thickness(1);
+        b.Tag = true; // (keeps its own color: not Btn's grey hover)
+        foreach (var t in ((Panel)b.Child).Children.OfType<TextBlock>()) t.Foreground = Frozen(Color.FromRgb(0xFA, 0xD6, 0xFF));
+        var glow = new System.Windows.Media.Effects.DropShadowEffect { Color = Accent, BlurRadius = 12, ShadowDepth = 0, Opacity = 0.65 };
+        b.MouseEnter += (_, _) => b.Effect = glow;
+        b.MouseLeave += (_, _) => b.Effect = null;
+        b.Visibility = Visibility.Collapsed;
+        return b;
+    }
+
+    /// <summary>
+    /// A .txt becomes a .md beside it, with what's typed (bold, headings and to-dos work from then on); the bar offers to undo.
+    /// </summary>
+    private void ConvertToMd()
+    {
+        if (_file == null || _editor == null || _file.IsMarkdown || _file.ReadOnly) return;
+        string old = _file.Path, dir = Path.GetDirectoryName(old)!;
+        string md = NotesStore.FreeName(dir, Path.GetFileNameWithoutExtension(old), ".md");
+        try
+        {
+            _file.SaveAs(md, _editor.Text);
+            File.Delete(old);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            App.Log(ex);
+            ShowBar(Loc.F("notes.cantsave", Path.GetFileName(md)));
+            return;
+        }
+        Moved(old, md);
+        _dirty = false;
+        OpenFile(md);
+        ShowBar(Loc.T("notes.tomd.done"), (Loc.T("notes.undo"), () =>
+        {
+            if (_file == null || !Same(_file.Path, md) || File.Exists(old)) return;
+            Write(); // (what was typed since goes with it)
+            try { File.Move(md, old); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { App.Log(ex); return; }
+            Moved(md, old);
+            OpenFile(old);
+        }));
+    }
+
+    /// <summary>A file renamed here: the recent and pinned lists follow it, a draft kept for the old name goes.</summary>
+    private void Moved(string from, string to)
+    {
+        for (int i = 0; i < S.NotesRecent.Count; i++) if (Same(S.NotesRecent[i], from)) S.NotesRecent[i] = to;
+        for (int i = 0; i < S.NotesPinned.Count; i++) if (Same(S.NotesPinned[i], from)) S.NotesPinned[i] = to;
+        NoteDrafts.Delete(from);
+        Commit();
+    }
 
     private void Place()
     {

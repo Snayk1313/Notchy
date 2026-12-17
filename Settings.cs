@@ -123,6 +123,10 @@ public sealed class AppSettings
     public string NotesHotkey { get; set; } = "Win+Alt+N";
     /// <summary>The Notchy Notas window: "left,top,width,height,maximized" (empty: centred, default size).</summary>
     public string NotesWindow { get; set; } = "";
+    /// <summary>The Notchy Notas window's list put away (the text takes the whole window).</summary>
+    public bool NotesSideAway { get; set; }
+    /// <summary>The Notchy Notas window drawn bigger or smaller, all of it (1 = 100%).</summary>
+    public double NotesScale { get; set; } = 1;
     public bool ClipPaused { get; set; }
     public int ClipMaxItems { get; set; } = 200;
     public int ClipMaxDays { get; set; } = 30;
