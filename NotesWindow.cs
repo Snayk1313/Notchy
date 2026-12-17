@@ -21,7 +21,7 @@ namespace Notchy;
 /// elsewhere is an ordinary text file: Ctrl+S saves it, and what was typed and not saved when it's left is kept as a
 /// draft (<see cref="NoteDrafts"/>) and put back the next time it opens. Same editor as the island (<see cref="NoteEditor"/>).
 /// </summary>
-public sealed class NotesWindow : Window
+public sealed partial class NotesWindow : Window
 {
     public static NotesWindow? Current { get; private set; }
     /// <summary>Tests: pinned/recent lists and the window's place are never written to the settings.</summary>
@@ -48,6 +48,16 @@ public sealed class NotesWindow : Window
     /// <summary>The list's room (shrinks to nothing when it's put away), the list itself over it, the edge that peeks it.</summary>
     private readonly Border _sideRoom, _sidePanel, _sideEdge, _doc;
     private bool _sideAway;
+    /// <summary>When the last key was pressed (Windows' clock), for <see cref="KeyLag"/>.</summary>
+    private int _keyAt;
+    private string _keyText = "";
+    private int _readers;
+#if DEBUG
+    private int _hookSum, _hookKeys, _hookSlow, _keySum, _keySlow;
+#endif
+    private int _keyQueue;
+    private long _keySeen;
+    private DateTime _lagLogged;
     /// <summary>The whole window drawn bigger or smaller (list, buttons, text): <see cref="SetScale"/>.</summary>
     private readonly Grid _grid;
     private readonly TextBlock _scaleText;
@@ -68,6 +78,18 @@ public sealed class NotesWindow : Window
     public static NotesWindow Open(string? path = null)
     {
         var w = Current ?? new NotesWindow();
+#if DEBUG
+        // tests while the person uses the PC: behind everything, never taking the focus
+        if (TestQuiet)
+        {
+            w.ShowActivated = false;
+            w.WindowState = WindowState.Normal;
+            w.Show();
+            w.SendBehind();
+            if (path != null || w._file == null) w.OpenFile(path);
+            return w;
+        }
+#endif
         if (!w.IsVisible) w.Show();
         if (w.WindowState == WindowState.Minimized) w.WindowState = WindowState.Normal;
         w.Activate();
@@ -89,6 +111,9 @@ public sealed class NotesWindow : Window
         MinWidth = 560;
         MinHeight = 360;
         AllowsTransparency = true;
+#if DEBUG
+        if (TestOpaque) AllowsTransparency = false;
+#endif
         Background = Clear;
         WindowChrome.SetWindowChrome(this, new WindowChrome
         {
@@ -105,6 +130,9 @@ public sealed class NotesWindow : Window
             HwndSource.FromHwnd(_hwnd)?.AddHook((IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled) =>
             {
                 if (msg == 0x0047 /* WM_WINDOWPOSCHANGED */) SyncGlass();
+                if (msg == 0x003D /* WM_GETOBJECT: a screen reader or other app reading the window */) _readers++;
+                // maximized: the monitor's work area, not all of it (a window without a frame would cover the taskbar)
+                if (msg == 0x0024 /* WM_GETMINMAXINFO */) FitMaximized(h, l);
                 return IntPtr.Zero;
             });
         };
@@ -133,7 +161,7 @@ public sealed class NotesWindow : Window
         var close = Caption("", Close, true);
         var max = Caption("", () => WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized);
         max.Child = _maxGlyph;
-        var min = Caption("", () => WindowState = WindowState.Minimized);
+        var min = Caption("", MinimizeAnimated);
         foreach (var b in new[] { close, max, min }) { DockPanel.SetDock(b, Dock.Right); bar.Children.Add(b); }
         // a rounded pill (not the caption buttons' full-height square: the window's corners are round)
         var sideBtn = new Border
@@ -154,11 +182,12 @@ public sealed class NotesWindow : Window
         grid.Children.Add(bar);
         StateChanged += (_, _) =>
         {
-            // maximized, a borderless window spills past the screen by its resize border
+            // (maximized, the window is exactly the work area: FitMaximized)
             bool max = WindowState == WindowState.Maximized;
-            _root.Margin = max ? new Thickness(7) : new Thickness(0);
             _root.CornerRadius = new CornerRadius(max ? 0 : Radius);
             _root.BorderThickness = new Thickness(max ? 0 : 1);
+            MorphState();
+            UpdateLayout(); // (the glass measures the card: its new size now, not a frame later)
             SyncGlass();
             _maxGlyph.Text = WindowState == WindowState.Maximized ? "" : "";
         };
@@ -331,6 +360,7 @@ public sealed class NotesWindow : Window
         _saveTimer.Tick += (_, _) => Flush();
         _countTimer.Tick += (_, _) => { _countTimer.Stop(); UpdateCounts(); };
         PreviewKeyDown += OnKey;
+        PreviewTextInput += (_, e) => _keyText = e.Text;
         PreviewMouseWheel += (_, e) =>
         {
             if (Keyboard.Modifiers != ModifierKeys.Control) return;
@@ -418,6 +448,7 @@ public sealed class NotesWindow : Window
         else if (file.ReadOnly) ShowBar(Loc.T("notes.ro"));
         ed.Changed += () =>
         {
+            KeyLag();
             _dirty = true;
             if (IsNote) { _saveTimer.Stop(); _saveTimer.Start(); }
             _countTimer.Stop();
@@ -689,6 +720,14 @@ public sealed class NotesWindow : Window
 
     private void OnKey(object sender, KeyEventArgs e)
     {
+        // the last key really pressed (a letter's own time says when its accent key was: ´ then a)
+        if (e.Key is not (Key.LeftShift or Key.RightShift or Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt or Key.System or Key.CapsLock or Key.LWin or Key.RWin))
+        {
+            _keyAt = e.Timestamp;
+            _keyText = e.Key.ToString();
+            _keyQueue = Environment.TickCount - e.Timestamp; // waited before the window saw it
+            _keySeen = System.Diagnostics.Stopwatch.GetTimestamp();
+        }
         var mods = Keyboard.Modifiers;
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
         bool ctrl = mods == ModifierKeys.Control, ctrlShift = mods == (ModifierKeys.Control | ModifierKeys.Shift);
@@ -868,6 +907,10 @@ public sealed class NotesWindow : Window
     internal Border TestSidePanel => _sidePanel;
     internal bool TestMdButton => _mdBtn.Visibility == Visibility.Visible;
     internal void TestSideAway(bool away) => SetSideAway(away);
+    internal static bool TestQuiet, TestOpaque;
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    /// <summary>To the bottom of the window stack, not activated (SWP_NOMOVE|NOSIZE|NOACTIVATE).</summary>
+    internal void SendBehind() => SetWindowPos(new System.Windows.Interop.WindowInteropHelper(this).Handle, (IntPtr)1, 0, 0, 0, 0, 0x13);
     internal void TestScale(int step) => StepScale(step);
     internal (double scale, string label, double width) TestScaleState => (((ScaleTransform)_grid.LayoutTransform).ScaleX, _scaleText.Text, _grid.ActualWidth);
     internal void TestPeek(bool show) => Peek(show);
@@ -984,6 +1027,54 @@ public sealed class NotesWindow : Window
         _scalePop.IsOpen = true;
     }
 
+    /// <summary>perf.log: a key that took long to reach the text (from Windows' own time of the key press), with what was going on.</summary>
+    private void KeyLag()
+    {
+        if (_keyAt == 0) return;
+        int ms = Environment.TickCount - _keyAt;
+        _keyAt = 0;
+#if DEBUG
+        // the same key's time as the keyboard hook saw it (Windows' own stamp, before any window): the honest measure
+        int byHook = Environment.TickCount - KeyboardHook.LastDownTime;
+        _hookSum += byHook; _hookKeys++; if (byHook >= 100) _hookSlow++; _keySum += ms; if (ms >= 100) _keySlow++;
+        if (_hookKeys == 40)
+        {
+            (Application.Current.MainWindow as MainWindow)?.PerfWrite($"{DateTime.Now:HH:mm:ss} NOTAS 40 teclas: pelo gancho média {_hookSum / 40} ms ({_hookSlow} acima de 100) | pela janela média {_keySum / 40} ms ({_keySlow} acima de 100)");
+            _hookSum = _hookKeys = _hookSlow = _keySum = _keySlow = 0;
+        }
+#endif
+        // (over 2 s: a key that changed nothing, then a change from elsewhere, like a toolbar button)
+        if (ms < 120 || ms > 2000 || DateTime.Now - _lagLogged < TimeSpan.FromSeconds(2)) return;
+        _lagLogged = DateTime.Now;
+        (Application.Current.MainWindow as MainWindow)?.PerfWrite(
+            $"{DateTime.Now:HH:mm:ss} NOTAS tecla lenta {ms} ms ('{_keyText}': fila {_keyQueue} ms, tratando {(System.Diagnostics.Stopwatch.GetTimestamp() - _keySeen) * 1000.0 / System.Diagnostics.Stopwatch.Frequency:0} ms)  {Path.GetExtension(_file?.Path)} {(_editor?.Rich != null ? "rico" : "simples")}  " +
+            $"{(WindowState == WindowState.Maximized ? "maximizada" : $"{ActualWidth:0}x{ActualHeight:0}")}  escala {S.NotesScale:0.##}  ativa={IsActive}" +
+#if DEBUG
+            $"\n      apps lendo a janela (acessibilidade): {_readers} pedidos desde a última tecla lenta" +
+            $"\n      até sair da fila do Windows: {(MainWindow.KeyMsgTime == _keyAt ? $"{_keyQueue - (_keySeen - MainWindow.KeyMsgAt) * 1000.0 / System.Diagnostics.Stopwatch.Frequency:0} ms, dali até a janela {(_keySeen - MainWindow.KeyMsgAt) * 1000.0 / System.Diagnostics.Stopwatch.Frequency:0} ms" : "?")}" +
+            $"\n      enquanto esperava: {MainWindow.BusyBetween(_keySeen - (long)(_keyQueue * System.Diagnostics.Stopwatch.Frequency / 1000.0), _keySeen)}" +
+#endif
+            "");
+        _readers = 0;
+    }
+
+    [StructLayout(LayoutKind.Sequential)] private struct MinMaxInfo { public int RX, RY, MaxW, MaxH, MaxX, MaxY, MinTrackW, MinTrackH, MaxTrackW, MaxTrackH; }
+    [StructLayout(LayoutKind.Sequential)] private struct MonitorInfo { public int Size; public int ML, MT, MR, MB, WL, WT, WR, WB; public int Flags; }
+    [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr hwnd, int flags);
+    [DllImport("user32.dll")] private static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
+
+    private static void FitMaximized(IntPtr hwnd, IntPtr lParam)
+    {
+        var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+        if (!GetMonitorInfo(MonitorFromWindow(hwnd, 2 /* nearest */), ref info)) return;
+        var mm = Marshal.PtrToStructure<MinMaxInfo>(lParam);
+        mm.MaxX = info.WL - info.ML;
+        mm.MaxY = info.WT - info.MT;
+        mm.MaxW = info.WR - info.WL;
+        mm.MaxH = info.WB - info.WT;
+        Marshal.StructureToPtr(mm, lParam, false);
+    }
+
     private Border MdButton()
     {
         var b = Btn("\uE8AB", Loc.T("notes.tomd"), Loc.T("notes.tomd.tip"), ConvertToMd);
@@ -1074,10 +1165,12 @@ public sealed class NotesWindow : Window
     private void SyncGlass()
     {
         if (_hwnd == IntPtr.Zero || !IsLoaded) return;
-        if (!IsVisible || WindowState == WindowState.Minimized) { _glass.Visible = false; return; }
+        if (!IsVisible || WindowState == WindowState.Minimized || _morphing) { _glass.Visible = false; return; }
         var dpi = VisualTreeHelper.GetDpi(this);
-        var at = _root.PointToScreen(new Point(0, 0));
-        double w = _root.ActualWidth * dpi.DpiScaleX, h = _root.ActualHeight * dpi.DpiScaleY;
+        // (where the card is drawn, its animation included)
+        var card = _root.TransformToAncestor(this).TransformBounds(new Rect(_root.RenderSize));
+        var at = PointToScreen(card.TopLeft);
+        double w = card.Width * dpi.DpiScaleX, h = card.Height * dpi.DpiScaleY;
         int m = (int)Math.Ceiling(ShadowReach * dpi.DpiScaleX);
         bool max = WindowState == WindowState.Maximized;
         _glass.SetBounds(new Int32Rect((int)Math.Round(at.X) - m, (int)Math.Round(at.Y) - m, (int)Math.Round(w) + 2 * m, (int)Math.Round(h) + 2 * m), _hwnd);

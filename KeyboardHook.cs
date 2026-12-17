@@ -9,14 +9,16 @@ namespace Notchy;
 
 /// <summary>
 /// Sees every key before Windows does (a low-level keyboard hook): used to take Win + V from Windows, and to record a shortcut
-/// (keys like Win + letter never reach a window). The handler runs on the thread that created the hook and must be quick;
-/// returning true swallows the key.
+/// (keys like Win + letter never reach a window). The hook has a thread of its own: Windows holds every key of every app
+/// until the hook answers, so on the UI thread each busy moment of the island delayed all typing (100 ms to 1 s).
+/// The handler runs on that thread (use the Dispatcher for anything of the UI) and must be quick; returning true swallows the key.
 /// </summary>
 public sealed class KeyboardHook : IDisposable
 {
     private delegate IntPtr Proc(int code, IntPtr wParam, IntPtr lParam);
     private readonly Proc _proc; // (kept alive while the hook exists)
     private IntPtr _hook;
+    private uint _threadId;
     private readonly Func<int, bool, bool> _handler;
 
     /// <param name="handler">(virtual key, down) → swallow it?</param>
@@ -24,11 +26,25 @@ public sealed class KeyboardHook : IDisposable
     {
         _handler = handler;
         _proc = Callback;
-        using var module = Process.GetCurrentProcess().MainModule;
-        _hook = SetWindowsHookEx(13 /* WH_KEYBOARD_LL */, _proc, GetModuleHandle(module?.ModuleName), 0);
+        using var ready = new System.Threading.ManualResetEventSlim();
+        new System.Threading.Thread(() =>
+        {
+            using (var module = Process.GetCurrentProcess().MainModule)
+                _hook = SetWindowsHookEx(13 /* WH_KEYBOARD_LL */, _proc, GetModuleHandle(module?.ModuleName), 0);
+            _threadId = GetCurrentThreadId();
+            IntPtr hook = _hook;
+            ready.Set();
+            if (hook == IntPtr.Zero) return;
+            while (GetMessage(out _, IntPtr.Zero, 0, 0) > 0) { } // (the hook is called from this loop)
+            UnhookWindowsHookEx(hook);
+        }) { IsBackground = true, Name = "Notchy keyboard hook" }.Start();
+        ready.Wait();
     }
 
     public bool Active => _hook != IntPtr.Zero;
+#if DEBUG
+    internal static volatile int LastDelay = -1, LastDownTime;
+#endif
 
     private IntPtr Callback(int code, IntPtr wParam, IntPtr lParam)
     {
@@ -36,6 +52,10 @@ public sealed class KeyboardHook : IDisposable
         {
             int message = wParam.ToInt32();
             int vk = Marshal.ReadInt32(lParam);
+#if DEBUG
+            LastDelay = Environment.TickCount - Marshal.ReadInt32(lParam, 12); // (KBDLLHOOKSTRUCT.time: when the key happened)
+            if (message is 0x100 or 0x104) LastDownTime = Marshal.ReadInt32(lParam, 12);
+#endif
             bool down = message is 0x100 or 0x104, up = message is 0x101 or 0x105;
             try
             {
@@ -53,7 +73,7 @@ public sealed class KeyboardHook : IDisposable
     public void Dispose()
     {
         if (_hook == IntPtr.Zero) return;
-        UnhookWindowsHookEx(_hook);
+        PostThreadMessage(_threadId, 0x0012 /* WM_QUIT */, IntPtr.Zero, IntPtr.Zero); // (its thread unhooks)
         _hook = IntPtr.Zero;
     }
 
@@ -147,6 +167,10 @@ public sealed class KeyboardHook : IDisposable
 
     [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr SetWindowsHookEx(int id, Proc proc, IntPtr module, uint thread);
     [DllImport("user32.dll")] private static extern bool UnhookWindowsHookEx(IntPtr hook);
+    [StructLayout(LayoutKind.Sequential)] private struct Msg { public IntPtr Hwnd; public uint Message; public IntPtr W, L; public uint Time; public int X, Y; }
+    [DllImport("user32.dll")] private static extern int GetMessage(out Msg msg, IntPtr hwnd, uint min, uint max);
+    [DllImport("user32.dll")] private static extern bool PostThreadMessage(uint thread, uint msg, IntPtr w, IntPtr l);
+    [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] private static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr wParam, IntPtr lParam);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr GetModuleHandle(string? name);
 }

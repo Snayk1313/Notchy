@@ -737,10 +737,352 @@ public partial class MainWindow
     /// Typing lag (NOTCHY_NOTESTYPETEST): real keys typed in the window, in a .md and a .txt, normal size and maximized;
     /// how long each key takes until the app is idle again, and the frames' gaps meanwhile. Test folders only.
     /// </summary>
-    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    /// <summary>A RichTextBox without its accessibility layer, to see if that is what slows typing.</summary>
+    private sealed class QuietRich : RichTextBox { protected override System.Windows.Automation.Peers.AutomationPeer? OnCreateAutomationPeer() => null; }
+
+    /// <summary>
+    /// How long a key would wait in the queue with the notes window open at the screen's size while typing (letters
+    /// injected, window behind everything): as it is, without the cursor's blink, and as a plain (not layered) window.
+    /// </summary>
+    /// <summary>
+    /// NOTCHY_LIVETYPETEST=1, the app running for real (not --snapshot): REAL keys into a notes window in front, only with the
+    /// person away. Each key's time from being sent to the text changing, with the suspects of the lag turned off in turns.
+    /// </summary>
+    private async Task LiveTypeTestAsync()
+    {
+        string folder = Environment.GetEnvironmentVariable("NOTCHY_LIVEOUT") ?? Path.GetTempPath();
+        string log = Path.Combine(folder, "livetype.txt");
+        File.WriteAllText(log, "");
+        void Log(string t) => File.AppendAllText(log, t + Environment.NewLine);
+        _notesDontCommit = true;
+        NotesWindow.DontCommit = true;
+        var keep = (S.NotesRecent.ToList(), S.NotesPinned.ToList(), S.NotesWindow);
+        string md = Path.Combine(folder, "Teste.md");
+        File.WriteAllText(md, "# Teste de digitação\n\n" + string.Concat(Enumerable.Repeat("Uma linha de texto comum com **negrito** para encher a nota.\n", 25)));
+        await Task.Delay(20000); // (the island's services settle)
+        var w = NotesWindow.Open(md);
+        await Task.Delay(1500);
+        var hwnd = new System.Windows.Interop.WindowInteropHelper(w).Handle;
+        w.Activate();
+        Native.FocusWindow(hwnd);
+        await Task.Delay(800);
+        var rich = w.TestEditor!.Rich!;
+        rich.Focus();
+        rich.CaretPosition = rich.Document.ContentEnd.GetInsertionPosition(LogicalDirection.Backward);
+        int changedAt = 0;
+        rich.TextChanged += (_, _) => changedAt = Environment.TickCount;
+        bool lost = false;
+        async Task Phase(string name)
+        {
+            var ms = new System.Collections.Generic.List<int>();
+            var hook = new System.Collections.Generic.List<int>();
+            for (int i = 0; i < 60 && !lost; i++)
+            {
+                if (GetForegroundWindow() != hwnd) { Log("PAROU: outra janela veio para frente"); lost = true; break; }
+                byte vk = (byte)(i % 6 == 5 ? 0x20 : i % 13 == 12 ? 0x08 : 0x41 + i % 5);
+                changedAt = 0;
+                KeyboardHook.LastDelay = -1;
+                int sent = Environment.TickCount;
+                keybd_event(vk, 0, 0, UIntPtr.Zero);
+                keybd_event(vk, 0, 2, UIntPtr.Zero);
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                while (changedAt == 0 && clock.ElapsedMilliseconds < 1500) await Task.Delay(1);
+                if (changedAt != 0) ms.Add(changedAt - sent);
+                if (KeyboardHook.LastDelay >= 0) hook.Add(KeyboardHook.LastDelay);
+                await Task.Delay(90);
+            }
+            if (ms.Count == 0) { Log($"{name}: nenhuma tecla chegou"); return; }
+            ms.Sort();
+            Log($"{name}: {ms.Count} teclas, mediana {ms[ms.Count / 2]} ms, média {ms.Average():0} ms, acima de 100 ms: {ms.Count(x => x >= 100)}, pior {ms[^1]} ms" +
+                (hook.Count > 0 ? $" | gancho chamado após {hook.Average():0} ms em média (pior {hook.Max()})" : " | (sem gancho)"));
+        }
+        await Phase("normal");
+        SetNotesHotkey(""); SetCaptureHotkey(""); _clip.PauseHotkey();
+        await Phase("sem ganchos de teclado");
+        SetNotesHotkey(S.NotesHotkey); SetCaptureHotkey(S.CaptureHotkey); _clip.SetHotkey(S.ClipHotkey, force: true);
+        Visibility = Visibility.Hidden;
+        await Phase("ilha escondida");
+        Visibility = Visibility.Visible;
+        await Phase("normal de novo");
+        Log("FIM");
+        (S.NotesRecent, S.NotesPinned, S.NotesWindow) = (keep.Item1, keep.Item2, keep.Item3);
+        w.Close();
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "SendMessageW")] private static extern IntPtr SendMessageMm(IntPtr h, int msg, IntPtr w, IntPtr l);
+
+    private async Task NotesLagTestAsync(string folder)
+    {
+        NotesWindow.TestQuiet = true;
+        NoteCaret.TestAlwaysOn = true;
+        string log = Path.Combine(folder, "notaslag.txt");
+        File.WriteAllText(log, "");
+        void Log(string t) => File.AppendAllText(log, t + Environment.NewLine);
+        _notesDontCommit = true;
+        NotesWindow.DontCommit = true;
+        string dir = Path.Combine(folder, "notas");
+        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        Directory.CreateDirectory(dir);
+        NotesStore.Folder = dir;
+        NoteDrafts.Folder = Path.Combine(folder, "rascunhos");
+        Directory.CreateDirectory(NoteDrafts.Folder);
+        var sb = new System.Text.StringBuilder("# Plano da semana\n\n");
+        for (int i = 0; i < 30; i++) sb.Append(i % 3 == 0 ? $"- [ ] Tarefa número {i} com **negrito** e *itálico*\n" : $"Linha {i} de texto comum para encher a nota um pouco.\n");
+        string md = Path.Combine(dir, "Plano.md");
+        File.WriteAllText(md, sb.ToString());
+        S.NotesPinned = new(); S.NotesRecent = new(); S.NotesWindow = "";
+        long busyTicks = 0;
+        var started = new System.Collections.Generic.Dictionary<System.Windows.Threading.DispatcherOperation, long>();
+        Dispatcher.Hooks.OperationStarted += (_, e) => started[e.Operation] = System.Diagnostics.Stopwatch.GetTimestamp();
+        Dispatcher.Hooks.OperationCompleted += (_, e) => { if (started.Remove(e.Operation, out long t0)) busyTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0; };
+        await Task.Delay(2000);
+        {
+            // maximized: what Windows is told (asked as Windows asks, without maximizing anything)
+            var w = NotesWindow.Open(md);
+            await Task.Delay(800);
+            var h = new System.Windows.Interop.WindowInteropHelper(w).Handle;
+            var buf = System.Runtime.InteropServices.Marshal.AllocHGlobal(40);
+            for (int i = 0; i < 10; i++) System.Runtime.InteropServices.Marshal.WriteInt32(buf, i * 4, 0);
+            SendMessageMm(h, 0x0024, IntPtr.Zero, buf);
+            int R(int i) => System.Runtime.InteropServices.Marshal.ReadInt32(buf, i * 4);
+            var wa = SystemParameters.WorkArea;
+            Log($"maximizada: {R(4)},{R(5)} {R(2)}x{R(3)} px | área sem a barra {wa.Left},{wa.Top} {wa.Width}x{wa.Height} | tela {SystemParameters.PrimaryScreenWidth}x{SystemParameters.PrimaryScreenHeight}");
+            System.Runtime.InteropServices.Marshal.FreeHGlobal(buf);
+            w.Close();
+            await Task.Delay(500);
+        }
+        if (Environment.GetEnvironmentVariable("NOTCHY_ONLYMAX") == "1") { Log("FIM"); return; }
+        foreach (var (name, blink, opaque) in new[] { ("como está", true, false), ("sem piscar", false, false), ("sem camadas", true, true), ("como está", true, false) })
+        {
+            NoteCaret.TestNoBlink = !blink;
+            NotesWindow.TestOpaque = opaque;
+            var w = NotesWindow.Open(md);
+            var area = SystemParameters.WorkArea;
+            w.Left = area.Left; w.Top = area.Top; w.Width = area.Width; w.Height = area.Height;
+            await Task.Delay(1500);
+            var rich = w.TestEditor!.Rich!;
+            rich.CaretPosition = rich.Document.ContentEnd.GetInsertionPosition(LogicalDirection.Backward);
+            int frames = 0;
+            EventHandler f = (_, _) => frames++;
+            System.Windows.Media.CompositionTarget.Rendering += f;
+            var waits = new System.Collections.Generic.List<double>();
+            busyTicks = 0;
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            int n = 0;
+            while (clock.ElapsedMilliseconds < 8000)
+            {
+                if (n++ % 3 == 0) System.Windows.Input.TextCompositionManager.StartComposition(new System.Windows.Input.TextComposition(System.Windows.Input.InputManager.Current, rich, n % 18 == 0 ? " " : "a"));
+                long posted = System.Diagnostics.Stopwatch.GetTimestamp();
+                await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Input);
+                waits.Add((System.Diagnostics.Stopwatch.GetTimestamp() - posted) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+                await Task.Delay(50);
+            }
+            System.Windows.Media.CompositionTarget.Rendering -= f;
+            waits.Sort();
+            double busy = busyTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            Log($"{name}: espera de uma tecla mediana {waits[waits.Count / 2]:0} ms, p95 {waits[(int)(waits.Count * 0.95)]:0} ms, pior {waits[^1]:0} ms | quadros/s {frames / 8.0:0} | fila ocupada {busy / 80:0}% do tempo");
+            w.Close();
+            await Task.Delay(800);
+        }
+        Log("FIM");
+    }
+
+    /// <summary>Letters rising as they're typed and the gliding cursor; quiet (no real keys, no focus taken).</summary>
+    private async Task NotesCaretTestAsync(string folder)
+    {
+        NotesWindow.TestQuiet = true;
+        NoteCaret.TestAlwaysOn = true;
+        string log = Path.Combine(folder, "notascursor.txt");
+        File.WriteAllText(log, "");
+        int fails = 0;
+        void Check(string what, bool ok, string got = "")
+        {
+            if (!ok) fails++;
+            File.AppendAllText(log, $"{(ok ? "ok  " : "ERRO")} {what}{(got.Length > 0 ? ": " + got : "")}" + Environment.NewLine);
+        }
+        _notesDontCommit = true;
+        NotesWindow.DontCommit = true;
+        string dir = Path.Combine(folder, "notas");
+        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        Directory.CreateDirectory(dir);
+        NotesStore.Folder = dir;
+        NoteDrafts.Folder = Path.Combine(folder, "rascunhos");
+        Directory.CreateDirectory(NoteDrafts.Folder);
+        string md = Path.Combine(dir, "Plano.md");
+        File.WriteAllText(md, "# Plano\n\nLinha um\nLinha dois");
+        S.NotesPinned = new(); S.NotesRecent = new(); S.NotesWindow = "";
+        await Task.Delay(1500);
+        var w = NotesWindow.Open(md);
+        w.Left = 200; w.Top = 150; w.Width = 900; w.Height = 600;
+        await Task.Delay(1200);
+        var ed = w.TestEditor!;
+        var rich = ed.Rich!;
+        var caret = ed.Caret!;
+        string before = ed.Text;
+        int changed = 0;
+        ed.Changed += () => changed++;
+        rich.CaretPosition = rich.Document.ContentEnd.GetInsertionPosition(LogicalDirection.Backward);
+        await Task.Delay(300);
+        Check("cursor desenhado", caret.TestState.Opacity > 0 && caret.TestState.H > 5, $"{caret.TestState}");
+        int Effects() => rich.Document.Blocks.OfType<System.Windows.Documents.Paragraph>().SelectMany(p => p.Inlines.OfType<System.Windows.Documents.Run>()).Sum(r => r.TextEffects?.Count ?? 0);
+        void Type(string t) => System.Windows.Input.TextCompositionManager.StartComposition(new System.Windows.Input.TextComposition(System.Windows.Input.InputManager.Current, rich, t));
+
+        double x0 = caret.TestState.X;
+        Type("a");
+        await Task.Delay(5);
+        var c5 = caret.TestState;
+        await Task.Delay(15);
+        File.AppendAllText(log, $"      cursor 5 ms: {c5}  20 ms: {caret.TestState}" + Environment.NewLine);
+        Check("a letra sobe enquanto aparece", Effects() == 1, $"efeitos {Effects()}");
+        Check("o cursor segue deslizando (sem mudar de altura)", caret.TestState.Moving && !caret.TestState.Growing, $"{caret.TestState}");
+        var grab = new System.Windows.Media.Imaging.RenderTargetBitmap((int)rich.ActualWidth, (int)rich.ActualHeight, 96, 96, PixelFormats.Pbgra32);
+        grab.Render(rich);
+        var png = new System.Windows.Media.Imaging.PngBitmapEncoder();
+        png.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(grab));
+        using (var f = File.Create(Path.Combine(folder, "nc1_subindo.png"))) png.Save(f);
+        await Task.Delay(30);
+        Type("b");
+        await Task.Delay(30);
+        Type("c");
+        await Task.Delay(350);
+        Check("o efeito some no fim", Effects() == 0, $"efeitos {Effects()}");
+        var end = rich.CaretPosition.GetCharacterRect(LogicalDirection.Backward);
+        Check("o cursor chega depois da letra", Math.Abs(caret.TestState.X - end.Left) < 0.5 && caret.TestState.X > x0, $"{caret.TestState.X:0.0} vs {end.Left:0.0}");
+        Check("o texto é só o digitado", ed.Text == before + "abc", ed.Text.Replace("\n", "⏎"));
+        Check("avisou 3 mudanças (uma por letra)", changed == 3, $"{changed}");
+        System.Windows.Input.ApplicationCommands.Undo.Execute(null, rich);
+        await Task.Delay(100);
+        Check("Ctrl+Z desfaz só o texto", ed.Text == before, ed.Text.Replace("\n", "⏎"));
+        System.Windows.Input.ApplicationCommands.Redo.Execute(null, rich);
+        await Task.Delay(100);
+        Check("e refaz", ed.Text == before + "abc", ed.Text.Replace("\n", "⏎"));
+
+        // moved with the arrows: a longer glide, to the line above
+        await Task.Delay(200);
+        double y0 = caret.TestState.Y;
+        rich.RaiseEvent(new System.Windows.Input.KeyEventArgs(System.Windows.Input.Keyboard.PrimaryDevice, PresentationSource.FromVisual(rich)!, 0, System.Windows.Input.Key.Up) { RoutedEvent = System.Windows.Input.Keyboard.PreviewKeyDownEvent });
+        System.Windows.Documents.EditingCommands.MoveUpByLine.Execute(null, rich);
+        await Task.Delay(60);
+        var mid = caret.TestState;
+        Check("seta: desliza até a linha de cima", mid.Moving && mid.Y < y0, $"{mid}");
+        await Task.Delay(250);
+        var up = rich.CaretPosition.GetCharacterRect(rich.CaretPosition.LogicalDirection);
+        Check("seta: chega no lugar", Math.Abs(caret.TestState.Y - up.Top) < 0.5, $"{caret.TestState.Y:0.0} vs {up.Top:0.0}");
+        // a selection: no cursor
+        rich.SelectAll();
+        await Task.Delay(100);
+        Check("com seleção, sem cursor", caret.TestState.Opacity == 0);
+        rich.Selection.Select(rich.Document.ContentEnd, rich.Document.ContentEnd);
+        await Task.Delay(100);
+        Check("sem seleção, volta", caret.TestState.Opacity > 0);
+
+        // erasing and lines: each motion caught mid-way (8x slower), drawn over a dark page
+        void Shot(string name)
+        {
+            var host = (FrameworkElement)rich.Parent;
+            var text = new System.Windows.Media.Imaging.RenderTargetBitmap((int)(host.ActualWidth * 2), (int)(host.ActualHeight * 2), 192, 192, PixelFormats.Pbgra32);
+            text.Render(host);
+            var dv = new DrawingVisual();
+            using (var dc = dv.RenderOpen())
+            {
+                dc.DrawRectangle(new SolidColorBrush(Color.FromRgb(0x1C, 0x18, 0x22)), null, new Rect(0, 0, host.ActualWidth, 160));
+                dc.DrawImage(text, new Rect(0, 0, host.ActualWidth, host.ActualHeight));
+            }
+            var bmp = new System.Windows.Media.Imaging.RenderTargetBitmap((int)(host.ActualWidth * 2), 320, 192, 192, PixelFormats.Pbgra32);
+            bmp.Render(dv);
+            var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
+            enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bmp));
+            using var f = File.Create(Path.Combine(folder, name));
+            enc.Save(f);
+        }
+        void Key(System.Windows.Input.Key k) => rich.RaiseEvent(new System.Windows.Input.KeyEventArgs(System.Windows.Input.Keyboard.PrimaryDevice, PresentationSource.FromVisual(rich)!, 0, k) { RoutedEvent = System.Windows.Input.Keyboard.PreviewKeyDownEvent });
+        NoteEditor.TestSlow = 8;
+        rich.CaretPosition = rich.Document.ContentEnd.GetInsertionPosition(LogicalDirection.Backward);
+        await Task.Delay(200);
+        Shot("nc2_antes.png");
+        Key(System.Windows.Input.Key.Back);
+        System.Windows.Documents.EditingCommands.Backspace.Execute(null, rich);
+        await Task.Delay(90);
+        int copies = caret.Children.OfType<TextBlock>().Count();
+        Check("apagar: a letra desce e some (cópia por cima)", copies == 1, $"{copies}");
+        Shot("nc3_apagando.png");
+        await Task.Delay(800);
+        Check("apagar: a cópia sai no fim", !caret.Children.OfType<TextBlock>().Any());
+        Check("apagar: o texto perde só a letra", ed.Text == before + "ab", ed.Text.Replace("\n", "⏎"));
+        // Enter in the middle of "Linha um": the rest comes down, the lines below glide
+        var um = rich.Document.Blocks.OfType<System.Windows.Documents.Paragraph>().First(p => new System.Windows.Documents.TextRange(p.ContentStart, p.ContentEnd).Text.StartsWith("Linha um"));
+        rich.CaretPosition = um.ContentStart.GetPositionAtOffset(6 + 1) ?? um.ContentEnd;
+        await Task.Delay(200);
+        Key(System.Windows.Input.Key.Enter);
+        await Task.Delay(500);
+        Check("Enter: as linhas de baixo deslizam", Effects() > 0, $"efeitos {Effects()}");
+        Shot("nc4_enter.png");
+        await Task.Delay(1400);
+        Check("Enter: e param no lugar (efeitos saem)", Effects() == 0, $"efeitos {Effects()}");
+        Check("Enter: o texto ganhou a linha", ed.Text.Contains("Linha \num"), ed.Text.Replace("\n", "⏎"));
+        // erase at the start of the new line: it goes back up
+        Key(System.Windows.Input.Key.Back);
+        System.Windows.Documents.EditingCommands.Backspace.Execute(null, rich);
+        await Task.Delay(500);
+        Check("juntar linhas: as de baixo sobem deslizando", Effects() > 0, $"efeitos {Effects()}");
+        await Task.Delay(1400);
+        Check("juntar linhas: param no lugar", Effects() == 0 && ed.Text == before + "ab", ed.Text.Replace("\n", "⏎"));
+        System.Windows.Input.ApplicationCommands.Undo.Execute(null, rich);
+        await Task.Delay(100);
+        Check("Ctrl+Z desfaz a junção, sem passos a mais", ed.Text.Contains("Linha \num"), ed.Text.Replace("\n", "⏎"));
+        // a letter typed in the middle of a line: that one appears (not another)
+        var line2 = rich.Document.Blocks.OfType<System.Windows.Documents.Paragraph>().Last();
+        rich.CaretPosition = line2.ContentStart.GetPositionAtOffset(3)!;
+        NoteEditor.TestSlow = 40;
+        await Task.Delay(300);
+        Type("W");
+        await Task.Delay(400);
+        Shot("nc6_meio.png");
+        File.AppendAllText(log, "      efeitos da linha: " + string.Join(" | ", line2.Inlines.OfType<System.Windows.Documents.Run>().Select(r => $"'{r.Text}' " + string.Join(",", (r.TextEffects ?? new()).Select(t => $"{t.PositionStart}+{t.PositionCount}")))) + Environment.NewLine);
+        await Task.Delay(4000);
+        System.Windows.Input.ApplicationCommands.Undo.Execute(null, rich);
+        NoteEditor.TestSlow = 8;
+        // the line's end pushes a word down (typing), and pulls it back up (erasing)
+        rich.CaretPosition = rich.Document.ContentEnd.GetInsertionPosition(LogicalDirection.Backward);
+        await Task.Delay(300);
+        double top0 = rich.CaretPosition.GetCharacterRect(LogicalDirection.Backward).Top;
+        bool wrapped = false;
+        NoteEditor.TestMoves = new();
+        int typedN = 0;
+        for (; typedN < 400 && !wrapped; typedN++)
+        {
+            string ch = typedN % 6 == 5 ? " " : "x";
+            Type(ch);
+            await Task.Delay(5);
+            wrapped = rich.CaretPosition.GetCharacterRect(LogicalDirection.Backward).Top > top0 + 5;
+            if (!wrapped) NoteEditor.TestMoves!.Clear();
+        }
+        int moving = Effects();
+        File.AppendAllText(log, "      movidas: " + string.Join("  ", NoteEditor.TestMoves ?? new()) + Environment.NewLine);
+        Check("quebra automática: a palavra desce deslizando", wrapped && moving >= 2, $"quebrou={wrapped} depois de {typedN}, efeitos {moving}");
+        Shot("nc5_quebra.png");
+        await Task.Delay(2000);
+        Check("quebra automática: termina no lugar", Effects() == 0, $"efeitos {Effects()}");
+        bool back = false;
+        for (int i = 0; i < 12 && !back; i++)
+        {
+            Key(System.Windows.Input.Key.Back);
+            System.Windows.Documents.EditingCommands.Backspace.Execute(null, rich);
+            await Task.Delay(5);
+            back = rich.CaretPosition.GetCharacterRect(LogicalDirection.Backward).Top < top0 + 5;
+        }
+        Check("apagando: a palavra volta subindo, sem letra perdida para trás", back && Effects() >= 1 && !caret.Children.OfType<TextBlock>().Any(), $"voltou={back}, efeitos {Effects()}, cópias {caret.Children.OfType<TextBlock>().Count()}");
+        await Task.Delay(2000);
+        NoteEditor.TestSlow = 1;
+        File.AppendAllText(log, (fails == 0 ? "TUDO OK" : $"{fails} ERRO(S)") + Environment.NewLine);
+        w.Close();
+    }
 
     private async Task NotesTypeTestAsync(string folder)
     {
+        NotesWindow.TestQuiet = true;
         string log = Path.Combine(folder, "notasdigitar.txt");
         File.WriteAllText(log, "");
         void Log(string t) => File.AppendAllText(log, t + Environment.NewLine);
@@ -775,31 +1117,50 @@ public partial class MainWindow
         var clock = System.Diagnostics.Stopwatch.StartNew();
         double last = 0;
         EventHandler frame = (_, _) => { double t = clock.Elapsed.TotalMilliseconds; if (last > 0) gaps.Add(t - last); last = t; };
-        foreach (var (file, max, wide) in new[] { (md, false, true), (md, true, true), (txt, false, true), (txt, true, true) })
+        // NOTCHY_REALKEYS=1: real keys (only with the person away from the PC: they go to the window in front);
+        // stops at once if another window comes forward, so nothing leaks elsewhere
+        bool real = Environment.GetEnvironmentVariable("NOTCHY_REALKEYS") == "1";
+        var runs = real
+            ? new[] { (md, true, true), (md, true, false), ("bare", true, true), ("bare", true, false), ("bare-noime", true, true), ("bare-nopeer", true, true), (txt, true, true) }
+            : new[] { (md, false, true), (md, true, true), (txt, true, true), ("bare", true, true) };
+        bool lost = false;
+        foreach (var (file, max, wide) in runs)
         {
+            if (lost) break;
             // bare: a plain WPF window with only a RichTextBox (or a TextBox), to see if it's WPF itself
             Window w;
             if (file.StartsWith("bare"))
             {
-                Control box = file == "bare" ? new RichTextBox { FontSize = 14 } : new TextBox { FontSize = 14, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap };
+                Control box = file == "bare" ? new RichTextBox { FontSize = 14 } : file == "bare-nopeer" ? new QuietRich { FontSize = 14 } : file == "bare-noime" ? new RichTextBox { FontSize = 14 } : new TextBox { FontSize = 14, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap };
                 if (box is RichTextBox rb) { rb.Document.Blocks.Clear(); foreach (var l in sb.ToString().Split('\n')) rb.Document.Blocks.Add(new System.Windows.Documents.Paragraph(new System.Windows.Documents.Run(l))); }
                 else ((TextBox)box).Text = sb.ToString();
-                w = new Window { Content = box, WindowState = WindowState.Maximized };
+                if (file == "bare-noime") System.Windows.Input.InputMethod.SetIsInputMethodEnabled(box, false);
+                w = new Window { Content = box, ShowActivated = false };
                 w.Show();
+                SetWindowPos(new System.Windows.Interop.WindowInteropHelper(w).Handle, (IntPtr)1, 0, 0, 0, 0, 0x13);
             }
             else w = NotesWindow.Open(file);
-            w.WindowState = max ? WindowState.Maximized : WindowState.Normal;
-            // (wide = the mouse over the text this time; else away from the window)
-            if (!max) { w.Left = 200; w.Top = 150; w.Width = 1000; w.Height = 640; }
+            // "maximized" = the work area's size, not the real state (maximizing would bring it forward)
+            var area = SystemParameters.WorkArea;
+            if (real && max && wide) w.WindowState = WindowState.Maximized; // (here wide = truly maximized)
+            else if (max) { w.Left = area.Left; w.Top = area.Top; w.Width = area.Width; w.Height = area.Height; }
+            else { w.Left = 200; w.Top = 150; w.Width = 1000; w.Height = 640; }
             await Task.Delay(1200);
-            w.Activate();
-            Native.FocusWindow(new System.Windows.Interop.WindowInteropHelper(w).Handle);
             var ed0 = (FrameworkElement?)(w as NotesWindow)?.TestEditor ?? (FrameworkElement)w.Content;
-            if (w is NotesWindow nw) nw.TestEditor!.FocusEnd(); else { ((Control)w.Content).Focus(); if (w.Content is RichTextBox r0) r0.CaretPosition = r0.Document.ContentEnd; else ((TextBox)w.Content).CaretIndex = ((TextBox)w.Content).Text.Length; }
+            if (w is NotesWindow nw) { nw.SendBehind(); if (nw.TestEditor!.Rich is { } r1) r1.CaretPosition = r1.Document.ContentEnd; else nw.TestEditor.Plain!.CaretIndex = nw.TestEditor.Plain.Text.Length; } else { if (w.Content is RichTextBox r0) r0.CaretPosition = r0.Document.ContentEnd; else ((TextBox)w.Content).CaretIndex = ((TextBox)w.Content).Text.Length; }
             var over = ed0.PointToScreen(new Point(200, 60));
-            if (wide) SetCursorPos((int)over.X, (int)over.Y); else SetCursorPos(5, 5);
+            // (no real keys or mouse unless NOTCHY_REALKEYS: the person keeps using the PC while this runs)
+            var hwnd = new System.Windows.Interop.WindowInteropHelper(w).Handle;
+            if (real)
+            {
+                w.Topmost = true;
+                w.Activate();
+                Native.FocusWindow(hwnd);
+                ((Control?)(w as NotesWindow)?.TestEditor?.Rich ?? (Control?)(w as NotesWindow)?.TestEditor?.Plain ?? (Control)w.Content).Focus();
+            }
             await Task.Delay(400);
             var lat = new System.Collections.Generic.List<double>();
+            var inTextAll = new System.Collections.Generic.List<double>();
             gaps.Clear();
             last = 0;
             System.Windows.Media.CompositionTarget.Rendering += frame;
@@ -808,33 +1169,58 @@ public partial class MainWindow
                 byte vk = ch == ' ' ? (byte)0x20 : (byte)char.ToUpperInvariant(ch);
                 var t0 = clock.Elapsed.TotalMilliseconds;
                 int g0 = GC.CollectionCount(0), g2 = GC.CollectionCount(2);
-                keybd_event(vk, 0, 0, UIntPtr.Zero);
-                keybd_event(vk, 0, 2, UIntPtr.Zero);
-                await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Input);
-                await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ContextIdle);
+                // shown = the letter is in the text and the next frame got drawn
+                var typed = new TaskCompletionSource();
+                var drawn = new TaskCompletionSource();
+                double inText = 0;
+                void OnTyped(object? _, EventArgs __) { inText = clock.Elapsed.TotalMilliseconds - t0; typed.TrySetResult(); }
+                void OnFrame(object? _, EventArgs __) { if (typed.Task.IsCompleted) drawn.TrySetResult(); }
+                var tb = (System.Windows.Controls.Primitives.TextBoxBase)((w as NotesWindow)?.TestEditor?.Rich ?? (object?)(w as NotesWindow)?.TestEditor?.Plain ?? w.Content);
+                tb.TextChanged += OnTyped;
+                System.Windows.Media.CompositionTarget.Rendering += OnFrame;
+                if (real)
+                {
+                    if (GetForegroundWindow() != hwnd) { Log("PAROU: outra janela veio para frente"); lost = true; break; }
+                    keybd_event(vk, 0, 0, UIntPtr.Zero);
+                    keybd_event(vk, 0, 2, UIntPtr.Zero);
+                }
+                else System.Windows.Input.TextCompositionManager.StartComposition(new System.Windows.Input.TextComposition(System.Windows.Input.InputManager.Current, tb, ch.ToString()));
+                await Task.WhenAny(drawn.Task, Task.Delay(2000));
+                tb.TextChanged -= OnTyped;
+                System.Windows.Media.CompositionTarget.Rendering -= OnFrame;
                 lat.Add(clock.Elapsed.TotalMilliseconds - t0);
+                inTextAll.Add(inText);
                 if (lat[^1] > 120) Log($"    lenta {lat[^1]:0} ms: gc0 +{GC.CollectionCount(0) - g0}, gc2 +{GC.CollectionCount(2) - g2}");
                 await Task.Delay(60);
             }
-            // Enter on a to-do and Ctrl+B (the .md's own work)
-            if (file == md && w is NotesWindow)
-                foreach (var keys in new[] { new byte[] { 0x0D }, new byte[] { 0x11, 0x42 } })
+            if (lost) { System.Windows.Media.CompositionTarget.Rendering -= frame; w.Close(); break; }
+            // the .md's own functions, each until the next frame is drawn
+            if (!real && w is NotesWindow fw && fw.TestEditor!.Rich is { } fr)
+            {
+                var ed = fw.TestEditor;
+                foreach (var (name, act) in new (string, Action)[] {
+                    ("Enter", ed.BreakLine), ("negrito", ed.ToggleBold), ("título", () => ed.SetKind(LineKind.H1)),
+                    ("lista", () => ed.SetKind(LineKind.Bullet)), ("tarefa", () => ed.SetKind(LineKind.Check)), ("Enter na tarefa", ed.BreakLine),
+                    ("marcar", () => ed.ToggleCheck(fr.CaretPosition.Paragraph!)) })
                 {
                     var t0 = clock.Elapsed.TotalMilliseconds;
-                    foreach (var k in keys) keybd_event(k, 0, 0, UIntPtr.Zero);
-                    foreach (var k in keys.Reverse()) keybd_event(k, 0, 2, UIntPtr.Zero);
-                    await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Input);
-                    await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ContextIdle);
-                    lat.Add(clock.Elapsed.TotalMilliseconds - t0);
-                    await Task.Delay(100);
+                    act();
+                    var drawn = new TaskCompletionSource();
+                    EventHandler f2 = (_, _) => drawn.TrySetResult();
+                    System.Windows.Media.CompositionTarget.Rendering += f2;
+                    await Task.WhenAny(drawn.Task, Task.Delay(2000));
+                    System.Windows.Media.CompositionTarget.Rendering -= f2;
+                    Log($"    função {name}: {clock.Elapsed.TotalMilliseconds - t0:0} ms");
+                    await Task.Delay(150);
                 }
+            }
             await Task.Delay(900); // (the autosave too)
             System.Windows.Media.CompositionTarget.Rendering -= frame;
             Log("  " + string.Join(" ", lat.Select(x => x.ToString("0"))));
             lat.Sort();
             var g = gaps.OrderBy(x => x).ToList();
-            Log($"{(file.StartsWith("bare") ? file : Path.GetExtension(file))} {(max ? "maximizada" : "normal")} {w.ActualWidth:0}x{w.ActualHeight:0}: " +
-                $"tecla mediana {lat[lat.Count / 2]:0} ms, pior {lat[^1]:0} ms | quadros {g.Count}, intervalo mediano {(g.Count > 0 ? g[g.Count / 2] : 0):0} ms, pior {(g.Count > 0 ? g[^1] : 0):0} ms");
+            Log($"{(file.StartsWith("bare") ? file : Path.GetExtension(file))} {(w.WindowState == WindowState.Maximized ? "MAXIMIZADA" : max ? "tamanho da tela" : "normal")} {w.ActualWidth:0}x{w.ActualHeight:0}: " +
+                $"até o texto: mediana {inTextAll.OrderBy(x => x).ElementAt(inTextAll.Count / 2):0} ms, pior {inTextAll.Max():0} ms; até a tela: mediana {lat[lat.Count / 2]:0} ms, pior {lat[^1]:0} ms | quadros {g.Count}, intervalo mediano {(g.Count > 0 ? g[g.Count / 2] : 0):0} ms, pior {(g.Count > 0 ? g[^1] : 0):0} ms");
             w.Close();
             await Task.Delay(500);
         }

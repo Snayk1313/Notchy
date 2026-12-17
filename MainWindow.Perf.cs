@@ -52,7 +52,120 @@ public partial class MainWindow
         g.Clear();
     }
 
-    private void PerfWrite(string line)
+#if DEBUG
+    /// <summary>
+    /// perf.log: any job of the window's queue that holds it over 100 ms (the island and the notes window stop meanwhile),
+    /// by name; an async method's step shows the method. Debug only.
+    /// </summary>
+    private static readonly Queue<(long Start, long End, string? What)> _busy = new();
+    private static readonly Queue<(long Start, long End, string What)> _msgGaps = new();
+    /// <summary>The last key message the thread took from its queue: when, and the time Windows stamped on it.</summary>
+    internal static long KeyMsgAt;
+    internal static int KeyMsgTime;
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] private static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
+
+    /// <summary>For a key that waited: how much of [from, to] the window's queue spent on jobs, and the jobs that took most.</summary>
+    internal static string BusyBetween(long from, long to)
+    {
+        double total = 0;
+        int count = 0;
+        var by = new Dictionary<string, double>();
+        foreach (var (s, e, what) in _busy)
+        {
+            long a = Math.Max(s, from), b = Math.Min(e, to);
+            if (b <= a) continue;
+            double ms = (b - a) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            total += ms;
+            count++;
+            string k = what ?? "(curtas)";
+            by[k] = by.GetValueOrDefault(k) + ms;
+        }
+        while (_msgGaps.Count > 50) _msgGaps.Dequeue();
+        string msgs = string.Join(", ", _msgGaps.Where(g => g.End > from && g.Start < to).Select(g => $"{g.What} {(g.End - g.Start) * 1000.0 / System.Diagnostics.Stopwatch.Frequency:0} ms"));
+        return (msgs.Length > 0 ? $"entre mensagens: {msgs} | " : "") + $"ocupada {total:0} ms em {count} tarefas: " + string.Join(", ", by.OrderByDescending(x => x.Value).Take(4).Select(x => $"{x.Key} {x.Value:0} ms"));
+    }
+
+    private void WatchSlowJobs()
+    {
+        var started = new System.Collections.Generic.Dictionary<System.Windows.Threading.DispatcherOperation, long>();
+        var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+        var methodField = typeof(System.Windows.Threading.DispatcherOperation).GetField("_method", flags);
+        var argsField = typeof(System.Windows.Threading.DispatcherOperation).GetField("_args", flags);
+        static string Name(object? o) => o switch
+        {
+            Delegate d when d.Target != null && d.Target.GetType().Name.Contains("StateMachineBox") => d.Target!.GetType().GenericTypeArguments.LastOrDefault()?.Name ?? d.Target.GetType().Name,
+            Delegate d => $"{d.Method.DeclaringType?.Name}.{d.Method.Name}",
+            null => "?",
+            _ => o.GetType().Name,
+        };
+        Dispatcher.Hooks.OperationStarted += (_, e) => started[e.Operation] = System.Diagnostics.Stopwatch.GetTimestamp();
+        Dispatcher.Hooks.OperationAborted += (_, e) => started.Remove(e.Operation);
+        Dispatcher.Hooks.OperationCompleted += (_, e) =>
+        {
+            if (!started.Remove(e.Operation, out long t0)) return;
+            long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
+            double ms = (t1 - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            if (ms < 1) { _busy.Enqueue((t0, t1, null)); Trim(t1); return; }
+            var m = methodField?.GetValue(e.Operation);
+            var arg = argsField?.GetValue(e.Operation);
+            string what = Name(m);
+            // an await's continuation: the method it came back to
+            if (m is System.Threading.SendOrPostCallback || what.Contains("Callback")) what += " → " + Name(arg);
+            _busy.Enqueue((t0, t1, $"{what} [{e.Operation.Priority}]"));
+            Trim(t1);
+            if (ms >= 100) PerfWrite($"{DateTime.Now:HH:mm:ss} UI PRESA {ms:0} ms [{e.Operation.Priority}]: {what}");
+        };
+        // every 100 ms, a job at a key's priority: how long it waits says how long a key would (no typing needed)
+        var last = DateTime.MinValue;
+        new System.Threading.Thread(() =>
+        {
+            while (true)
+            {
+                System.Threading.Thread.Sleep(100);
+                long posted = System.Diagnostics.Stopwatch.GetTimestamp();
+                var gc0 = GC.GetTotalPauseDuration();
+                int g0 = GC.CollectionCount(0), g1 = GC.CollectionCount(1), g2 = GC.CollectionCount(2);
+                Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Input, () =>
+                {
+                    long now = System.Diagnostics.Stopwatch.GetTimestamp();
+                    double waited = (now - posted) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                    if (waited < 80 || DateTime.Now - last < TimeSpan.FromSeconds(1)) return;
+                    last = DateTime.Now;
+                    var notes = NotesWindow.Current;
+                    PerfWrite($"{DateTime.Now:HH:mm:ss} ENTRADA ESPEROU {waited:0} ms  notas={(notes == null ? "fechada" : notes.IsActive ? "em uso" : notes.IsVisible ? "aberta" : "escondida")}  ilha={(IsVisible ? "visível" : "escondida")}" +
+                              $"\n      {BusyBetween(posted, now)}" +
+                              $"\n      coleta de lixo: pausa {(GC.GetTotalPauseDuration() - gc0).TotalMilliseconds:0} ms, coletas {GC.CollectionCount(0) - g0}/{GC.CollectionCount(1) - g1}/{GC.CollectionCount(2) - g2}, memória {GC.GetTotalMemory(false) / 1048576} MB");
+                });
+            }
+        }) { IsBackground = true, Name = "Notchy input probe" }.Start();
+        // each window message the thread takes from its queue: one that holds it for long (outside any Dispatcher job too)
+        int lastMsg = 0;
+        IntPtr lastHwnd = IntPtr.Zero;
+        long lastAt = 0;
+        System.Windows.Interop.ComponentDispatcher.ThreadPreprocessMessage += (ref System.Windows.Interop.MSG m, ref bool handled) =>
+        {
+            long t = System.Diagnostics.Stopwatch.GetTimestamp();
+            if (lastAt != 0)
+            {
+                double ms = (t - lastAt) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                // (a long gap is usually just waiting for a message: only count what the previous one held, as jobs show it)
+                if (ms >= 80)
+                {
+                    var cls = new System.Text.StringBuilder(64);
+                    GetClassName(lastHwnd, cls, 64);
+                    _msgGaps.Enqueue((lastAt, t, $"mensagem 0x{lastMsg:X4} de {cls}"));
+                }
+            }
+            if (m.message is 0x100 or 0x104) { KeyMsgAt = t; KeyMsgTime = m.time; } // a key taken from the queue
+            lastMsg = m.message;
+            lastHwnd = m.hwnd;
+            lastAt = t;
+        };
+        void Trim(long now) { while (_busy.TryPeek(out var b) && now - b.End > System.Diagnostics.Stopwatch.Frequency * 3) _busy.Dequeue(); }
+    }
+#endif
+
+    internal void PerfWrite(string line)
     {
         try
         {

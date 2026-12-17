@@ -169,6 +169,10 @@ public partial class MainWindow : Window
 
         Loaded += async (_, _) =>
         {
+#if DEBUG
+            if (!Environment.GetCommandLineArgs().Contains("--snapshot")) WatchSlowJobs();
+            if (Environment.GetEnvironmentVariable("NOTCHY_LIVETYPETEST") == "1") _ = LiveTypeTestAsync();
+#endif
             PositionWindow();
             if (S.IntroAnimation) PlayIntro();
             else UpdateState();
@@ -2562,6 +2566,16 @@ public partial class MainWindow : Window
             await NotesTestAsync(folder);
             Application.Current.Shutdown();
             return;
+        }
+        if (Environment.GetEnvironmentVariable("NOTCHY_NOTESLAGTEST") == "1")
+        {
+            await NotesLagTestAsync(folder);
+            Application.Current.Shutdown();
+        }
+        if (Environment.GetEnvironmentVariable("NOTCHY_NOTESCARETTEST") == "1")
+        {
+            await NotesCaretTestAsync(folder);
+            Application.Current.Shutdown();
         }
         if (Environment.GetEnvironmentVariable("NOTCHY_NOTESTYPETEST") == "1")
         {

@@ -26,7 +26,8 @@ public partial class MainWindow
     {
         bool want = _state == IslandState.Expanded && _tab == Tab.Shelf && _shelf.Count > 0 && Island.IsMouseOver;
         if (want == (_shelfKeys != null)) return;
-        if (want) _shelfKeys = new KeyboardHook(ShelfKey);
+        // (ShelfKey reads the island: it runs on the UI thread, and only while the mouse is over the shelf)
+        if (want) _shelfKeys = new KeyboardHook((vk, down) => Dispatcher.Invoke(() => ShelfKey(vk, down)));
         else
         {
             _shelfKeys!.Dispose();

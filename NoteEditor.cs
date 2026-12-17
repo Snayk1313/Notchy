@@ -6,6 +6,7 @@ using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Shapes;
 
 namespace Notchy;
@@ -15,7 +16,7 @@ namespace Notchy;
 /// to-do boxes, bold, italic) and written back as Markdown line by line (<see cref="MarkdownLite"/>); a .txt is plain
 /// text. Pasting always brings plain text.
 /// </summary>
-public sealed class NoteEditor : Border
+public sealed partial class NoteEditor : Border
 {
     private sealed class LineTag
     {
@@ -109,9 +110,21 @@ public sealed class NoteEditor : Border
             _rich.SetResourceReference(Control.FontFamilyProperty, "UiFont");
             _rich.Document = NewDocument();
             _rich.TextChanged += (_, _) => { if (!_building) Changed?.Invoke(); };
+            _rich.PreviewKeyDown += BeforeEdit; // (before OnRichKey: it handles Enter)
             _rich.PreviewKeyDown += OnRichKey;
+            _rich.PreviewTextInput += (_, e) =>
+            {
+                _typed = e.Text.Length == 1 && !char.IsControl(e.Text[0]);
+                if (_typed && _rich.Selection.IsEmpty) Remember(1);
+                _typeAt = _rich.Document.ContentStart.GetOffsetToPosition(_rich.Selection.Start);
+            };
+            _rich.TextChanged += (_, e) =>
+            {
+                if (_typed) { _typed = false; Rise(); }
+                AfterEdit();
+            };
             DataObject.AddPastingHandler(_rich, OnPaste);
-            Child = _rich;
+            Child = new Grid { Children = { _rich, (Caret = new NoteCaret(_rich, caret)) } };
         }
         else
         {
@@ -124,8 +137,27 @@ public sealed class NoteEditor : Border
             };
             _plain.SetResourceReference(Control.FontFamilyProperty, "UiFont");
             _plain.TextChanged += (_, _) => { if (!_building) Changed?.Invoke(); };
-            Child = _plain;
+            Child = new Grid { Children = { _plain, (Caret = new NoteCaret(_plain, caret)) } };
         }
+    }
+
+    private bool _typed;
+    internal NoteCaret? Caret { get; private set; }
+
+    /// <summary>
+    /// The letter just typed rises 2 px into place while it appears (90 ms), drawn as a text effect on its own run:
+    /// the document's text stays the same, and the effect goes away when it's done.
+    /// </summary>
+    private int _typeAt;
+
+    private void Rise()
+    {
+        // where the letter went in: the caret's place before it (the caret may not have moved yet), first text from there
+        var start = _rich!.Document.ContentStart.GetPositionAtOffset(_typeAt);
+        while (start != null && start.GetPointerContext(LogicalDirection.Forward) is TextPointerContext.ElementStart or TextPointerContext.ElementEnd)
+            start = start.GetNextContextPosition(LogicalDirection.Forward);
+        if (start?.Parent is not Run run || start.GetPointerContext(LogicalDirection.Forward) != TextPointerContext.Text) return;
+        Animate(run, start, 1, 0, 2, fade: true, 70);
     }
 
     /// <summary>What's selected, as plain text (the window's find box starts with it).</summary>
@@ -299,6 +331,7 @@ public sealed class NoteEditor : Border
     // ---------------------------------------------------------------- what the user does
 
     internal RichTextBox? Rich => _rich;
+    internal TextBox? Plain => _plain;
 
     internal IEnumerable<Paragraph> Lines => _rich?.Document.Blocks.OfType<Paragraph>() ?? Enumerable.Empty<Paragraph>();
 
@@ -454,6 +487,7 @@ public sealed class NoteEditor : Border
         if (e.Key == Key.Enter && (Keyboard.Modifiers & ModifierKeys.Shift) == 0)
         {
             BreakLine();
+            LinesDone(); // (the new line is styled only at the end of BreakLine: glide after it)
             e.Handled = true;
         }
     }
