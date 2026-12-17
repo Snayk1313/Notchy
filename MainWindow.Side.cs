@@ -469,7 +469,9 @@ public partial class MainWindow
     // ---- open, on a side: the tabs stand in a column against the edge (icons only), the page beside it keeps its width;
     //      the home cards go 2 x 2 (the column of tabs is that tall anyway)
 
-    private const double RailWidth = 46, RailGap = 5, RailMinHeight = 16 + 9 * (23 + 2 * RailGap);
+    private const double RailWidth = 46, RailGap = 5;
+    /// <summary>Tall enough for every tab's icon in the column (ten, with Notas).</summary>
+    private const double RailMinHeight = 16 + 10 * (23 + 2 * RailGap);
     private bool? _expandedArranged;
 
     private void ArrangeExpanded()

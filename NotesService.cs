@@ -1,0 +1,229 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+
+namespace Notchy;
+
+/// <summary>
+/// Notchy Notas: one text file as it is on disk. The text is kept with "\n" line breaks; the encoding, the byte-order
+/// mark and the file's own line break go back as they came when it's saved.
+/// </summary>
+public sealed class NoteFile
+{
+    /// <summary>Above this, the file opens read-only (the editor isn't meant for logs and dumps).</summary>
+    public const long MaxEditBytes = 5 * 1024 * 1024;
+
+    public string Path { get; private set; }
+    public Encoding Encoding { get; private set; }
+    public bool Bom { get; private set; }
+    public string Eol { get; private set; }
+    public string Text { get; private set; }
+    public bool ReadOnly { get; private set; }
+    public bool IsMarkdown => System.IO.Path.GetExtension(Path).Equals(".md", StringComparison.OrdinalIgnoreCase);
+    public string Title => System.IO.Path.GetFileNameWithoutExtension(Path);
+    private DateTime _stamp;
+    private long _length;
+
+    static NoteFile() => Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+
+    private NoteFile(string path, Encoding enc, bool bom, string eol, string text)
+    {
+        Path = path; Encoding = enc; Bom = bom; Eol = eol; Text = text;
+    }
+
+    /// <summary>For the footer: "UTF-8", "UTF-8 com BOM", "UTF-16 LE", "ANSI".</summary>
+    public string EncodingName => Encoding switch
+    {
+        UTF8Encoding => Bom ? "UTF-8 BOM" : "UTF-8",
+        UnicodeEncoding u when u.CodePage == 1201 => "UTF-16 BE",
+        UnicodeEncoding => "UTF-16 LE",
+        _ => "ANSI",
+    };
+    public string EolName => Eol == "\r\n" ? "CRLF" : "LF";
+
+    /// <summary>A new, empty note in UTF-8 with Windows line breaks (what Notepad makes).</summary>
+    public static NoteFile Empty(string path) => new(path, new UTF8Encoding(false), false, "\r\n", "") { };
+
+    public static NoteFile Load(string path)
+    {
+        var info = new FileInfo(path);
+        bool tooBig = info.Length > MaxEditBytes;
+        byte[] bytes = File.ReadAllBytes(path);
+        var (enc, bom, skip) = Detect(bytes);
+        string raw = enc.GetString(bytes, skip, bytes.Length - skip);
+        int crlf = 0, lf = 0;
+        for (int i = 0; i < raw.Length; i++)
+            if (raw[i] == '\n') { if (i > 0 && raw[i - 1] == '\r') crlf++; else lf++; }
+        // shortcut: a file mixing both line breaks comes back with the one it has most of, only when it's saved changed
+        string eol = lf > crlf ? "\n" : "\r\n";
+        return new NoteFile(path, enc, bom, eol, raw.Replace("\r\n", "\n"))
+        {
+            ReadOnly = tooBig || info.IsReadOnly, _stamp = info.LastWriteTimeUtc, _length = info.Length,
+        };
+    }
+
+    private static (Encoding enc, bool bom, int skip) Detect(byte[] b)
+    {
+        if (b.Length >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF) return (new UTF8Encoding(true), true, 3);
+        if (b.Length >= 2 && b[0] == 0xFF && b[1] == 0xFE) return (new UnicodeEncoding(false, true), true, 2);
+        if (b.Length >= 2 && b[0] == 0xFE && b[1] == 0xFF) return (new UnicodeEncoding(true, true), true, 2);
+        try
+        {
+            new UTF8Encoding(false, throwOnInvalidBytes: true).GetCharCount(b);
+            return (new UTF8Encoding(false), false, 0);
+        }
+        catch (DecoderFallbackException)
+        {
+            return (Encoding.GetEncoding(CultureInfo.CurrentCulture.TextInfo.ANSICodePage), false, 0);
+        }
+    }
+
+    /// <summary>Something else wrote the file since it was read (or saved here).</summary>
+    public bool ChangedOnDisk()
+    {
+        try
+        {
+            var info = new FileInfo(Path);
+            return info.Exists && (info.LastWriteTimeUtc != _stamp || info.Length != _length);
+        }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+    }
+
+    /// <summary>
+    /// Writes <paramref name="text"/> ("\n" breaks) in the file's own encoding and line break, through a temporary file
+    /// next to it, so a failure halfway never leaves the note cut. Throws on failure (the caller keeps "não salvo").
+    /// </summary>
+    public void Save(string text)
+    {
+        if (ReadOnly) throw new UnauthorizedAccessException("read-only");
+        // ANSI can't hold every character: anything it can't is moved to UTF-8 instead of turning into "?"
+        var enc = Encoding;
+        if (enc is not UTF8Encoding and not UnicodeEncoding && enc.GetString(enc.GetBytes(text)) != text) { enc = new UTF8Encoding(false); }
+        byte[] body = enc.GetBytes(text.Replace("\n", Eol));
+        byte[] pre = Bom ? enc.GetPreamble() : Array.Empty<byte>();
+        string dir = System.IO.Path.GetDirectoryName(Path)!;
+        Directory.CreateDirectory(dir);
+        string tmp = System.IO.Path.Combine(dir, "." + System.IO.Path.GetFileName(Path) + ".notchy-tmp");
+        using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+        {
+            fs.Write(pre);
+            fs.Write(body);
+            fs.Flush(true);
+        }
+        if (File.Exists(Path)) File.Replace(tmp, Path, null, ignoreMetadataErrors: true);
+        else File.Move(tmp, Path);
+        Encoding = enc;
+        Text = text;
+        var info = new FileInfo(Path);
+        _stamp = info.LastWriteTimeUtc;
+        _length = info.Length;
+    }
+
+    /// <summary>Renames the file on disk (same folder); returns the path it ended up at.</summary>
+    public string Rename(string title)
+    {
+        string dir = System.IO.Path.GetDirectoryName(Path)!;
+        string to = NotesStore.FreeName(dir, NotesStore.CleanTitle(title), System.IO.Path.GetExtension(Path), except: Path);
+        if (!string.Equals(to, Path, StringComparison.OrdinalIgnoreCase))
+        {
+            if (File.Exists(Path)) File.Move(Path, to);
+            Path = to;
+        }
+        return Path;
+    }
+}
+
+/// <summary>An entry of the notes list: no text kept, only what the list shows.</summary>
+public sealed record NoteEntry(string Path, string Title, DateTime Modified, string Preview, bool IsList);
+
+/// <summary>Notchy Notas' own notes: plain .md files in "Documentos\Notchy Notas" (Obsidian reads the same folder).</summary>
+public static class NotesStore
+{
+    /// <summary>The notes folder (tests point it elsewhere: the user's notes are never touched by them).</summary>
+    public static string Folder { get; set; } =
+        System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "Notchy Notas");
+
+    public const string NewTitle = "Nova nota";
+
+    /// <summary>The notes, newest first. shortcut: only the folder's top level, not subfolders; go deeper if people use them.</summary>
+    public static List<NoteEntry> List()
+    {
+        var list = new List<NoteEntry>();
+        if (!Directory.Exists(Folder)) return list;
+        IEnumerable<string> files;
+        try { files = Directory.EnumerateFiles(Folder).Where(IsNote).ToList(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { App.Log(ex); return list; }
+        foreach (var p in files)
+        {
+            try
+            {
+                var (preview, isList) = Peek(p);
+                list.Add(new NoteEntry(p, System.IO.Path.GetFileNameWithoutExtension(p), File.GetLastWriteTime(p), preview, isList));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+        return list.OrderByDescending(e => e.Modified).ToList();
+    }
+
+    public static bool IsNote(string path)
+    {
+        string name = System.IO.Path.GetFileName(path);
+        string ext = System.IO.Path.GetExtension(path);
+        return !name.StartsWith('.') && (ext.Equals(".md", StringComparison.OrdinalIgnoreCase) || ext.Equals(".txt", StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>The first line of real text (no frontmatter, no title marks), and whether the note is mostly a to-do list.</summary>
+    private static (string preview, bool isList) Peek(string path)
+    {
+        using var reader = new StreamReader(path, detectEncodingFromByteOrderMarks: true);
+        var buf = new char[4096];
+        int n = reader.ReadBlock(buf, 0, buf.Length);
+        var lines = new string(buf, 0, n).Replace("\r\n", "\n").Split('\n');
+        int start = 0;
+        if (lines.Length > 0 && lines[0] == "---")
+        {
+            int end = Array.IndexOf(lines, "---", 1);
+            if (end > 0) start = end + 1;
+        }
+        int checks = 0, texts = 0;
+        string preview = "";
+        foreach (var l in lines.Skip(start))
+        {
+            var t = l.Trim();
+            if (t.Length == 0) continue;
+            if (MarkdownLite.Parse(t).Kind == LineKind.Check) checks++; else texts++;
+            if (preview.Length == 0) preview = t.TrimStart('#', ' ').Replace("**", "").Replace("- [ ] ", "").Replace("- [x] ", "");
+        }
+        return (preview, checks > 0 && checks >= texts);
+    }
+
+    /// <summary>A new empty note file in the folder ("Nova nota", "Nova nota 2", …).</summary>
+    public static string Create(string title = NewTitle)
+    {
+        Directory.CreateDirectory(Folder);
+        string path = FreeName(Folder, CleanTitle(title), ".md");
+        File.WriteAllBytes(path, Array.Empty<byte>());
+        return path;
+    }
+
+    /// <summary>A title that can be a file name (Windows forbids some characters).</summary>
+    public static string CleanTitle(string title)
+    {
+        var bad = System.IO.Path.GetInvalidFileNameChars();
+        string clean = new string(title.Select(c => bad.Contains(c) ? ' ' : c).ToArray()).Trim().TrimEnd('.');
+        return clean.Length == 0 ? NewTitle : clean.Length > 120 ? clean[..120].TrimEnd() : clean;
+    }
+
+    public static string FreeName(string dir, string title, string ext, string? except = null)
+    {
+        for (int i = 1; ; i++)
+        {
+            string p = System.IO.Path.Combine(dir, (i == 1 ? title : $"{title} {i}") + ext);
+            if (!File.Exists(p) || string.Equals(p, except, StringComparison.OrdinalIgnoreCase)) return p;
+        }
+    }
+}

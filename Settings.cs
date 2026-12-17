@@ -115,6 +115,8 @@ public sealed class AppSettings
     public bool ShelfEnabled { get; set; } = true;
     /// <summary>Copiados: what you copy is kept (aba própria na ilha).</summary>
     public bool ClipEnabled { get; set; } = true;
+    /// <summary>Notchy Notas: the pinned notes (full paths), in order; the files themselves are left alone.</summary>
+    public List<string> NotesPinned { get; set; } = new();
     public bool ClipPaused { get; set; }
     public int ClipMaxItems { get; set; } = 200;
     public int ClipMaxDays { get; set; } = 30;

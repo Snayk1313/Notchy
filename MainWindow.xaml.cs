@@ -17,7 +17,7 @@ namespace Notchy;
 public partial class MainWindow : Window
 {
     private enum IslandState { None, Idle, Compact, Volume, Expanded }
-    private enum Tab { Home, Claude, Music, Chat, Focus, Clock, Shelf, Clip, Downloads, News }
+    private enum Tab { Home, Claude, Music, Chat, Focus, Clock, Shelf, Clip, Notes, Downloads, News }
     private enum CompactMode { None, Music, MusicPaused, Claude, ClaudeDone, ClaudeAttention, Focus, FocusDone, Battery, BatteryLow, Update, Transfer, TransferDone, TransferFailed, WhatsNew, Timer, TimerRing, Buds, BudsLow, BudsOff, Notice, CalNotice }
 
     private static readonly Color ClaudeColor = Color.FromRgb(0xE8, 0x82, 0x5F);
@@ -133,6 +133,7 @@ public partial class MainWindow : Window
         InitNotices();
         InitCalendar();
         InitClipboard();
+        InitNotes();
         UpdateOutputIcon();
         _menu = BuildMenu();
         BuildNav();
@@ -343,6 +344,7 @@ public partial class MainWindow : Window
                 Tab.Music => Loc.T("tab.music"),
                 Tab.Shelf => Loc.T("tab.shelf"),
                 Tab.Clip => Loc.T("tab.clip"),
+                Tab.Notes => Loc.T("tab.notes"),
                 Tab.Downloads => Loc.T("tab.downloads"),
                 Tab.Chat => "Notchy",
                 Tab.Clock => Loc.T("tab.clock"),
@@ -351,6 +353,7 @@ public partial class MainWindow : Window
         ShelfEmptyText.Text = Loc.T("shelf.empty");
         ShelfHint.Text = Loc.T("shelf.hint");
         ShelfClearText.Text = Loc.T("shelf.clear");
+        if (_notesTab != null) ApplyNotesTexts();
         string[] steps = { Loc.T("claude.step.read"), Loc.T("claude.step.edit"), Loc.T("claude.step.test"), Loc.T("claude.step.done") };
         for (int i = 0; i < 4; i++) if (_stepLabels[i] != null) _stepLabels[i].Text = steps[i];
 
@@ -391,7 +394,7 @@ public partial class MainWindow : Window
         ringing |= _noticeShown != null && _transient == CompactMode.Notice && DateTime.UtcNow < _transientUntil;
         ringing |= CalNoticeHolds;
         if (_forcedState is { } forced) next = forced;
-        else if (!ringing && _hoverActive && !FullscreenHidesIsland || _clickOpened && !FullscreenHidesIsland || _holdOpenAfterPill || _menu.IsOpen || _devicesMenuOpen?.IsOpen == true || _dragOver || _lassoing || ChatKeepsOpen || ClipKeepsOpen) next = IslandState.Expanded;
+        else if (!ringing && _hoverActive && !FullscreenHidesIsland || _clickOpened && !FullscreenHidesIsland || _holdOpenAfterPill || _menu.IsOpen || _devicesMenuOpen?.IsOpen == true || _dragOver || _lassoing || ChatKeepsOpen || ClipKeepsOpen || NotesKeepsOpen) next = IslandState.Expanded;
         else if (!ringing && DateTime.UtcNow < _volumeOsdUntil || !ringing && (_state == IslandState.Volume && (_volHover || _outMenuOpen?.IsOpen == true)))
             next = IslandState.Volume;
         else
@@ -432,6 +435,7 @@ public partial class MainWindow : Window
         Tab.Music => 186 + (_lyricTwoLines ? LyricExtraHeight : 0),
         Tab.Shelf => 118,
         Tab.Clip => ClipTabHeight,
+        Tab.Notes => TopPageHeight,
         Tab.Downloads => _dlTabHeight,
         Tab.Focus => 150,
         Tab.Clock => 150,
@@ -834,6 +838,7 @@ public partial class MainWindow : Window
         AddNav(Tab.Clock, "\uE121");
         AddNav(Tab.Shelf, "\uE7B8");
         AddNav(Tab.Clip, "\uE77F");
+        AddNav(Tab.Notes, "\uE70B");
         AddNav(Tab.Downloads, "\uE896");
     }
 
@@ -888,6 +893,7 @@ public partial class MainWindow : Window
         Tab.Chat => ChatTab,
         Tab.Shelf => ShelfTab,
         Tab.Clip => ClipTab,
+        Tab.Notes => _notesTab,
         Tab.Downloads => DownloadsTab,
         Tab.News => NewsTab,
         Tab.Clock => ClockTab,
@@ -1003,6 +1009,8 @@ public partial class MainWindow : Window
         if (tab == Tab.Music) _ = PollSpotifyAsync();
         if (tab == Tab.Downloads) UpdateDownloadsTab(force: true);
         if (tab == Tab.Clip) RenderClip();
+        if (tab == Tab.Notes) ShowNotes();
+        else if (old == Tab.Notes) LeaveNotes();
         if (tab == Tab.News) OnNewsShown();
         NavPill.Opacity = _nav.ContainsKey(tab) ? 1 : 0; // the news tab has no button in the menu
 
@@ -1149,6 +1157,7 @@ public partial class MainWindow : Window
         Tab.Clock => TimerColor,
         Tab.Shelf => ShelfColor,
         Tab.Clip => ClipColor,
+        Tab.Notes => NotesColor,
         Tab.Downloads => DoneGreen,
         Tab.Chat => ChatColor,
         Tab.News => NewsGold,
@@ -1164,6 +1173,7 @@ public partial class MainWindow : Window
             Tab.Focus => (Loc.T("focus.head.a"), Loc.T("focus.head.b")),
             Tab.Shelf => (Loc.T("shelf.head.a"), Loc.T("shelf.head.b")),
             Tab.Clip => (Loc.T("clip.head.a"), Loc.T("clip.head.b")),
+            Tab.Notes => (Loc.T("notes.head.a"), Loc.T("notes.head.b")),
             Tab.Downloads => (Loc.T("downloads.head.a"), Loc.T("downloads.head.b")),
             Tab.Chat => ("Notchy", " Chat"),
             Tab.News => (Loc.T("news.title"), " " + WhatsNew.Version),
@@ -1196,6 +1206,7 @@ public partial class MainWindow : Window
             Tab.Clock => Color.FromRgb(0x1C, 0x44, 0x66),
             Tab.Shelf => Color.FromRgb(0x1C, 0x4A, 0x40),
             Tab.Clip => Color.FromRgb(0x1E, 0x32, 0x5C),
+            Tab.Notes => Color.FromRgb(0x4A, 0x1E, 0x52),
             Tab.Downloads => Color.FromRgb(0x1C, 0x4A, 0x2A),
             Tab.Chat => Color.FromRgb(0x4A, 0x2E, 0x12),
             Tab.News => Color.FromRgb(0x4A, 0x3A, 0x12),
@@ -2544,6 +2555,19 @@ public partial class MainWindow : Window
         {
             await Task.Delay(2500); // (the hello wave at start holds the island closed)
             goto NoticeTests;
+        }
+        // Notchy Notas, base and editor (quick): MainWindow.NotesTest.cs
+        if (Environment.GetEnvironmentVariable("NOTCHY_NOTESTEST") == "1")
+        {
+            await NotesTestAsync(folder);
+            Application.Current.Shutdown();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("NOTCHY_NOTESTABTEST") == "1")
+        {
+            await NotesTabTestAsync(folder);
+            Application.Current.Shutdown();
+            return;
         }
         // only Dispositivos with the real devices (quick): the first reading, the page, then a made-up low HyperX warning and its click
         if (Environment.GetEnvironmentVariable("NOTCHY_DEVREALTEST") == "1")
