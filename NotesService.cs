@@ -93,6 +93,14 @@ public sealed class NoteFile
         catch (UnauthorizedAccessException) { return false; }
     }
 
+    /// <summary>"Manter o meu": the change made outside is known, it's no longer reported (the next save writes over it).</summary>
+    public void AcceptDiskStamp()
+    {
+        try { var info = new FileInfo(Path); _stamp = info.LastWriteTimeUtc; _length = info.Length; }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
     /// <summary>
     /// Writes <paramref name="text"/> ("\n" breaks) in the file's own encoding and line break, through a temporary file
     /// next to it, so a failure halfway never leaves the note cut. Throws on failure (the caller keeps "não salvo").
@@ -121,6 +129,14 @@ public sealed class NoteFile
         var info = new FileInfo(Path);
         _stamp = info.LastWriteTimeUtc;
         _length = info.Length;
+    }
+
+    /// <summary>"Salvar como": the text written to another file, in this file's encoding and line break; that file is the one open now.</summary>
+    public NoteFile SaveAs(string path, string text)
+    {
+        var copy = new NoteFile(path, Encoding, Bom, Eol, "");
+        copy.Save(text);
+        return copy;
     }
 
     /// <summary>Renames the file on disk (same folder); returns the path it ended up at.</summary>
@@ -225,5 +241,44 @@ public static class NotesStore
             string p = System.IO.Path.Combine(dir, (i == 1 ? title : $"{title} {i}") + ext);
             if (!File.Exists(p) || string.Equals(p, except, StringComparison.OrdinalIgnoreCase)) return p;
         }
+    }
+}
+
+/// <summary>
+/// What was typed in a file from outside the notes folder and not saved (Ctrl+S) when the window closed: kept here and
+/// put back the next time that file opens. The notes folder's own notes save themselves and never need one.
+/// </summary>
+public static class NoteDrafts
+{
+    private sealed record Draft(string Path, string Text, DateTime At);
+
+    public static string Folder { get; set; } = System.IO.Path.Combine(AppSettings.Folder, "notes-drafts");
+
+    private static string FileFor(string path)
+    {
+        byte[] hash = System.Security.Cryptography.SHA1.HashData(Encoding.UTF8.GetBytes(path.ToLowerInvariant()));
+        return System.IO.Path.Combine(Folder, Convert.ToHexString(hash)[..16] + ".json");
+    }
+
+    public static void Write(string path, string text)
+    {
+        try
+        {
+            Directory.CreateDirectory(Folder);
+            SafeFile.Write(FileFor(path), System.Text.Json.JsonSerializer.Serialize(new Draft(path, text, DateTime.Now)));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { App.Log(ex); }
+    }
+
+    public static string? Read(string path)
+    {
+        string f = FileFor(path);
+        return SafeFile.TryRead<Draft>(f, out var d) && d != null && string.Equals(d.Path, path, StringComparison.OrdinalIgnoreCase) ? d.Text : null;
+    }
+
+    public static void Delete(string path)
+    {
+        try { File.Delete(FileFor(path)); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { App.Log(ex); }
     }
 }

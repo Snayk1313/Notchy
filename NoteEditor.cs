@@ -81,6 +81,26 @@ public sealed class NoteEditor : Border
         }
     }
 
+    /// <summary>What's selected, as plain text (the window's find box starts with it).</summary>
+    public string SelectedText => _rich?.Selection.Text ?? _plain?.SelectedText ?? "";
+
+    /// <summary>Read-only (a file too big, or one Windows won't let us write): it can still be read, selected and copied.</summary>
+    public bool ReadOnly
+    {
+        set { if (_rich != null) _rich.IsReadOnly = value; if (_plain != null) _plain.IsReadOnly = value; }
+    }
+
+    /// <summary>A .txt's long lines wrap (on) or scroll sideways (off), as in the Windows Notepad. Notes always wrap.</summary>
+    public bool Wrap
+    {
+        set
+        {
+            if (_plain == null) return;
+            _plain.TextWrapping = value ? TextWrapping.Wrap : TextWrapping.NoWrap;
+            _plain.HorizontalScrollBarVisibility = value ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto;
+        }
+    }
+
     public new void Focus() => ((UIElement?)_rich ?? _plain)?.Focus();
 
     /// <summary>The note's text, with "\n" line breaks.</summary>
@@ -262,8 +282,104 @@ public sealed class NoteEditor : Border
         Changed?.Invoke();
     }
 
+    // ---------------------------------------------------------------- find and replace (Ctrl+F / Ctrl+H in the window)
+
+    /// <summary>
+    /// Selects the next <paramref name="q"/> after the selection (case ignored), going round to the start once.
+    /// shortcut: in a formatted note a word split between two styles (half bold) isn't found; match across runs if it matters.
+    /// </summary>
+    public bool FindNext(string q)
+    {
+        if (q.Length == 0) return false;
+        if (_plain != null)
+        {
+            string t = _plain.Text;
+            int from = _plain.SelectionStart + _plain.SelectionLength;
+            int at = t.IndexOf(q, Math.Min(from, t.Length), StringComparison.CurrentCultureIgnoreCase);
+            if (at < 0) at = t.IndexOf(q, StringComparison.CurrentCultureIgnoreCase);
+            if (at < 0) return false;
+            _plain.Select(at, q.Length);
+            _plain.ScrollToLine(_plain.GetLineIndexFromCharacterIndex(at));
+            return true;
+        }
+        var hit = Find(q, _rich!.Selection.End) ?? Find(q, _rich.Document.ContentStart);
+        if (hit == null) return false;
+        _rich.Selection.Select(hit.Start, hit.End);
+        (hit.Start.Parent as FrameworkContentElement)?.BringIntoView();
+        return true;
+    }
+
+    private TextRange? Find(string q, TextPointer from)
+    {
+        for (var p = from; p != null && p.CompareTo(_rich!.Document.ContentEnd) < 0; p = p.GetNextContextPosition(LogicalDirection.Forward))
+        {
+            if (p.GetPointerContext(LogicalDirection.Forward) != TextPointerContext.Text) continue;
+            string run = p.GetTextInRun(LogicalDirection.Forward);
+            int at = run.IndexOf(q, StringComparison.CurrentCultureIgnoreCase);
+            if (at >= 0) return new TextRange(p.GetPositionAtOffset(at)!, p.GetPositionAtOffset(at + q.Length)!);
+        }
+        return null;
+    }
+
+    /// <summary>Replaces the selection when it's <paramref name="q"/>, then finds the next one.</summary>
+    public bool ReplaceNext(string q, string with)
+    {
+        if (q.Length == 0) return false;
+        if (_plain != null)
+        {
+            if (string.Equals(_plain.SelectedText, q, StringComparison.CurrentCultureIgnoreCase)) _plain.SelectedText = with;
+        }
+        else if (string.Equals(_rich!.Selection.Text, q, StringComparison.CurrentCultureIgnoreCase))
+        {
+            _rich.Selection.Text = with;
+            _rich.Selection.Select(_rich.Selection.End, _rich.Selection.End);
+        }
+        return FindNext(q);
+    }
+
+    /// <summary>Every <paramref name="q"/> becomes <paramref name="with"/>; how many.</summary>
+    public int ReplaceAll(string q, string with)
+    {
+        if (q.Length == 0) return 0;
+        int n = 0;
+        if (_plain != null)
+        {
+            string t = _plain.Text;
+            var sb = new System.Text.StringBuilder();
+            int at = 0;
+            for (int i; (i = t.IndexOf(q, at, StringComparison.CurrentCultureIgnoreCase)) >= 0; at = i + q.Length, n++) sb.Append(t, at, i - at).Append(with);
+            if (n > 0) _plain.Text = sb.Append(t, at, t.Length - at).ToString();
+            return n;
+        }
+        var from = _rich!.Document.ContentStart;
+        while (Find(q, from) is { } hit)
+        {
+            hit.Text = with;
+            from = hit.End;
+            n++;
+        }
+        return n;
+    }
+
+    /// <summary>Words, and to-dos done of all (for the window's footer).</summary>
+    public static (int words, int done, int tasks) Count(string text, bool markdown)
+    {
+        static int Words(string t) => System.Text.RegularExpressions.Regex.Matches(t, @"[\p{L}\p{N}]+").Count;
+        if (!markdown) return (Words(text), 0, 0);
+        int words = 0, done = 0, tasks = 0;
+        foreach (var l in MarkdownLite.ParseDoc(text))
+        {
+            // the words you read: no "##", "- [x]" or "**"
+            words += Words(l.Kind == LineKind.Raw ? l.RawText : string.Concat(l.Spans.Select(sp => sp.Text)));
+            if (l.Kind == LineKind.Check) { tasks++; if (l.Checked) done++; }
+        }
+        return (words, done, tasks);
+    }
+
     private void OnRichKey(object sender, KeyEventArgs e)
     {
+        // underline has no Markdown: Ctrl+U would show something the file can't keep
+        if (e.Key == Key.U && Keyboard.Modifiers == ModifierKeys.Control) { e.Handled = true; return; }
         if (e.Key == Key.Enter && (Keyboard.Modifiers & ModifierKeys.Shift) == 0)
         {
             BreakLine();

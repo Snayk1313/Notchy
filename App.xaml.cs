@@ -311,6 +311,7 @@ public partial class App : Application
     protected override void OnExit(ExitEventArgs e)
     {
         (this.MainWindow as Notchy.MainWindow)?.FlushNote(); // a note typed just before quitting isn't lost
+        NotesWindow.Current?.SaveForExit();
         OsdHider.Restore(); // Windows gets its volume pop-up back
         QuietMode.OnAppExit(); // ...and its notifications
         if (_tray != null)

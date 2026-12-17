@@ -117,6 +117,10 @@ public sealed class AppSettings
     public bool ClipEnabled { get; set; } = true;
     /// <summary>Notchy Notas: the pinned notes (full paths), in order; the files themselves are left alone.</summary>
     public List<string> NotesPinned { get; set; } = new();
+    /// <summary>Notchy Notas: files opened from outside the notes folder, newest first (the window's "Arquivos recentes").</summary>
+    public List<string> NotesRecent { get; set; } = new();
+    /// <summary>The Notchy Notas window: "left,top,width,height,maximized" (empty: centred, default size).</summary>
+    public string NotesWindow { get; set; } = "";
     public bool ClipPaused { get; set; }
     public int ClipMaxItems { get; set; } = 200;
     public int ClipMaxDays { get; set; } = 30;

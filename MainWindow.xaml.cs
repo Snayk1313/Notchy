@@ -2563,6 +2563,12 @@ public partial class MainWindow : Window
             Application.Current.Shutdown();
             return;
         }
+        if (Environment.GetEnvironmentVariable("NOTCHY_NOTESWINTEST") == "1")
+        {
+            await NotesWindowTestAsync(folder);
+            Application.Current.Shutdown();
+            return;
+        }
         if (Environment.GetEnvironmentVariable("NOTCHY_NOTESTABTEST") == "1")
         {
             await NotesTabTestAsync(folder);

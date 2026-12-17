@@ -256,5 +256,177 @@ public partial class MainWindow
         S.Place = place0;
         File.AppendAllText(log, fails == 0 ? "TUDO OK" + Environment.NewLine : $"{fails} ERRO(S)" + Environment.NewLine);
     }
+
+    /// <summary>
+    /// The Notchy Notas window (NOTCHY_NOTESWINTEST, quick): notes save themselves, find/replace, a .txt from elsewhere
+    /// (Ctrl+S, draft kept when left and put back), changed outside, new + rename + pin, search, zoom, "Abrir na janela"
+    /// from the island. Test folders only; the settings are never saved; nothing goes to the Recycle Bin.
+    /// </summary>
+    private async Task NotesWindowTestAsync(string folder)
+    {
+        string log = Path.Combine(folder, "notasjanela.txt");
+        File.WriteAllText(log, "");
+        int fails = 0;
+        void Check(string what, bool ok, string got = "")
+        {
+            if (!ok) fails++;
+            File.AppendAllText(log, $"{(ok ? "ok  " : "ERRO")} {what}{(got.Length > 0 ? ": " + got : "")}" + Environment.NewLine);
+        }
+        _notesDontCommit = true;
+        NotesWindow.DontCommit = true;
+        string dir = Path.Combine(folder, "notas"), outside = Path.Combine(folder, "fora");
+        foreach (var d in new[] { dir, outside, Path.Combine(folder, "rascunhos") }) { if (Directory.Exists(d)) Directory.Delete(d, true); Directory.CreateDirectory(d); }
+        NotesStore.Folder = dir;
+        NoteDrafts.Folder = Path.Combine(folder, "rascunhos");
+        string ideias = Path.Combine(dir, "Ideias pro Notchy.md"), mercado = Path.Combine(dir, "Mercado.md"), txt = Path.Combine(outside, "lista.txt");
+        File.WriteAllText(ideias, "Um bloco de notas **próprio**, com a mesma cara da ilha.\n\n## Pra fazer\n- [x] Salvar sozinho a cada tecla\n- [ ] Fundo de vidro igual ao da ilha\n- [ ] Arrastar texto pra dentro");
+        File.WriteAllText(mercado, "- [ ] Café\n- [ ] Leite\n- [x] Pão de forma");
+        File.WriteAllText(Path.Combine(dir, "Reunião sexta.md"), "Levar prints do novo tema.");
+        File.WriteAllText(txt, "linha um\r\nlinha dois\r\n", new System.Text.UTF8Encoding(false));
+        File.SetLastWriteTime(mercado, DateTime.Now.AddDays(-1));
+        S.NotesPinned = new() { ideias };
+        S.NotesRecent = new();
+        S.NotesWindow = "";
+        await Task.Delay(3000);
+
+        var w = NotesWindow.Open();
+        await Task.Delay(1500);
+        // NOTCHY_NOTESWINHOLD: the window stays open to measure the CPU: 30 s still, then 15 s with a letter every 100 ms
+        if (Environment.GetEnvironmentVariable("NOTCHY_NOTESWINHOLD") == "1")
+        {
+            File.AppendAllText(log, $"parada {DateTime.Now:HH:mm:ss}" + Environment.NewLine);
+            await Task.Delay(30000);
+            File.AppendAllText(log, $"digitando {DateTime.Now:HH:mm:ss}" + Environment.NewLine);
+            var held = w.TestEditor!;
+            held.Rich!.CaretPosition = held.Lines.Last().ContentEnd;
+            for (int i = 0; i < 150; i++) { held.Rich.CaretPosition.InsertTextInRun("a"); held.Rich.CaretPosition = held.Lines.Last().ContentEnd; await Task.Delay(100); }
+            File.AppendAllText(log, $"fim {DateTime.Now:HH:mm:ss}" + Environment.NewLine);
+            w.Close();
+            return;
+        }
+        Check("abre na fixada", w.TestFile?.Path == ideias, w.TestFile?.Path ?? "nada");
+        Check("rodapé", w.TestFoot.StartsWith("29 palavras | 1 de 3 feitas | UTF-8 · LF"), w.TestFoot);
+        Check("editada/criada", w.TestMeta.StartsWith("Editada hoje, ") && w.TestMeta.Contains("Criada hoje"), w.TestMeta);
+        Check("barra de formatação na nota", w.TestFormat);
+        await ShotAsync(folder, "nw1_janela", 200, (FrameworkElement)w.Content);
+        GrabWindow(w, Path.Combine(folder, "nw1_vidro.png"));
+
+        // a note saves itself
+        var ed = w.TestEditor!;
+        ed.Rich!.CaretPosition = ed.Lines.Last().ContentEnd;
+        ed.BreakLine();
+        ed.Rich.CaretPosition.InsertTextInRun("Mandar a nota fixada pra ilha");
+        Check("editando", w.TestStatus == Loc.T("notes.editing"), w.TestStatus);
+        await Task.Delay(1300);
+        Check("salvou sozinha", w.TestStatus == Loc.T("notes.saved") && File.ReadAllText(ideias).EndsWith("- [ ] Mandar a nota fixada pra ilha"), w.TestStatus);
+        Check("contagem atualizada", w.TestFoot.Contains("1 de 4 feitas"), w.TestFoot);
+
+        // find and replace
+        w.TestFind("vidro", null);
+        Check("buscar acha", ed.SelectedText == "vidro", ed.SelectedText);
+        w.TestFind("ilha", "Ilha");
+        Check("substituir todas", w.TestFindInfo == Loc.F("notes.replaced", 3), w.TestFindInfo);
+        await ShotAsync(folder, "nw2_buscar", 300, (FrameworkElement)w.Content);
+        w.TestFind("zzz", null);
+        Check("nada encontrado", w.TestFindInfo == Loc.T("notes.notfound"), w.TestFindInfo);
+        await Task.Delay(1000);
+        Check("substituição salva", File.ReadAllText(ideias).Contains("mesma cara da Ilha."));
+
+        // a .txt from elsewhere: only Ctrl+S writes it
+        w.OpenFile(txt);
+        await Task.Delay(300);
+        Check("txt aberto", w.TestTitle.Text == "lista.txt" && !w.TestFormat && w.TestTitle.IsReadOnly, w.TestTitle.Text);
+        Check("txt nos recentes", S.NotesRecent.FirstOrDefault() == txt);
+        Check("txt rodapé", w.TestFoot.Contains("UTF-8 · CRLF"), w.TestFoot);
+        var plain = (TextBox)w.TestEditor!.Child;
+        plain.CaretIndex = plain.Text.Length;
+        plain.SelectedText = "linha três";
+        Check("txt não salvo", w.TestStatus == Loc.T("notes.unsaved"), w.TestStatus);
+        await Task.Delay(1200);
+        Check("txt não se salva sozinho", File.ReadAllText(txt) == "linha um\r\nlinha dois\r\n");
+        await ShotAsync(folder, "nw3_txt", 100, (FrameworkElement)w.Content);
+
+        // left unsaved: a draft, put back when it opens again
+        w.OpenFile(mercado);
+        Check("arquivo intacto ao sair", File.ReadAllText(txt) == "linha um\r\nlinha dois\r\n");
+        w.OpenFile(txt);
+        await Task.Delay(200);
+        Check("rascunho volta", ((TextBox)w.TestEditor!.Child).Text.EndsWith("linha três") && w.TestBar == Loc.T("notes.draft"), w.TestBar ?? "sem aviso");
+        await ShotAsync(folder, "nw4_rascunho", 200, (FrameworkElement)w.Content);
+        w.TestSave();
+        Check("Ctrl+S grava (CRLF mantido)", File.ReadAllText(txt) == "linha um\r\nlinha dois\r\nlinha três" && w.TestBar == null && w.TestStatus == Loc.T("notes.saved"));
+        Check("rascunho apagado", Directory.GetFiles(NoteDrafts.Folder).Length == 0);
+
+        // changed by another program
+        await Task.Delay(1100);
+        File.WriteAllText(txt, "mudou lá fora");
+        File.SetLastWriteTime(txt, DateTime.Now.AddSeconds(5));
+        w.TestCheckDisk();
+        Check("recarrega sozinho sem mudanças aqui", ((TextBox)w.TestEditor!.Child).Text == "mudou lá fora");
+        ((TextBox)w.TestEditor!.Child).SelectedText = "meu ";
+        File.WriteAllText(txt, "mudou de novo");
+        File.SetLastWriteTime(txt, DateTime.Now.AddSeconds(10));
+        w.TestCheckDisk();
+        Check("com mudanças aqui, pergunta", w.TestBar == Loc.T("notes.changed"), w.TestBar ?? "sem aviso");
+        await ShotAsync(folder, "nw5_mudou", 200, (FrameworkElement)w.Content);
+        w.TestBarButton(1); // Manter o meu
+        Check("manter o meu", w.TestBar == null && ((TextBox)w.TestEditor!.Child).Text.StartsWith("meu "));
+        w.TestCheckDisk();
+        Check("não pergunta de novo", w.TestBar == null);
+        w.TestSave();
+        Check("o meu gravado", File.ReadAllText(txt).StartsWith("meu mudou lá fora"), File.ReadAllText(txt));
+
+        // new note, renamed, pinned; search; zoom
+        w.TestNew();
+        await Task.Delay(300);
+        string created = w.TestFile!.Path;
+        Check("nova nota", File.Exists(created) && w.TestTitle.IsKeyboardFocused, Path.GetFileName(created));
+        w.TestTitle.Text = "Diário";
+        w.TestEditor!.Focus(); // (leaving the title renames)
+        await Task.Delay(200);
+        Check("renomeada", w.TestFile.Path == Path.Combine(dir, "Diário.md") && !File.Exists(created), Path.GetFileName(w.TestFile.Path));
+        w.TestEditor!.Rich!.CaretPosition.InsertTextInRun("Hoje testei a janela.");
+        w.TestPin();
+        Check("fixada", S.NotesPinned.FirstOrDefault() == w.TestFile.Path && File.ReadAllText(w.TestFile.Path) == "Hoje testei a janela.");
+        w.TestSearch("café");
+        Check("busca no texto", w.TestRows == 1, $"{w.TestRows} na lista");
+        await ShotAsync(folder, "nw6_busca_lista", 200, (FrameworkElement)w.Content);
+        w.TestSearch("");
+        w.TestZoom(1.3);
+        Check("zoom", w.TestFoot.EndsWith("130%"), w.TestFoot);
+        await ShotAsync(folder, "nw7_nova", 200, (FrameworkElement)w.Content);
+        w.TestZoom(1);
+
+        // a new note left empty goes away
+        w.TestNew();
+        string empty = w.TestFile!.Path;
+        w.OpenFile(mercado);
+        Check("nova vazia some", !File.Exists(empty));
+        w.Close();
+        Check("fechou", NotesWindow.Current == null && S.NotesWindow.Length > 0, S.NotesWindow);
+
+        // "Abrir na janela" from the island
+        _forcedState = IslandState.Expanded;
+        UpdateState();
+        await Task.Delay(800);
+        SelectTab(Tab.Notes, false);
+        OpenNote(mercado);
+        OpenNoteInWindow();
+        await Task.Delay(800);
+        Check("abrir na janela pela ilha", NotesWindow.Current?.TestFile?.Path == mercado, NotesWindow.Current?.TestFile?.Path ?? "nada");
+        NotesWindow.Current?.Close();
+        File.AppendAllText(log, fails == 0 ? "TUDO OK" + Environment.NewLine : $"{fails} ERRO(S)" + Environment.NewLine);
+    }
+
+    /// <summary>The window as it is on screen (its glass included), for the snapshot tests.</summary>
+    private static void GrabWindow(Window w, string file)
+    {
+        var dpi = VisualTreeHelper.GetDpi(w);
+        var at = w.PointToScreen(new Point(0, 0));
+        int width = (int)(w.ActualWidth * dpi.DpiScaleX), height = (int)(w.ActualHeight * dpi.DpiScaleY);
+        using var bmp = new System.Drawing.Bitmap(width, height);
+        using (var g = System.Drawing.Graphics.FromImage(bmp)) g.CopyFromScreen((int)at.X, (int)at.Y, 0, 0, bmp.Size);
+        bmp.Save(file, System.Drawing.Imaging.ImageFormat.Png);
+    }
 }
 #endif

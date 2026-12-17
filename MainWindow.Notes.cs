@@ -22,6 +22,7 @@ public partial class MainWindow
     private StackPanel _notesList = null!;
     private Border _noteHost = null!;
     private TextBox _noteTitle = null!;
+    private TextBlock _noteOpenWin = null!;
     private TextBlock _noteMeta = null!, _notePin = null!, _noteStatus = null!, _newNoteText = null!;
     private Border _noteStatusDot = null!;
     private NoteEditor? _noteEditor;
@@ -73,7 +74,17 @@ public partial class MainWindow
         _notePin = new TextBlock { FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 10, Margin = new Thickness(0, 0, 6, 0), Cursor = Cursors.Hand, VerticalAlignment = VerticalAlignment.Center };
         _notePin.MouseLeftButtonUp += (_, e) => { e.Handled = true; SoundService.Play(Sfx.Click); TogglePin(); };
         _noteMeta = new TextBlock { FontSize = 10, Foreground = White(0x78), VerticalAlignment = VerticalAlignment.Center };
-        var meta = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 1, 0, 6), Children = { _notePin, _noteMeta } };
+        _noteOpenWin = new TextBlock
+        {
+            Text = "\uE8A7", FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 11, Foreground = White(0x78), Cursor = Cursors.Hand,
+            VerticalAlignment = VerticalAlignment.Center, Background = Brushes.Transparent, Padding = new Thickness(6, 2, 0, 2),
+        };
+        _noteOpenWin.MouseEnter += (_, _) => _noteOpenWin.Foreground = Br(NotesColor);
+        _noteOpenWin.MouseLeave += (_, _) => _noteOpenWin.Foreground = White(0x78);
+        _noteOpenWin.MouseLeftButtonUp += (_, e) => { e.Handled = true; SoundService.Play(Sfx.Click); OpenNoteInWindow(); };
+        DockPanel.SetDock(_noteOpenWin, Dock.Right);
+        var meta = new DockPanel { Margin = new Thickness(0, 1, 0, 6), Children = { _noteOpenWin, _notePin, _noteMeta } };
+        DockPanel.SetDock(_notePin, Dock.Left);
         Grid.SetRow(meta, 1);
         inside.Children.Add(meta);
         _noteHost = new Border { Margin = new Thickness(-6, 0, 0, 0) }; // (the editor's own inner gap: its text lines up with the title)
@@ -89,8 +100,19 @@ public partial class MainWindow
         ApplyNotesTexts();
     }
 
+    /// <summary>"Abrir na janela": the note goes on in the Notchy Notas window (saved first; the island gives the keyboard back).</summary>
+    private void OpenNoteInWindow()
+    {
+        FlushNote();
+        string? path = _noteFile != null && File.Exists(_noteFile.Path) ? _noteFile.Path : null;
+        _noteCreated = null; // (the window has it now: not removed from here even if still empty)
+        LeaveNotes();
+        NotesWindow.Open(path);
+    }
+
     private void ApplyNotesTexts()
     {
+        _noteOpenWin.ToolTip = Loc.T("notes.openwin");
         _newNoteText.Text = Loc.T("notes.new");
         UpdateNoteStatus();
         UpdateNoteMeta();

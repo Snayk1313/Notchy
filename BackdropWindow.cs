@@ -118,6 +118,9 @@ public sealed class BackdropWindow
         _pill?.SetHostSize(_hostSize);
     }
 
+    /// <summary>Hidden while the window it's under is minimized (Notchy Notas).</summary>
+    public bool Visible { set { if (Hwnd != IntPtr.Zero) ShowWindow(Hwnd, value ? 4 /* SW_SHOWNOACTIVATE */ : 0 /* SW_HIDE */); } }
+
     public void KeepBelow(IntPtr islandHwnd)
     {
         if (Hwnd != IntPtr.Zero && islandHwnd != IntPtr.Zero) Native.PlaceBelow(Hwnd, islandHwnd);
