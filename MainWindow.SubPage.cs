@@ -163,7 +163,15 @@ public partial class MainWindow
         var content = build();
         // a page opened from another one slides in over it, like the first page did over the tab
         var old = _subOpen && slide != 0 && _state == IslandState.Expanded && _subPage.Children.Count > 0 ? _subPage.Children[^1] as FrameworkElement : null;
+        // the page already on screen asked for again (the bell clicked twice): it stays. As "old" and "new" at once it lost
+        // its clicks for good and then failed to open, and being a kept page, it stayed dead until a restart
+        if (ReferenceEquals(old, content)) old = null;
         _subPage.Children.Clear();
+        // (a kept page that left for another one comes back from how that left it: faded, aside, without clicks)
+        content.IsHitTestVisible = true;
+        content.BeginAnimation(OpacityProperty, null);
+        content.Opacity = 1;
+        content.RenderTransform = null;
         if (old != null)
         {
             old.IsHitTestVisible = false;
@@ -267,7 +275,8 @@ public partial class MainWindow
         from.RenderTransform = ft;
         ft.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(0, -40 * dir, d) { EasingFunction = ease });
         var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(Dur(180)));
-        fade.Completed += (_, _) => _subPage.Children.Remove(from);
+        // (unless it came back meanwhile: then it's the page on screen)
+        fade.Completed += (_, _) => { if (_subPage.Children.Count > 0 && !ReferenceEquals(_subPage.Children[^1], from)) _subPage.Children.Remove(from); };
         from.BeginAnimation(OpacityProperty, fade);
         var tt = new TranslateTransform();
         to.RenderTransform = tt;

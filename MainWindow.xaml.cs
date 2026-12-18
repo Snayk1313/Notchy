@@ -2567,6 +2567,59 @@ public partial class MainWindow : Window
             await Task.Delay(2500); // (the hello wave at start holds the island closed)
             goto NoticeTests;
         }
+        // the bell clicked with its page already open, and pages swapped quickly: the list must keep taking clicks; then every sound (quick)
+        if (Environment.GetEnvironmentVariable("NOTCHY_BELLAGAINTEST") == "1")
+        {
+            await Task.Delay(2500); // (the hello wave at start holds the island closed)
+            string alog = System.IO.Path.Combine(folder, "bellagain.txt");
+            void ALog(bool ok, string what) => System.IO.File.AppendAllText(alog, $"{(ok ? "OK" : "FALHOU")}  {what}\n");
+            _notices.History.Clear();
+            for (uint i = 0; i < 6; i++) _notices.AddLocal(new Notice(i + 1, "WhatsApp", "", $"Pessoa {i}", $"Mensagem {i}", DateTime.Now.AddMinutes(-i), null, false));
+            _forcedState = IslandState.Expanded;
+            UpdateState();
+            SelectTab(Tab.Home, false);
+            await Task.Delay(1200);
+            void ClickBell() => _bell.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = UIElement.MouseLeftButtonUpEvent });
+            void Check(string what)
+            {
+                var page = _subPage.Children.Count == 1 ? _subPage.Children[0] as FrameworkElement : null;
+                ALog(page != null && page.IsHitTestVisible && page.Opacity > 0.99 && ReferenceEquals(page, _noticesKept?.Page),
+                    $"{what}: {_subPage.Children.Count} página(s), aceita cliques {page?.IsHitTestVisible}, opacidade {page?.Opacity:0.##}");
+            }
+            void Try(string what, Action act)
+            {
+                try { act(); }
+                catch (Exception ex) { ALog(false, $"{what}: {ex.GetType().Name}"); }
+            }
+            Try("1º clique", ClickBell);
+            await Task.Delay(700);
+            Check("aberta");
+            Try("2º clique", ClickBell);
+            await Task.Delay(700);
+            Check("sino de novo com a página aberta");
+            Try("3 cliques seguidos", () => { ClickBell(); ClickBell(); ClickBell(); });
+            await Task.Delay(700);
+            Check("3 cliques seguidos");
+            Try("clima e de volta", () => { OpenSubPage(Loc.T("weather.title"), WeatherPage); ClickBell(); });
+            await Task.Delay(700);
+            Check("outra página e de volta na hora");
+            OpenSubPage(Loc.T("weather.title"), WeatherPage);
+            await Task.Delay(700);
+            Try("de volta depois", ClickBell);
+            await Task.Delay(700);
+            Check("outra página e de volta depois");
+            Try("fecha e reabre", () => { CloseSubPage(animate: true); ClickBell(); });
+            await Task.Delay(700);
+            Check("fechada e reaberta na hora");
+            await ShotAsync(folder, "bell_again", 100);
+            foreach (var sfx in Enum.GetValues<Sfx>())
+            {
+                SoundService.Preview(sfx);
+                await Task.Delay(700);
+            }
+            Application.Current.Shutdown();
+            return;
+        }
         // Notchy Notas, base and editor (quick): MainWindow.NotesTest.cs
         if (Environment.GetEnvironmentVariable("NOTCHY_NOTESTEST") == "1")
         {
