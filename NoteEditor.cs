@@ -129,6 +129,10 @@ public sealed partial class NoteEditor : Border
             };
             _rich.TextChanged += (_, e) =>
             {
+                // a space that came in without a text-input event (Windows' typing help): the Markdown shortcut still applies
+                if (!_building && e.Changes.Count == 1 && e.Changes.First() is { AddedLength: 1, RemovedLength: 0 } added
+                    && _rich.Document.ContentStart.GetPositionAtOffset(added.Offset)?.GetTextInRun(LogicalDirection.Forward) is [' ', ..])
+                    Dispatcher.BeginInvoke(() => Shortcut(spaceIn: true), System.Windows.Threading.DispatcherPriority.Input);
                 if (_typed) { _typed = false; Rise(); }
                 AfterEdit();
                 if (!_building && _rich.CaretPosition.Paragraph is { } here && (here.Tag is LineTag { Kind: LineKind.Numbered } || here.NextBlock?.Tag is LineTag { Kind: LineKind.Numbered }))

@@ -1534,6 +1534,48 @@ public partial class MainWindow
             png.Save(f);
         }
 
+        // "1. " typed where the line came from somewhere other than ed.Text: an empty note, Enter, everything deleted
+        rich.Focus();
+        await Task.Delay(400);
+        foreach (var (what, setup) in new (string, Action)[]
+        {
+            ("nota vazia", () => ed.Text = ""),
+            ("depois do Enter", () => { ed.Text = "abc"; rich.CaretPosition = rich.Document.ContentEnd; Key(rich, System.Windows.Input.Key.Enter); }),
+            ("depois de apagar tudo", () => { ed.Text = "abc\ndef"; rich.SelectAll(); System.Windows.Documents.EditingCommands.Delete.Execute(null, rich); }),
+            ("depois de um título", () => { ed.Text = "# T"; rich.CaretPosition = rich.Document.ContentEnd; Key(rich, System.Windows.Input.Key.Enter); }),
+        })
+        {
+            setup();
+            await Task.Delay(200);
+            if (what == "nota vazia") rich.CaretPosition = rich.Document.ContentStart;
+            foreach (char ch in "1. a") { Type(ch.ToString()); await Task.Delay(30); }
+            await Task.Delay(200);
+            Check($"\"1. \" vira lista: {what}", ed.Text.EndsWith("1. a") && rich.CaretPosition.Paragraph?.Inlines.FirstInline is System.Windows.Documents.InlineUIContainer, ed.Text);
+        }
+        // the space put straight into the text, as Windows' text suggestions do (no text-input event)
+        ed.Text = "abc";
+        await Task.Delay(200);
+        rich.CaretPosition = rich.Document.ContentEnd;
+        Key(rich, System.Windows.Input.Key.Enter);
+        await Task.Delay(200);
+        foreach (char ch in "1.") { Type(ch.ToString()); await Task.Delay(30); }
+        NoteCaret.TestAlwaysOn = true;
+        rich.CaretPosition.InsertTextInRun(" ");
+        rich.CaretPosition = rich.CaretPosition.Paragraph!.ContentEnd;
+        await Task.Delay(90);
+        var mid = ed.Caret!.TestState;
+        await Task.Delay(510);
+        double drawn = ed.Caret!.TestState.X, real = rich.CaretPosition.GetCharacterRect(rich.CaretPosition.LogicalDirection).Left;
+        NoteCaret.TestAlwaysOn = false;
+        Check("cursor desenhado depois do número", Math.Abs(drawn - real) < 0.5 && real > 10, $"{drawn:0.0} vs {real:0.0}");
+        Check("e vai junto com a marca desde o começo", mid.Moving && mid.X > 12, $"{mid}");
+        Type("a");
+        await Task.Delay(200);
+        Check("\"1. \" vira lista: espaço vindo do Windows", ed.Text == "abc\n1. a" && rich.CaretPosition.Paragraph?.Inlines.FirstInline is System.Windows.Documents.InlineUIContainer, ed.Text);
+        if (Environment.GetEnvironmentVariable("NOTCHY_NUMONLY") == "1") { File.AppendAllText(log, "SÓ NUMERADA" + Environment.NewLine); Application.Current.Shutdown(); return; }
+        ed.Text = "# Lista\n\nComprar café\nRevisar\nLigar";
+        await Task.Delay(300);
+
         // numbered list from three lines; its mark slides in (caught mid-way, 8x slower)
         rich.Selection.Select(Line(2).ContentStart, Line(4).ContentEnd);
         NoteEditor.TestSlow = 8;

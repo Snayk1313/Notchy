@@ -50,6 +50,13 @@ public sealed class NoteCaret : Canvas
         box.IsKeyboardFocusWithinChanged += (_, _) => Queue();
     }
 
+    /// <summary>Something beside the caret changed size after it was placed (a line's new mark growing in): glide to where it is now.</summary>
+    public void Refresh() { _glide = TypeMs; Queue(); }
+
+    /// <summary>A mark growing in before the caret, to <paramref name="width"/>: the caret glides along with it, to where it will end.</summary>
+    public void Along(FrameworkElement mark, double width, int ms) { _along = (mark, width); _glide = ms; Queue(); }
+    private (FrameworkElement Mark, double Width)? _along;
+
     /// <summary>Placed once the text is laid out (where the caret really is), once per batch of changes.</summary>
     private void Queue()
     {
@@ -63,6 +70,8 @@ public sealed class NoteCaret : Canvas
         _queued = false;
         int ms = _placed ? _glide : 0;
         _glide = 0;
+        var along = _along;
+        _along = null;
         Rect r = Rect.Empty;
         bool focused = _box.IsKeyboardFocusWithin;
 #if DEBUG
@@ -75,6 +84,7 @@ public sealed class NoteCaret : Canvas
             else if (_box is TextBox plain && plain.SelectionLength == 0)
                 r = plain.GetRectFromCharacterIndex(plain.CaretIndex);
         }
+        if (along is { } a && !r.IsEmpty) r.X += Math.Max(0, a.Width - a.Mark.ActualWidth);
         if (r.IsEmpty || double.IsInfinity(r.Top))
         {
             // no caret (a selection, or the keyboard elsewhere): the blink stops too

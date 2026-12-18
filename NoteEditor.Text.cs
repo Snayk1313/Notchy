@@ -348,7 +348,9 @@ public sealed partial class NoteEditor
         m.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         double w = m.DesiredSize.Width - m.Margin.Left - m.Margin.Right;
         var grow = new DoubleAnimation(0, w, span) { FillBehavior = FillBehavior.Stop, EasingFunction = Out };
+        grow.Completed += (_, _) => Caret?.Refresh(); // (in case the caret was placed while the mark was still narrow)
         m.BeginAnimation(WidthProperty, grow);
+        Caret?.Along(m, w, (int)span.TotalMilliseconds);
         m.BeginAnimation(MinWidthProperty, grow);
         m.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, span));
         var slide = new TranslateTransform();
@@ -360,17 +362,22 @@ public sealed partial class NoteEditor
 
     /// <summary>
     /// A space typed after "-", "*", "1.", "[]", "#", "##" or "###" at a line's start: the line becomes that list, to-do
-    /// or title (as in Obsidian); "[]" on a list line makes it a to-do.
+    /// or title (as in Obsidian); "[]" on a list line makes it a to-do. <paramref name="spaceIn"/>: the space is already in
+    /// the text (Windows' own typing help, as its text suggestions, puts it there without a text-input event).
     /// </summary>
-    private bool Shortcut()
+    private bool Shortcut(bool spaceIn = false)
     {
         if (_rich == null || !_rich.Selection.IsEmpty) return false;
         var caret = _rich.CaretPosition;
-        if (caret.Paragraph is not { Tag: LineTag tag } p || tag.Kind == LineKind.Raw) return false;
+        if (caret.Paragraph is not { } p) return false;
+        var tag = p.Tag as LineTag ?? new LineTag(); // (a line WPF made itself, as after deleting everything, has no tag: it's plain text)
+        if (tag.Kind == LineKind.Raw) return false;
         var now = MarkdownLite.IsList(tag.Kind) && !Marked(p) ? LineKind.Text : tag.Kind;
         int col = Col(p, caret);
-        if (col is 0 or > 6) return false;
+        if (col is 0 or > 7) return false;
         string head = new TextRange(TextStart(p), caret).Text;
+        if (spaceIn) { if (!head.EndsWith(' ')) return false; head = head[..^1]; }
+        if (head.Length > 6) return false;
         LineKind? to = null;
         int number = 1;
         if (now == LineKind.Text)
