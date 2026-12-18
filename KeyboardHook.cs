@@ -42,9 +42,8 @@ public sealed class KeyboardHook : IDisposable
     }
 
     public bool Active => _hook != IntPtr.Zero;
-#if DEBUG
-    internal static volatile int LastDelay = -1, LastDownTime;
-#endif
+    /// <summary>Windows' own time of the last key press, before any window saw it (Notchy Notas' slow-key log).</summary>
+    internal static volatile int LastDownTime;
 
     private IntPtr Callback(int code, IntPtr wParam, IntPtr lParam)
     {
@@ -52,10 +51,7 @@ public sealed class KeyboardHook : IDisposable
         {
             int message = wParam.ToInt32();
             int vk = Marshal.ReadInt32(lParam);
-#if DEBUG
-            LastDelay = Environment.TickCount - Marshal.ReadInt32(lParam, 12); // (KBDLLHOOKSTRUCT.time: when the key happened)
-            if (message is 0x100 or 0x104) LastDownTime = Marshal.ReadInt32(lParam, 12);
-#endif
+            if (message is 0x100 or 0x104) LastDownTime = Marshal.ReadInt32(lParam, 12); // (KBDLLHOOKSTRUCT.time)
             bool down = message is 0x100 or 0x104, up = message is 0x101 or 0x105;
             try
             {

@@ -171,7 +171,6 @@ public partial class MainWindow : Window
         {
 #if DEBUG
             if (!Environment.GetCommandLineArgs().Contains("--snapshot")) WatchSlowJobs();
-            if (Environment.GetEnvironmentVariable("NOTCHY_LIVETYPETEST") == "1") _ = LiveTypeTestAsync();
 #endif
             PositionWindow();
             if (S.IntroAnimation) PlayIntro();
@@ -2567,9 +2566,14 @@ public partial class MainWindow : Window
             Application.Current.Shutdown();
             return;
         }
-        if (Environment.GetEnvironmentVariable("NOTCHY_NOTESLAGTEST") == "1")
+        if (Environment.GetEnvironmentVariable("NOTCHY_NOTESRESIZETEST") == "1")
         {
-            await NotesLagTestAsync(folder);
+            await NotesResizeTestAsync(folder);
+            Application.Current.Shutdown();
+        }
+        if (Environment.GetEnvironmentVariable("NOTCHY_NOTESGLASSTEST") == "1")
+        {
+            await NotesGlassTestAsync(folder);
             Application.Current.Shutdown();
         }
         if (Environment.GetEnvironmentVariable("NOTCHY_NOTESCARETTEST") == "1")

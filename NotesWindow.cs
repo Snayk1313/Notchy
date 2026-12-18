@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -21,7 +21,7 @@ namespace Notchy;
 /// elsewhere is an ordinary text file: Ctrl+S saves it, and what was typed and not saved when it's left is kept as a
 /// draft (<see cref="NoteDrafts"/>) and put back the next time it opens. Same editor as the island (<see cref="NoteEditor"/>).
 /// </summary>
-public sealed partial class NotesWindow : Window
+public sealed class NotesWindow : Window
 {
     public static NotesWindow? Current { get; private set; }
     /// <summary>Tests: pinned/recent lists and the window's place are never written to the settings.</summary>
@@ -29,16 +29,17 @@ public sealed partial class NotesWindow : Window
 
     private static readonly Color Accent = Color.FromRgb(0xF0, 0x8C, 0xFF), Green = Color.FromRgb(0x5E, 0xD6, 0x7D), Red = Color.FromRgb(0xFF, 0x6B, 0x6B);
     private static readonly Brush T1 = W(0xE6), T2 = W(0xB3), T3 = W(0x77), Line = W(0x14), Veil = W(0x0E), Pill = W(0x1C), Clear = Frozen(Colors.Transparent);
-    /// <summary>The glass's corners, and how far its shadow reaches out (<see cref="BackdropShape"/>'s spread).</summary>
-    private const double Radius = 12, ShadowReach = 34;
     private static AppSettings S => AppSettings.Current;
 
     private readonly StackPanel _list = new();
     private readonly TextBox _search, _title, _findBox, _replaceBox;
     private readonly TextBlock _meta, _words, _tasks, _enc, _zoomText, _status, _findInfo, _barText, _maxGlyph;
     private readonly Border _host = new(), _dot, _findBar, _bar, _root;
-    private readonly BackdropWindow _glass = new();
     private IntPtr _hwnd;
+    private HwndSource? _content; // the WPF content: a see-through child window over the glass (UseGlass)
+    private Windows.UI.Composition.Desktop.DesktopWindowTarget? _glassTarget;
+    private BackdropShape? _glassShape;
+    private FrameworkElement _titleBar = null!;
     private readonly StackPanel _format, _replacePart, _barButtons;
     private readonly Border _wrapBtn, _pinBtn, _deleteBtn, _mdBtn;
     /// <summary>The open note's highlight, behind the list: it glides from row to row.</summary>
@@ -48,15 +49,9 @@ public sealed partial class NotesWindow : Window
     /// <summary>The list's room (shrinks to nothing when it's put away), the list itself over it, the edge that peeks it.</summary>
     private readonly Border _sideRoom, _sidePanel, _sideEdge, _doc;
     private bool _sideAway;
-    /// <summary>When the last key was pressed (Windows' clock), for <see cref="KeyLag"/>.</summary>
-    private int _keyAt;
+    /// <summary>A key was pressed since the text last changed (<see cref="KeyLag"/>), and which.</summary>
+    private bool _keyPressed;
     private string _keyText = "";
-    private int _readers;
-#if DEBUG
-    private int _hookSum, _hookKeys, _hookSlow, _keySum, _keySlow;
-#endif
-    private int _keyQueue;
-    private long _keySeen;
     private DateTime _lagLogged;
     /// <summary>The whole window drawn bigger or smaller (list, buttons, text): <see cref="SetScale"/>.</summary>
     private readonly Grid _grid;
@@ -106,33 +101,38 @@ public sealed partial class NotesWindow : Window
         Title = Loc.T("notes.window");
         FontFamily = (FontFamily)Application.Current.FindResource("UiFont");
         Foreground = T1;
-        WindowStyle = WindowStyle.None;
+        // A real framed window (Windows' own maximize/minimize animations, shadow and round corners) with the island's
+        // glass drawn in it and the WPF content in a see-through child window above it (UseGlass). (A separate glass
+        // window behind used to lag and flicker when maximizing; DWM's acrylic turns flat while the window is inactive
+        // and Windows paints its caption band over it.)
+        WindowStyle = WindowStyle.SingleBorderWindow;
         ResizeMode = ResizeMode.CanResize;
         MinWidth = 560;
         MinHeight = 360;
-        AllowsTransparency = true;
-#if DEBUG
-        if (TestOpaque) AllowsTransparency = false;
-#endif
         Background = Clear;
         WindowChrome.SetWindowChrome(this, new WindowChrome
         {
-            CaptionHeight = 38, ResizeBorderThickness = new Thickness(6), CornerRadius = new CornerRadius(0),
-            GlassFrameThickness = new Thickness(0), UseAeroCaptionButtons = false,
+            // (the content decides what is title bar: ContentHit; this only has to reach below it at any scale)
+            CaptionHeight = 120, ResizeBorderThickness = new Thickness(6), CornerRadius = new CornerRadius(0),
+            GlassFrameThickness = new Thickness(-1), UseAeroCaptionButtons = false,
         });
         Place();
-        _glass.Configure(blur: true, amount: 100, tint: 0, shadow: true); // (the dark tint is the window's own, below)
         SourceInitialized += (_, _) =>
         {
             _hwnd = new WindowInteropHelper(this).Handle;
             NotesIcon.Apply(this, _hwnd);
-            // the glass follows every move, resize and change of order
+            UseGlass(_hwnd);
             HwndSource.FromHwnd(_hwnd)?.AddHook((IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled) =>
             {
-                if (msg == 0x0047 /* WM_WINDOWPOSCHANGED */) SyncGlass();
-                if (msg == 0x003D /* WM_GETOBJECT: a screen reader or other app reading the window */) _readers++;
                 // maximized: the monitor's work area, not all of it (a window without a frame would cover the taskbar)
                 if (msg == 0x0024 /* WM_GETMINMAXINFO */) FitMaximized(h, l);
+                // the window moved (also pulled by the left/top edge): WPF draws the see-through content window at the screen
+                // position it last heard of, so tell it (it doesn't hear of its parent moving)
+                if (msg == 0x0003 /* WM_MOVE */ && _content != null)
+                    SetWindowPos(_content.Handle, IntPtr.Zero, 0, 0, 0, 0, 0x0001 | 0x0004 | 0x0010 | 0x0020 /* NOSIZE | NOZORDER | NOACTIVATE | FRAMECHANGED */);
+                if (msg == 0x0005 /* WM_SIZE */) FitContent((int)((long)l & 0xFFFF), (int)(((long)l >> 16) & 0xFFFF));
+                // the keyboard belongs to the content window (its own last focused element comes back with it)
+                if (msg == 0x0007 /* WM_SETFOCUS */ && _content != null) SetFocus(_content.Handle);
                 return IntPtr.Zero;
             });
         };
@@ -142,18 +142,12 @@ public sealed partial class NotesWindow : Window
         grid.RowDefinitions.Add(new RowDefinition());
         _root = new Border
         {
-            Child = grid, Background = Frozen(Color.FromArgb(0x8C, 0x0C, 0x0A, 0x10)), CornerRadius = new CornerRadius(Radius),
-            BorderBrush = W(0x1F), BorderThickness = new Thickness(1),
+            Child = grid, Background = Frozen(Color.FromArgb(0x8C, 0x0C, 0x0A, 0x10)), // (corners, border and shadow: Windows')
+            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, // (sized by FitContent)
         };
-        Content = _root;
-        // the content keeps inside the rounded corners (the close button's red, mostly)
-        _root.SizeChanged += (_, _) => SyncGlass();
-        // (in the grid's own units: scaled, its corners shrink by the same amount)
-        grid.SizeChanged += (_, _) =>
-        {
-            double r = WindowState == WindowState.Maximized ? 0 : (Radius - 1) / S.NotesScale;
-            grid.Clip = new RectangleGeometry(new Rect(0, 0, grid.ActualWidth, grid.ActualHeight), r, r);
-        };
+        // (the content lives in its own window: what the window would pass down has to be set on it)
+        System.Windows.Documents.TextElement.SetFontFamily(_root, FontFamily);
+        System.Windows.Documents.TextElement.SetForeground(_root, Foreground);
 
         // ---- title bar: icon, name, Windows' three buttons
         var bar = new DockPanel { Margin = new Thickness(14, 0, 0, 0) };
@@ -161,7 +155,7 @@ public sealed partial class NotesWindow : Window
         var close = Caption("", Close, true);
         var max = Caption("", () => WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized);
         max.Child = _maxGlyph;
-        var min = Caption("", MinimizeAnimated);
+        var min = Caption("", () => WindowState = WindowState.Minimized);
         foreach (var b in new[] { close, max, min }) { DockPanel.SetDock(b, Dock.Right); bar.Children.Add(b); }
         // a rounded pill (not the caption buttons' full-height square: the window's corners are round)
         var sideBtn = new Border
@@ -180,15 +174,10 @@ public sealed partial class NotesWindow : Window
         bar.Children.Add(appIcon);
         bar.Children.Add(new TextBlock { Text = Loc.T("notes.window"), FontSize = 12, Foreground = T2, VerticalAlignment = VerticalAlignment.Center });
         grid.Children.Add(bar);
+        _titleBar = bar;
         StateChanged += (_, _) =>
         {
             // (maximized, the window is exactly the work area: FitMaximized)
-            bool max = WindowState == WindowState.Maximized;
-            _root.CornerRadius = new CornerRadius(max ? 0 : Radius);
-            _root.BorderThickness = new Thickness(max ? 0 : 1);
-            MorphState();
-            UpdateLayout(); // (the glass measures the card: its new size now, not a frame later)
-            SyncGlass();
             _maxGlyph.Text = WindowState == WindowState.Maximized ? "" : "";
         };
 
@@ -359,9 +348,9 @@ public sealed partial class NotesWindow : Window
 
         _saveTimer.Tick += (_, _) => Flush();
         _countTimer.Tick += (_, _) => { _countTimer.Stop(); UpdateCounts(); };
-        PreviewKeyDown += OnKey;
-        PreviewTextInput += (_, e) => _keyText = e.Text;
-        PreviewMouseWheel += (_, e) =>
+        _root.PreviewKeyDown += OnKey;
+        _root.PreviewTextInput += (_, e) => _keyText = e.Text;
+        _root.PreviewMouseWheel += (_, e) =>
         {
             if (Keyboard.Modifiers != ModifierKeys.Control) return;
             e.Handled = true;
@@ -370,14 +359,14 @@ public sealed partial class NotesWindow : Window
         Activated += (_, _) => CheckDisk();
         Closing += (_, _) => { LeaveFile(); DropEmptyCreated(null); SavePlace(); };
         // files dragged in open here (before the editor, which would paste them into the text)
-        AllowDrop = true;
-        PreviewDragOver += (_, e) =>
+        _root.AllowDrop = true;
+        _root.PreviewDragOver += (_, e) =>
         {
             if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
             e.Effects = e.Data.GetData(DataFormats.FileDrop) is string[] f && f.Any(File.Exists) ? DragDropEffects.Copy : DragDropEffects.None;
             e.Handled = true;
         };
-        PreviewDrop += (_, e) =>
+        _root.PreviewDrop += (_, e) =>
         {
             if (e.Data.GetData(DataFormats.FileDrop) is not string[] files) return;
             e.Handled = true;
@@ -386,9 +375,12 @@ public sealed partial class NotesWindow : Window
         };
         if (S.NotesSideAway) SetSideAway(true, animate: false);
         SetScale(S.NotesScale, animate: false);
-        Loaded += (_, _) => SyncGlass();
-        IsVisibleChanged += (_, _) => SyncGlass();
-        Closed += (_, _) => { _glass.Close(); if (Current == this) Current = null; };
+        Closed += (_, _) =>
+        {
+            _content?.Dispose();
+            _glassTarget?.Dispose();
+            if (Current == this) Current = null;
+        };
     }
 
     // ---------------------------------------------------------------- open / save
@@ -720,13 +712,10 @@ public sealed partial class NotesWindow : Window
 
     private void OnKey(object sender, KeyEventArgs e)
     {
-        // the last key really pressed (a letter's own time says when its accent key was: ´ then a)
         if (e.Key is not (Key.LeftShift or Key.RightShift or Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt or Key.System or Key.CapsLock or Key.LWin or Key.RWin))
         {
-            _keyAt = e.Timestamp;
+            _keyPressed = true;
             _keyText = e.Key.ToString();
-            _keyQueue = Environment.TickCount - e.Timestamp; // waited before the window saw it
-            _keySeen = System.Diagnostics.Stopwatch.GetTimestamp();
         }
         var mods = Keyboard.Modifiers;
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
@@ -907,9 +896,13 @@ public sealed partial class NotesWindow : Window
     internal Border TestSidePanel => _sidePanel;
     internal bool TestMdButton => _mdBtn.Visibility == Visibility.Visible;
     internal void TestSideAway(bool away) => SetSideAway(away);
-    internal static bool TestQuiet, TestOpaque;
-    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    internal static bool TestQuiet;
     /// <summary>To the bottom of the window stack, not activated (SWP_NOMOVE|NOSIZE|NOACTIVATE).</summary>
+    internal FrameworkElement TestRoot => _root;
+    internal int TestFits;
+    internal void TestContentInWindow() { _content!.RootVisual = null; ShowWindow(_content.Handle, 0); _content = null; _root.Width = _root.Height = double.NaN; _root.HorizontalAlignment = HorizontalAlignment.Stretch; _root.VerticalAlignment = VerticalAlignment.Stretch; Content = _root; }
+    [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr h, int cmd);
+    internal IntPtr TestContentHwnd => _content?.Handle ?? IntPtr.Zero;
     internal void SendBehind() => SetWindowPos(new System.Windows.Interop.WindowInteropHelper(this).Handle, (IntPtr)1, 0, 0, 0, 0, 0x13);
     internal void TestScale(int step) => StepScale(step);
     internal (double scale, string label, double width) TestScaleState => (((ScaleTransform)_grid.LayoutTransform).ScaleX, _scaleText.Text, _grid.ActualWidth);
@@ -1027,35 +1020,22 @@ public sealed partial class NotesWindow : Window
         _scalePop.IsOpen = true;
     }
 
-    /// <summary>perf.log: a key that took long to reach the text (from Windows' own time of the key press), with what was going on.</summary>
+    /// <summary>
+    /// perf.log: a key that took long to reach the text, from Windows' own time of the press as the keyboard hook saw it
+    /// (the time a key message carries is not that: it read 100 ms-1 s for keys that took ~10 ms). Only while a hook runs.
+    /// </summary>
     private void KeyLag()
     {
-        if (_keyAt == 0) return;
-        int ms = Environment.TickCount - _keyAt;
-        _keyAt = 0;
-#if DEBUG
-        // the same key's time as the keyboard hook saw it (Windows' own stamp, before any window): the honest measure
-        int byHook = Environment.TickCount - KeyboardHook.LastDownTime;
-        _hookSum += byHook; _hookKeys++; if (byHook >= 100) _hookSlow++; _keySum += ms; if (ms >= 100) _keySlow++;
-        if (_hookKeys == 40)
-        {
-            (Application.Current.MainWindow as MainWindow)?.PerfWrite($"{DateTime.Now:HH:mm:ss} NOTAS 40 teclas: pelo gancho média {_hookSum / 40} ms ({_hookSlow} acima de 100) | pela janela média {_keySum / 40} ms ({_keySlow} acima de 100)");
-            _hookSum = _hookKeys = _hookSlow = _keySum = _keySlow = 0;
-        }
-#endif
+        if (!_keyPressed) return;
+        _keyPressed = false;
+        if (KeyboardHook.LastDownTime == 0) return;
+        int ms = Environment.TickCount - KeyboardHook.LastDownTime;
         // (over 2 s: a key that changed nothing, then a change from elsewhere, like a toolbar button)
         if (ms < 120 || ms > 2000 || DateTime.Now - _lagLogged < TimeSpan.FromSeconds(2)) return;
         _lagLogged = DateTime.Now;
         (Application.Current.MainWindow as MainWindow)?.PerfWrite(
-            $"{DateTime.Now:HH:mm:ss} NOTAS tecla lenta {ms} ms ('{_keyText}': fila {_keyQueue} ms, tratando {(System.Diagnostics.Stopwatch.GetTimestamp() - _keySeen) * 1000.0 / System.Diagnostics.Stopwatch.Frequency:0} ms)  {Path.GetExtension(_file?.Path)} {(_editor?.Rich != null ? "rico" : "simples")}  " +
-            $"{(WindowState == WindowState.Maximized ? "maximizada" : $"{ActualWidth:0}x{ActualHeight:0}")}  escala {S.NotesScale:0.##}  ativa={IsActive}" +
-#if DEBUG
-            $"\n      apps lendo a janela (acessibilidade): {_readers} pedidos desde a última tecla lenta" +
-            $"\n      até sair da fila do Windows: {(MainWindow.KeyMsgTime == _keyAt ? $"{_keyQueue - (_keySeen - MainWindow.KeyMsgAt) * 1000.0 / System.Diagnostics.Stopwatch.Frequency:0} ms, dali até a janela {(_keySeen - MainWindow.KeyMsgAt) * 1000.0 / System.Diagnostics.Stopwatch.Frequency:0} ms" : "?")}" +
-            $"\n      enquanto esperava: {MainWindow.BusyBetween(_keySeen - (long)(_keyQueue * System.Diagnostics.Stopwatch.Frequency / 1000.0), _keySeen)}" +
-#endif
-            "");
-        _readers = 0;
+            $"{DateTime.Now:HH:mm:ss} NOTAS tecla lenta {ms} ms ('{_keyText}')  {Path.GetExtension(_file?.Path)} {(_editor?.Rich != null ? "rico" : "simples")}  " +
+            $"{(WindowState == WindowState.Maximized ? "maximizada" : $"{ActualWidth:0}x{ActualHeight:0}")}  escala {S.NotesScale:0.##}  ativa={IsActive}");
     }
 
     [StructLayout(LayoutKind.Sequential)] private struct MinMaxInfo { public int RX, RY, MaxW, MaxH, MaxX, MaxY, MinTrackW, MinTrackH, MaxTrackW, MaxTrackH; }
@@ -1161,23 +1141,101 @@ public sealed partial class NotesWindow : Window
 
     // ---------------------------------------------------------------- small pieces
 
-    /// <summary>The glass under the window's rounded card (device pixels), with room around it for its shadow; hidden when minimized.</summary>
-    private void SyncGlass()
+    [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+
+    /// <summary>Dark acrylic behind the whole window (WPF draws see-through over it), round corners, no Windows caption buttons (ours are drawn).</summary>
+    /// <summary>
+    /// The island's own glass (a host backdrop visual, like BackdropWindow) drawn in this window, under a see-through
+    /// child window holding the WPF content: composition visuals cover what WPF draws in the same window but go below
+    /// child windows, and they also cover the caption band Windows paints over a framed window.
+    /// </summary>
+    private void UseGlass(IntPtr hwnd)
     {
-        if (_hwnd == IntPtr.Zero || !IsLoaded) return;
-        if (!IsVisible || WindowState == WindowState.Minimized || _morphing) { _glass.Visible = false; return; }
-        var dpi = VisualTreeHelper.GetDpi(this);
-        // (where the card is drawn, its animation included)
-        var card = _root.TransformToAncestor(this).TransformBounds(new Rect(_root.RenderSize));
-        var at = PointToScreen(card.TopLeft);
-        double w = card.Width * dpi.DpiScaleX, h = card.Height * dpi.DpiScaleY;
-        int m = (int)Math.Ceiling(ShadowReach * dpi.DpiScaleX);
-        bool max = WindowState == WindowState.Maximized;
-        _glass.SetBounds(new Int32Rect((int)Math.Round(at.X) - m, (int)Math.Round(at.Y) - m, (int)Math.Round(w) + 2 * m, (int)Math.Round(h) + 2 * m), _hwnd);
-        _glass.Update(new Rect(m, m, Math.Round(w), Math.Round(h)), max ? 0 : Radius * dpi.DpiScaleX, Rect.Empty, 0, 0);
-        _glass.Visible = true;
-        _glass.KeepBelow(_hwnd);
+        if (HwndSource.FromHwnd(hwnd) is { CompositionTarget: { } target }) target.BackgroundColor = Colors.Transparent;
+        int on = 1, round = 2 /* DWMWCP_ROUND */, none = 1 /* DWMSBT_NONE */;
+        DwmSetWindowAttribute(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, ref on, 4);
+        DwmSetWindowAttribute(hwnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, ref round, 4);
+        DwmSetWindowAttribute(hwnd, 38 /* DWMWA_SYSTEMBACKDROP_TYPE */, ref none, 4);
+        // (WS_SYSMENU off: Windows would draw its own minimize/maximize/close over ours; the min/max boxes keep Win + arrows)
+        SetWindowLongPtr(hwnd, -16 /* GWL_STYLE */, new IntPtr((long)GetWindowLongPtr(hwnd, -16) & ~0x00080000L));
+        Native.UseHostBackdrop(hwnd);
+        try
+        {
+            _glassTarget = CompositionHost.CreateTarget(hwnd, false);
+            var root = CompositionHost.Compositor.CreateContainerVisual();
+            _glassTarget.Root = root;
+            _glassShape = new BackdropShape(root, new System.Numerics.Vector2(1, 1));
+            _glassShape.SetBlurAmount(1);
+            _glassShape.SetTint(Windows.UI.Color.FromArgb(0, 0, 0, 0)); // (the dark veil is the content's own)
+            _glassShape.SetShadow(false, 0);
+        }
+        catch (Exception ex) { App.Log(ex); }
+        // (a see-through child window needs the app manifest's Windows 10 entry)
+        _content = new HwndSource(new HwndSourceParameters("Notchy Notas")
+        {
+            ParentWindow = hwnd, WindowStyle = 0x40000000 | 0x10000000 | 0x04000000 /* WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS */,
+            UsesPerPixelTransparency = true, Width = 1, Height = 1,
+        }) { RootVisual = _root };
+        _content.CompositionTarget.BackgroundColor = Colors.Transparent;
+        _content.AddHook(ContentHit);
+        GetClientRect(hwnd, out var r);
+        FitContent(r.Right, r.Bottom);
     }
+
+    private (int w, int h) _contentSize;
+
+    /// <summary>
+    /// The glass follows the frame at once. The content's window is never shrunk (resizing a see-through window makes
+    /// WPF build its whole surface again: ~15 ms a step); only the content inside is laid out to the new size.
+    /// </summary>
+    private void FitContent(int w, int h)
+    {
+        if (_content?.CompositionTarget == null || w <= 0 || h <= 0) return;
+        _glassShape?.SetHostSize(new System.Numerics.Vector2(w, h));
+        _glassShape?.Set(0, 0, w, h, 0); // (the round corners are the window's)
+        if (w > _contentSize.w || h > _contentSize.h)
+        {
+            // at least the monitor, so dragging an edge doesn't have to grow it
+            var mon = MonitorFromWindow(_hwnd, 2 /* NEAREST */);
+            var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+            GetMonitorInfo(mon, ref info);
+            _contentSize = (Math.Max(w, info.MR - info.ML), Math.Max(h, info.MB - info.MT));
+#if DEBUG
+            TestFits++;
+#endif
+            SetWindowPos(_content.Handle, IntPtr.Zero, 0, 0, _contentSize.w, _contentSize.h, 0x0014 /* SWP_NOZORDER | SWP_NOACTIVATE */);
+        }
+        var toDip = _content.CompositionTarget.TransformFromDevice;
+        _root.Width = w * toDip.M11;
+        _root.Height = h * toDip.M22;
+    }
+
+    /// <summary>The title bar and the edges let the mouse through to the window (drag, resize, double-click), except the buttons.</summary>
+    private IntPtr ContentHit(IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled)
+    {
+        if (msg != 0x0084 /* WM_NCHITTEST */ || _content?.CompositionTarget == null) return IntPtr.Zero;
+        var at = new NativePoint { X = (short)((long)l & 0xFFFF), Y = (short)(((long)l >> 16) & 0xFFFF) };
+        ScreenToClient(h, ref at);
+        var p = _content.CompositionTarget.TransformFromDevice.Transform(new Point(at.X, at.Y));
+        double edge = WindowState == WindowState.Maximized ? 0 : 6;
+        bool onEdge = p.X < edge || p.Y < edge || p.X > _root.ActualWidth - edge || p.Y > _root.ActualHeight - edge;
+        bool onBar = _titleBar.TransformToAncestor(_root).TransformBounds(new Rect(_titleBar.RenderSize)).Contains(p);
+        if (!onEdge && !onBar) return IntPtr.Zero;
+        for (var hit = _root.InputHitTest(p) as DependencyObject; hit != null && !onEdge; hit = hit is Visual ? VisualTreeHelper.GetParent(hit) : LogicalTreeHelper.GetParent(hit))
+            if (hit is IInputElement e && WindowChrome.GetIsHitTestVisibleInChrome(e)) return IntPtr.Zero;
+        handled = true;
+        return new IntPtr(-1); // HTTRANSPARENT
+    }
+
+    private struct NativePoint { public int X, Y; }
+    private struct NativeRect { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] private static extern bool ScreenToClient(IntPtr h, ref NativePoint p);
+    [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr h, out NativeRect r);
+    [DllImport("user32.dll")] private static extern IntPtr SetFocus(IntPtr h);
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static extern IntPtr GetWindowLongPtr(IntPtr h, int i);
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] private static extern IntPtr SetWindowLongPtr(IntPtr h, int i, IntPtr v);
 
     private static SolidColorBrush Frozen(Color c) { var b = new SolidColorBrush(c); b.Freeze(); return b; }
     private static SolidColorBrush W(byte a) => Frozen(Color.FromArgb(a, 255, 255, 255));

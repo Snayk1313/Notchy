@@ -98,9 +98,6 @@ public sealed class NoteCaret : Canvas
     /// <summary>Solid right after it moves, then a soft fade out and in at Windows' blink pace, while it has the keyboard.</summary>
     private void Blink()
     {
-#if DEBUG
-        if (TestNoBlink) { _bar.BeginAnimation(OpacityProperty, null); _bar.Opacity = 1; return; }
-#endif
         double half = Math.Clamp(GetCaretBlinkTime(), 300, 1200);
         var fade = new SineEase { EasingMode = EasingMode.EaseInOut };
         var blink = new DoubleAnimationUsingKeyFrames { RepeatBehavior = RepeatBehavior.Forever };
@@ -142,7 +139,7 @@ public sealed class NoteCaret : Canvas
     [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern uint GetCaretBlinkTime();
 #if DEBUG
     /// <summary>Tests: drawn without the keyboard (they never take the focus from the person using the PC).</summary>
-    internal static bool TestAlwaysOn, TestNoBlink;
+    internal static bool TestAlwaysOn;
     internal (double X, double Y, double H, double Opacity, bool Moving, bool Growing) TestState =>
         (_at.X, _at.Y, _bar.Height, _bar.Opacity, _at.HasAnimatedProperties, _bar.HasAnimatedProperties && _bar.Height != _bar.GetAnimationBaseValue(HeightProperty) as double?);
 #endif
