@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Windows.Media;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 
 namespace Notchy;
 
@@ -9,42 +11,17 @@ public enum Sfx { Expand, Collapse, Click, Toggle, Done, Attention, FocusEnd, Li
 
 /// <summary>
 /// Soft, short UI sounds synthesized at startup (no third-party audio files).
-/// Each sound is rendered once to a small WAV in %LOCALAPPDATA%\Notchy\sfx and played with WPF's MediaPlayer
-/// (so sounds can overlap and have their own volume).
+/// Each one opens the output Windows uses at that moment, plays and closes it: nothing is kept open between sounds, so a
+/// headset turned off and on, or the PC sleeping, can't leave them silent until Notchy restarts (WPF's MediaPlayer could).
 /// </summary>
 public static class SoundService
 {
-    private const int Rate = 44100;
-    private static readonly Dictionary<Sfx, MediaPlayer> Players = new();
+    private const int Rate = 48000; // (what Windows mixes at: no conversion on the way)
+    private static readonly Lazy<Dictionary<Sfx, float[]>> Sounds = new(() => Enum.GetValues<Sfx>().ToDictionary(x => x, Render));
     private static readonly Dictionary<Sfx, DateTime> LastPlayed = new();
-    private static bool _ready;
-
-    private static void EnsureReady()
-    {
-        if (_ready) return;
-        _ready = true;
-        string dir = Path.Combine(AppSettings.Folder, "sfx");
-        try
-        {
-            Directory.CreateDirectory(dir);
-            foreach (Sfx s in Enum.GetValues(typeof(Sfx)))
-            {
-                string file = Path.Combine(dir, s == Sfx.Alarm ? $"{s}_v3.wav" : $"{s}_v2.wav"); // (v3: the louder alarm)
-                if (!File.Exists(file)) File.WriteAllBytes(file, ToWav(Render(s)));
-                var p = new MediaPlayer();
-                p.Open(new Uri(file));
-                p.Volume = 0; // warm-up
-                Players[s] = p;
-            }
-        }
-        catch (Exception ex)
-        {
-            App.Log(ex);
-        }
-    }
 
     /// <summary>Call once at startup so the first sound has no delay.</summary>
-    public static void Warmup() => EnsureReady();
+    public static void Warmup() => Task.Run(() => Sounds.Value);
 
     /// <summary>True while you focus with "Não perturbe" on: no notification or Claude sounds (UI sounds still play).</summary>
     public static bool Hushed { get; set; }
@@ -79,19 +56,92 @@ public static class SoundService
 
     private static void PlayNow(Sfx sfx)
     {
-        EnsureReady();
-        if (!Players.TryGetValue(sfx, out var p)) return;
-
         // Don't machine-gun the same sound.
         var now = DateTime.UtcNow;
         if (LastPlayed.TryGetValue(sfx, out var last) && (now - last).TotalMilliseconds < 60) return;
         LastPlayed[sfx] = now;
 
         double vol = (sfx == Sfx.Alarm ? AppSettings.Current.AlarmVolume : AppSettings.Current.SoundVolume) / 100.0;
-        p.Volume = Math.Clamp(vol * vol * 1.0, 0, 1); // perceptual curve
-        p.Position = TimeSpan.Zero;
-        p.Play();
+        vol = Math.Clamp(vol * vol, 0, 1); // perceptual curve
+        _ = Task.Run(() => OutputAsync(sfx.ToString(), WithLead(Sounds.Value[sfx], vol))); // (opening the output can take a while: never on the UI thread)
     }
+
+    /// <summary>
+    /// The sound at its volume, with silence first: Windows sometimes drops the first 10 ms of an output just opened (it began
+    /// mid-wave, with a crackle). In floats, not 16 bits: at a low volume the rounding was a faint hiss.
+    /// </summary>
+    private static float[] WithLead(float[] sound, double volume)
+    {
+        int lead = Rate * 30 / 1000;
+        var pcm = new float[lead + sound.Length + lead];
+        for (int i = 0; i < sound.Length; i++) pcm[lead + i] = (float)(Math.Clamp(sound[i], -1f, 1f) * volume);
+        return pcm;
+    }
+
+    /// <summary>Plays <paramref name="pcm"/> on the output of the moment; several can be playing at once.</summary>
+    private static async Task OutputAsync(string name, float[] pcm)
+    {
+        IntPtr wave = IntPtr.Zero, data = IntPtr.Zero, header = IntPtr.Zero;
+        try
+        {
+            var format = new WaveFormat { Tag = 3 /* float */, Channels = 1, Rate = Rate, BytesPerSecond = Rate * 4, Align = 4, Bits = 32 };
+            int error = waveOutOpen(out wave, -1 /* the default output */, ref format, IntPtr.Zero, IntPtr.Zero, 0);
+            if (error != 0)
+            {
+                wave = IntPtr.Zero;
+                App.Log(new IOException($"waveOutOpen {name}: {error}"));
+                return;
+            }
+            data = Marshal.AllocHGlobal(pcm.Length * 4);
+            Marshal.Copy(pcm, 0, data, pcm.Length);
+            int size = Marshal.SizeOf<WaveHeader>();
+            header = Marshal.AllocHGlobal(size);
+            Marshal.StructureToPtr(new WaveHeader { Data = data, Length = pcm.Length * 4 }, header, false);
+            error = waveOutPrepareHeader(wave, header, size);
+            if (error == 0) error = waveOutWrite(wave, header, size);
+            if (error != 0)
+            {
+                App.Log(new IOException($"waveOutWrite {name}: {error}"));
+                return;
+            }
+            // until it's done, or well past its end when the output went away meanwhile
+            var limit = DateTime.UtcNow.AddSeconds(pcm.Length / (double)Rate + 2);
+            while ((Marshal.PtrToStructure<WaveHeader>(header).Flags & 1 /* WHDR_DONE */) == 0 && DateTime.UtcNow < limit) await Task.Delay(50);
+        }
+        catch (Exception ex)
+        {
+            App.Log(ex);
+        }
+        finally
+        {
+            bool free = true;
+            if (wave != IntPtr.Zero)
+            {
+                waveOutReset(wave);
+                // (memory Windows still holds is left alone: a few KB lost, never a crash)
+                if (header != IntPtr.Zero) free = waveOutUnprepareHeader(wave, header, Marshal.SizeOf<WaveHeader>()) == 0;
+                waveOutClose(wave);
+            }
+            if (free)
+            {
+                Marshal.FreeHGlobal(header);
+                Marshal.FreeHGlobal(data);
+            }
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential, Pack = 1)]
+    private struct WaveFormat { public short Tag, Channels; public int Rate, BytesPerSecond; public short Align, Bits, Extra; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WaveHeader { public IntPtr Data; public int Length, Recorded; public IntPtr User; public int Flags, Loops; public IntPtr Next, Reserved; }
+
+    [DllImport("winmm.dll")] private static extern int waveOutOpen(out IntPtr wave, int device, ref WaveFormat format, IntPtr callback, IntPtr instance, int flags);
+    [DllImport("winmm.dll")] private static extern int waveOutPrepareHeader(IntPtr wave, IntPtr header, int size);
+    [DllImport("winmm.dll")] private static extern int waveOutWrite(IntPtr wave, IntPtr header, int size);
+    [DllImport("winmm.dll")] private static extern int waveOutReset(IntPtr wave);
+    [DllImport("winmm.dll")] private static extern int waveOutUnprepareHeader(IntPtr wave, IntPtr header, int size);
+    [DllImport("winmm.dll")] private static extern int waveOutClose(IntPtr wave);
 
     // ------------------------------------------------------------------ synthesis
 
@@ -262,37 +312,13 @@ public static class SoundService
         {
             double t = (double)i / Rate;
             double env = Math.Min(1, i / attack) * Math.Exp(-t / decay);
-            // fade the tail to zero to avoid clicks
-            double tail = Math.Min(1, (n - i) / (0.01 * Rate));
+            // the last third eases down to zero (a short fade from a note still sounding was heard as a tick)
+            double tail = 0.5 - 0.5 * Math.Cos(Math.PI * Math.Min(1, (n - i) / (n / 3.0)));
             double w = 2 * Math.PI * freq * t;
             double v = Math.Sin(w);
             if (harmonics) v += 0.18 * Math.Sin(2 * w) * Math.Exp(-t / (decay * 0.6));
             if (bell) v += 0.22 * Math.Sin(2.76 * w) * Math.Exp(-t / (decay * 0.35)) + 0.08 * Math.Sin(5.4 * w) * Math.Exp(-t / (decay * 0.2));
             buf[s0 + i] += (float)(v * env * tail * amp);
         }
-    }
-
-    private static byte[] ToWav(float[] samples)
-    {
-        using var ms = new MemoryStream();
-        using var w = new BinaryWriter(ms);
-        int dataLen = samples.Length * 2;
-        w.Write("RIFF"u8.ToArray());
-        w.Write(36 + dataLen);
-        w.Write("WAVE"u8.ToArray());
-        w.Write("fmt "u8.ToArray());
-        w.Write(16);
-        w.Write((short)1);       // PCM
-        w.Write((short)1);       // mono
-        w.Write(Rate);
-        w.Write(Rate * 2);
-        w.Write((short)2);
-        w.Write((short)16);
-        w.Write("data"u8.ToArray());
-        w.Write(dataLen);
-        foreach (var f in samples)
-            w.Write((short)(Math.Clamp(f, -1f, 1f) * short.MaxValue));
-        w.Flush();
-        return ms.ToArray();
     }
 }
