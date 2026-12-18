@@ -19,20 +19,25 @@ internal static class NotesMenu
     private static Brush Frozen(Color c) { var b = new SolidColorBrush(c); b.Freeze(); return b; }
 
     /// <summary>The panel: <paramref name="plain"/> is the right-click menu's neutral edge, otherwise the fuchsia one.</summary>
-    public static Border Panel(UIElement child, bool plain = false) => new()
+    public static Border Panel(UIElement child, bool plain = false, Color? edge = null) => new()
     {
         Background = Frozen(plain ? Color.FromArgb(0xF2, 0x1A, 0x1A, 0x1E) : Color.FromArgb(0xF0, 0x1C, 0x1A, 0x22)),
-        BorderBrush = Frozen(plain ? Color.FromArgb(0x2A, 255, 255, 255) : Color.FromArgb(0x40, Accent.R, Accent.G, Accent.B)),
+        BorderBrush = Frozen(plain ? Color.FromArgb(0x2A, 255, 255, 255) : Color.FromArgb(0x40, (edge ?? Accent).R, (edge ?? Accent).G, (edge ?? Accent).B)),
         BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(plain ? 14 : 12), Padding = new Thickness(plain ? 6 : 5),
         Child = child, Margin = new Thickness(12, 6, 12, 16), // (room for the shadow inside the popup)
         Effect = new DropShadowEffect { BlurRadius = 22, ShadowDepth = 5, Direction = 270, Opacity = 0.45, Color = Colors.Black },
         RenderTransformOrigin = new Point(0, 0),
     };
 
-    /// <summary>A row: icon (a Segoe glyph, or text such as "1."), name, keys on the right; <paramref name="on"/>: the one in use.</summary>
-    public static Border Item(string icon, string text, string? keys, Action click, bool on = false, bool tint = true)
+    /// <summary>
+    /// A row: icon (a Segoe glyph, or text such as "1."), name, keys on the right; <paramref name="on"/>: the one in use;
+    /// <paramref name="accent"/>: another tint than the notes' fuchsia (Claude's orange).
+    /// </summary>
+    public static Border Item(string icon, string text, string? keys, Action click, bool on = false, bool tint = true, Color? accent = null)
     {
-        var mark = new TextBlock { Text = icon, Width = 24, FontSize = icon.Length == 1 && icon[0] >= 0xE000 ? 12 : 12.5, Foreground = on ? AccentBrush : Soft, VerticalAlignment = VerticalAlignment.Center };
+        var lit = accent is { } ac ? Frozen(ac) : AccentBrush;
+        var tone = accent ?? Accent;
+        var mark = new TextBlock { Text = icon, Width = 24, FontSize = icon.Length == 1 && icon[0] >= 0xE000 ? 12 : 12.5, Foreground = on ? lit : Soft, VerticalAlignment = VerticalAlignment.Center };
         if (icon.Length == 1 && icon[0] >= 0xE000) mark.SetResourceReference(TextBlock.FontFamilyProperty, "IconFont");
         else mark.FontWeight = FontWeights.SemiBold;
         var name = new TextBlock { Text = text, FontSize = 12.5, Foreground = on ? Pink : Ink, FontWeight = on ? FontWeights.SemiBold : FontWeights.Normal, VerticalAlignment = VerticalAlignment.Center };
@@ -48,11 +53,11 @@ internal static class NotesMenu
         row.Children.Add(name);
         var back = new SolidColorBrush(Colors.Transparent);
         var item = new Border { CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 7, 12, 7), Background = back, Child = row, Cursor = System.Windows.Input.Cursors.Hand };
-        var hover = tint ? Color.FromArgb(0x26, Accent.R, Accent.G, Accent.B) : Color.FromArgb(0x20, 255, 255, 255);
+        var hover = tint ? Color.FromArgb(0x26, tone.R, tone.G, tone.B) : Color.FromArgb(0x20, 255, 255, 255);
         item.MouseEnter += (_, _) =>
         {
             back.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(hover, TimeSpan.FromMilliseconds(110)));
-            if (tint) mark.Foreground = AccentBrush;
+            if (tint) mark.Foreground = lit;
         };
         item.MouseLeave += (_, _) =>
         {

@@ -2641,6 +2641,12 @@ public partial class MainWindow : Window
             Application.Current.Shutdown();
             return;
         }
+        if (Environment.GetEnvironmentVariable("NOTCHY_NOTESCLAUDETEST") == "1")
+        {
+            await NotesClaudeTestAsync(folder);
+            Application.Current.Shutdown();
+            return;
+        }
         if (Environment.GetEnvironmentVariable("NOTCHY_NOTESTEXTTEST") == "1")
         {
             await NotesTextTestAsync(folder);

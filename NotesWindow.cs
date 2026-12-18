@@ -63,6 +63,7 @@ public sealed partial class NotesWindow : Window
     private readonly DispatcherTimer _countTimer = new() { Interval = TimeSpan.FromMilliseconds(400) };
 
     private NoteEditor? _editor;
+    private Grid? _page;
     private NoteFile? _file;
     private bool _dirty, _failed, _wrap = true;
     private double _zoom = 1;
@@ -243,7 +244,7 @@ public sealed partial class NotesWindow : Window
         var doc = _doc = new Border { Margin = new Thickness(0, 0, 12, 12), Background = Veil, BorderBrush = Line, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(16) };
         Grid.SetColumn(doc, 1);
         main.Children.Add(doc);
-        var page = new Grid();
+        var page = _page = new Grid();
         foreach (var h in new[] { GridLength.Auto, GridLength.Auto, GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto })
             page.RowDefinitions.Add(new RowDefinition { Height = h });
         doc.Child = page;
@@ -256,7 +257,8 @@ public sealed partial class NotesWindow : Window
         _pinBtn = Btn("", null, "", TogglePin);
         ((StackPanel)_pinBtn.Child).Children.Add(_pinText);
         var openBtn = Btn("", null, Loc.T("notes.open") + " (Ctrl+O)", OpenDialog);
-        foreach (var b in new[] { _deleteBtn, _pinBtn, openBtn }) { DockPanel.SetDock(b, Dock.Right); tools.Children.Add(b); }
+        _claudeBtn = ClaudeButton();
+        foreach (var b in new[] { _deleteBtn, _pinBtn, openBtn, _claudeBtn }) { DockPanel.SetDock(b, Dock.Right); tools.Children.Add(b); }
         _format = new StackPanel { Orientation = Orientation.Horizontal };
         _format.Children.Add(_boldBtn = Btn("", null, Loc.T("notes.bold") + " (Ctrl+B)", () => _editor?.ToggleBold()));
         _format.Children.Add(_italicBtn = Btn("", null, Loc.T("notes.italic") + " (Ctrl+I)", () => _editor?.ToggleItalic()));
@@ -487,6 +489,8 @@ public sealed partial class NotesWindow : Window
         _format.Visibility = file.IsMarkdown && !file.ReadOnly ? Visibility.Visible : Visibility.Collapsed;
         _wrapBtn.Visibility = file.IsMarkdown || huge ? Visibility.Collapsed : Visibility.Visible;
         _mdBtn.Visibility = file.IsMarkdown || file.ReadOnly ? Visibility.Collapsed : Visibility.Visible;
+        _claudeBtn!.Visibility = file.ReadOnly || huge ? Visibility.Collapsed : Visibility.Visible;
+        CloseClaude(); // (its answer was about the other note)
         NotesMotion.Enter(_body, dir, 22);
         Title = $"{TitleOf(file)} - {Loc.T("notes.window")}";
         UpdateMeta();
@@ -785,8 +789,10 @@ public sealed partial class NotesWindow : Window
         var mods = Keyboard.Modifiers;
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
         bool ctrl = mods == ModifierKeys.Control, ctrlShift = mods == (ModifierKeys.Control | ModifierKeys.Shift);
+        if (key == Key.Escape && mods == ModifierKeys.None && ClaudeOpen) { e.Handled = true; CloseClaude(); return; }
         Action? act = (ctrl, ctrlShift, key) switch
         {
+            (true, _, Key.J) => ShowClaudeMenu,
             (true, _, Key.N) => NewNote,
             (true, _, Key.O) => OpenDialog,
             (true, _, Key.S) => Save,

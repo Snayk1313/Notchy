@@ -1831,5 +1831,152 @@ public partial class MainWindow
         File.AppendAllText(log, (fails == 0 ? "TUDO OK" : $"{fails} FALHA(S)") + Environment.NewLine);
         w.Close();
     }
+
+    /// <summary>
+    /// Claude in the notes window (NOTCHY_NOTESCLAUDETEST, quick, ~15 s; a pretend Claude answers): the menu, the card while
+    /// it writes and when done, Inserir abaixo / Substituir (whole lines and a few words), Ctrl+Z, an empty note, a .txt.
+    /// </summary>
+    private async Task NotesClaudeTestAsync(string folder)
+    {
+        NotesWindow.TestQuiet = true;
+        string log = Path.Combine(folder, "notasclaude.txt");
+        File.WriteAllText(log, "");
+        int fails = 0;
+        void Check(string what, bool ok, string got = "")
+        {
+            if (!ok) fails++;
+            File.AppendAllText(log, $"{(ok ? "ok  " : "ERRO")} {what}{(got.Length > 0 ? ": " + got.Replace("\n", "⏎") : "")}" + Environment.NewLine);
+        }
+        _notesDontCommit = true;
+        NotesWindow.DontCommit = true;
+        string dir = Path.Combine(folder, "notas");
+        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        Directory.CreateDirectory(dir);
+        NotesStore.Folder = dir;
+        NoteDrafts.Folder = Path.Combine(folder, "rascunhos");
+        Directory.CreateDirectory(NoteDrafts.Folder);
+        const string Note = "# Reunião\nfalamos sobre o lançamento, precisa revisar o site até sexta, a Ana vai cuidar das fotos\no evento fica pro dia 12";
+        string file = Path.Combine(dir, "Reunião.md");
+        File.WriteAllText(file, Note);
+        S.NotesPinned = new(); S.NotesRecent = new(); S.NotesWindow = "";
+        string answer = "- [ ] Revisar o site (até sexta)\n- [ ] Fotos — Ana";
+        FakeRunner? fake = null;
+        NotesWindow.TestRunner = () => fake = new FakeRunner(answer);
+        await Task.Delay(1200);
+        var w = NotesWindow.Open(file);
+        w.Left = 200; w.Top = 150; w.Width = 900; w.Height = 620;
+        await Task.Delay(1400);
+        var ed = w.TestEditor!;
+        var rich = ed.Rich!;
+        System.Windows.Documents.Paragraph Line(int i) => (System.Windows.Documents.Paragraph)rich.Document.Blocks.ElementAt(i);
+        void Render(FrameworkElement root, string name)
+        {
+            int pw = (int)root.ActualWidth, ph = (int)root.ActualHeight;
+            if (pw <= 0 || ph <= 0) return;
+            var dv = new DrawingVisual();
+            using (var dc = dv.RenderOpen())
+            {
+                dc.DrawRectangle(new SolidColorBrush(Color.FromRgb(0x1E, 0x18, 0x2C)), null, new Rect(0, 0, pw, ph));
+                dc.DrawRectangle(new VisualBrush(root), null, new Rect(0, 0, pw, ph));
+            }
+            var bmp = new System.Windows.Media.Imaging.RenderTargetBitmap(pw, ph, 96, 96, PixelFormats.Pbgra32);
+            bmp.Render(dv);
+            var png = new System.Windows.Media.Imaging.PngBitmapEncoder();
+            png.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bmp));
+            using var f = File.Create(Path.Combine(folder, name + ".png"));
+            png.Save(f);
+        }
+        void Shot(string name) => Render(w.TestRoot, name);
+        Shot("nc0_botao");
+
+        w.TestClaudeMenu();
+        await Task.Delay(400);
+        Check("menu do Claude abre", w.TestClaudeMenuPanel != null);
+        if (w.TestClaudeMenuPanel is { } menu) Render(menu, "nc1_menu");
+        w.TestCloseClaudeMenu();
+
+        // the whole note: written little by little, then done
+        w.TestClaude(Loc.T("notes.ai.p.tasks"));
+        await Task.Delay(90);
+        Check("cartão escrevendo", w.TestClaudeOpen && w.TestClaudeState == Loc.T("notes.ai.writing"), w.TestClaudeState);
+        Shot("nc2_escrevendo");
+        await Task.Delay(700);
+        Check("cartão pronto", w.TestClaudeState == Loc.T("notes.ai.done"), w.TestClaudeState);
+        Check("pediu com a nota inteira", fake!.Prompt.Contains("a Ana vai cuidar das fotos") && fake.Prompt.Contains("# Reunião"), fake.Prompt);
+        Shot("nc3_pronto");
+
+        w.TestClaudeApply(false);
+        await Task.Delay(250);
+        Check("inserir abaixo", ed.Text == Note + "\n" + answer, ed.Text);
+        Check("e fecha o cartão", !w.TestClaudeOpen);
+        Shot("nc4_inserido");
+        await Task.Delay(900);
+        System.Windows.Input.ApplicationCommands.Undo.Execute(null, rich);
+        await Task.Delay(250);
+        Check("Ctrl+Z tira tudo de uma vez", ed.Text == Note, ed.Text);
+
+        // the selected line, replaced
+        rich.Selection.Select(Line(1).ContentStart, Line(1).ContentEnd);
+        w.TestClaude(Loc.T("notes.ai.p.tasks"));
+        await Task.Delay(800);
+        Check("pediu só com o trecho", fake.Prompt.Contains("a Ana vai cuidar das fotos") && !fake.Prompt.Contains("Reunião"), fake.Prompt);
+        w.TestClaudeApply(true);
+        await Task.Delay(250);
+        Check("substituir a linha selecionada", ed.Text == "# Reunião\n" + answer + "\no evento fica pro dia 12", ed.Text);
+        Shot("nc5_substituido");
+        System.Windows.Input.ApplicationCommands.Undo.Execute(null, rich);
+        await Task.Delay(250);
+        Check("e o Ctrl+Z volta", ed.Text == Note, ed.Text);
+
+        // a few words rewritten: just those words
+        answer = "precisamos revisar o site";
+        int at = new System.Windows.Documents.TextRange(Line(1).ContentStart, Line(1).ContentEnd).Text.IndexOf("precisa revisar o site");
+        var run = (System.Windows.Documents.Run)Line(1).Inlines.FirstInline;
+        rich.Selection.Select(run.ContentStart.GetPositionAtOffset(at)!, run.ContentStart.GetPositionAtOffset(at + "precisa revisar o site".Length)!);
+        w.TestClaude(Loc.T("notes.ai.p.improve"));
+        await Task.Delay(800);
+        w.TestClaudeApply(true);
+        await Task.Delay(250);
+        Check("substituir só as palavras", ed.Text == Note.Replace("precisa revisar o site", "precisamos revisar o site"), ed.Text);
+        System.Windows.Input.ApplicationCommands.Undo.Execute(null, rich);
+        await Task.Delay(250);
+
+        // Esc / Descartar
+        w.TestClaude(Loc.T("notes.ai.p.summary"));
+        await Task.Delay(60);
+        w.TestCloseClaude();
+        await Task.Delay(300);
+        Check("descartar fecha e não mexe na nota", !w.TestClaudeOpen && ed.Text == Note, ed.Text);
+        w.TestClaude(Loc.T("notes.ai.p.summary"));
+        await Task.Delay(30);
+        w.TestCloseClaude();
+        w.TestClaude(Loc.T("notes.ai.p.summary"));
+        await Task.Delay(800);
+        Check("reabrir enquanto ele some", w.TestClaudeOpen && w.TestClaudeState == Loc.T("notes.ai.done"), w.TestClaudeState);
+        w.TestCloseClaude();
+        await Task.Delay(300);
+
+        // an empty note
+        ed.Text = "";
+        await Task.Delay(200);
+        w.TestClaude(Loc.T("notes.ai.p.summary"));
+        await Task.Delay(200);
+        Check("nota vazia avisa", w.TestClaudeState == Loc.T("notes.ai.failed"), w.TestClaudeState);
+        Shot("nc6_vazia");
+        w.TestCloseClaude();
+
+        // a .txt: plain lines below the selected one
+        var plain = new NoteEditor(false, Colors.White) { Text = "a\nb" };
+        plain.Plain!.Select(0, 1);
+        plain.PutMarkdown("x\ny", false, NotesWindow.ClaudeOrange);
+        Check(".txt: inserir abaixo", plain.Text == "a\nx\ny\nb", plain.Text);
+        plain.Plain.SelectAll();
+        plain.PutMarkdown("z", true, NotesWindow.ClaudeOrange);
+        Check(".txt: substituir", plain.Text == "z", plain.Text);
+
+        NotesWindow.TestRunner = null;
+        File.AppendAllText(log, (fails == 0 ? "TUDO OK" : $"{fails} FALHA(S)") + Environment.NewLine);
+        w.Close();
+    }
 }
 #endif

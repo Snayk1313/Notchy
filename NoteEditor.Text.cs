@@ -479,12 +479,12 @@ public sealed partial class NoteEditor
     }
 
     /// <summary>A soft accent behind the text from <paramref name="from"/> to <paramref name="to"/>, fading out.</summary>
-    private void Glow(TextPointer from, TextPointer to)
+    private void Glow(TextPointer from, TextPointer to, Color? color = null)
     {
         _rich!.UpdateLayout();
         var boxes = Boxes(from, to);
         if (boxes.Count == 0) { var c = from.GetCharacterRect(LogicalDirection.Forward); boxes.Add(new Rect(c.Left, c.Top, 28, c.Height)); }
-        Glow(boxes);
+        Glow(boxes, color);
     }
 
     /// <summary>The letters' boxes from <paramref name="from"/> to <paramref name="to"/>, in the text box's own place.</summary>
@@ -586,11 +586,11 @@ public sealed partial class NoteEditor
         }
     }
 
-    private void Glow(List<Rect> boxes)
+    private void Glow(List<Rect> boxes, Color? color = null)
     {
         // letters side by side on one line are one glow
         var lines = ByLine(boxes);
-        var c = ((SolidColorBrush)_accent).Color;
+        var c = color ?? ((SolidColorBrush)_accent).Color;
         foreach (var r in lines)
         {
             var glow = new Border { Width = r.Width + 4, Height = r.Height + 2, CornerRadius = new CornerRadius(4), Background = Frozen(Color.FromArgb(0x60, c.R, c.G, c.B)), IsHitTestVisible = false };
