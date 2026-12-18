@@ -169,7 +169,7 @@ public sealed partial class NoteEditor : Border
         box.Language = System.Windows.Markup.XmlLanguage.GetLanguage(Loc.Language == "en" ? "en-US" : "pt-BR");
         box.ContextMenu = new ContextMenu();
         box.ContextMenuOpening += OnMenu;
-        UseSpell(AppSettings.Current.NotesSpell);
+        SpellLater();
         PreviewKeyDown += OnTextKey;
         AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, _) => { if (_markQuery.Length > 0) DrawMarks(); }));
     }

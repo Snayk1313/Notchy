@@ -397,6 +397,19 @@ public partial class MainWindow
         await ShotAsync(folder, "nw7_nova", 200, w.TestRoot);
         w.TestZoom(1);
 
+        // a picture dropped in doesn't open as text; a recent file comes out of the list with its X
+        string png = Path.Combine(outside, "foto.png");
+        File.WriteAllBytes(png, new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D, 0x49, 0x48, 0x44, 0x52 });
+        w.OpenFile(png);
+        await Task.Delay(300);
+        Check("imagem não abre como texto", w.TestFile?.Path != png && w.TestBar == Loc.F("notes.nottext", "foto.png") && !S.NotesRecent.Contains(png), w.TestBar ?? "sem aviso");
+        await ShotAsync(folder, "nw9_imagem", 200, w.TestRoot);
+        w.OpenFile(txt);
+        await Task.Delay(200);
+        w.TestForget(txt);
+        await Task.Delay(300);
+        Check("tirar dos recentes fecha e some da lista", w.TestFile?.Path != txt && !S.NotesRecent.Any(p => string.Equals(p, txt, StringComparison.OrdinalIgnoreCase)), w.TestFile?.Path ?? "nada");
+
         // a new note left empty goes away
         w.TestNew();
         string empty = w.TestFile!.Path;
@@ -416,6 +429,166 @@ public partial class MainWindow
         Check("abrir na janela pela ilha", NotesWindow.Current?.TestFile?.Path == mercado, NotesWindow.Current?.TestFile?.Path ?? "nada");
         NotesWindow.Current?.Close();
         File.AppendAllText(log, fails == 0 ? "TUDO OK" + Environment.NewLine : $"{fails} ERRO(S)" + Environment.NewLine);
+    }
+
+    /// <summary>
+    /// How long the notes hold the screen (NOTCHY_NOTESPERFTEST, ~1 min): the island's Notes tab the first time, then
+    /// switching between two long .md notes in the window, the speller off, on, and on without the own dictionary.
+    /// A timer every 10 ms tells the longest gap (the screen frozen). Settings never saved.
+    /// </summary>
+    private async Task NotesPerfTestAsync(string folder)
+    {
+        string log = Path.Combine(folder, "notasperf.txt");
+        File.WriteAllText(log, "");
+        void Log(string t) => File.AppendAllText(log, t + Environment.NewLine);
+        _notesDontCommit = true;
+        NotesWindow.DontCommit = true;
+        string dir = Path.Combine(folder, "notas");
+        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        Directory.CreateDirectory(dir);
+        NotesStore.Folder = dir;
+        NoteDrafts.Folder = Path.Combine(folder, "rascunhos");
+        var words = "casa rapido projeto ideia janela teclado música notas lista tarefa amanhã reunião".Split(' ');
+        string Long(int seed)
+        {
+            var r = new Random(seed);
+            var sb = new System.Text.StringBuilder();
+            for (int l = 0; l < 160; l++)
+            {
+                string line = string.Join(" ", Enumerable.Range(0, 12).Select(_ => words[r.Next(words.Length)]));
+                sb.Append(l % 20 == 0 ? "## " + line : l % 3 == 0 ? "- [ ] " + line : l % 3 == 1 ? "- **" + line + "**" : line).Append('\n');
+            }
+            return sb.ToString();
+        }
+        string a = Path.Combine(dir, "Longa A.md"), b = Path.Combine(dir, "Longa B.md");
+        File.WriteAllText(a, Long(1));
+        File.WriteAllText(b, Long(2));
+        File.SetLastWriteTime(a, DateTime.Now.AddDays(-1));
+        File.SetLastWriteTime(b, DateTime.Now.AddDays(-1));
+        string c = Path.Combine(dir, "Curta.md"), d = Path.Combine(dir, "Curta 2.md");
+        File.WriteAllText(c, "Uma nota **curta** com erro: tsete.\n- [ ] tarefa");
+        File.WriteAllText(d, "Outra nota curta.\n## Título");
+        S.NotesPinned = new();
+        S.NotesRecent = new();
+        await _notesWarm;
+
+        double worst = 0;
+        var last = System.Diagnostics.Stopwatch.StartNew();
+        var probe = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Normal) { Interval = TimeSpan.FromMilliseconds(10) };
+        probe.Tick += (_, _) => { worst = Math.Max(worst, last.Elapsed.TotalMilliseconds); last.Restart(); };
+        probe.Start();
+        async Task<string> Watch(Action act, int ms)
+        {
+            await Task.Delay(100);
+            worst = 0; last.Restart();
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            act();
+            double call = sw.Elapsed.TotalMilliseconds;
+            await Task.Delay(ms);
+            return $"chamada {call:0} ms, pior parada {Math.Max(worst, call):0} ms";
+        }
+
+        S.NotesSpell = true;
+        _forcedState = IslandState.Expanded;
+        UpdateState();
+        await Task.Delay(1000);
+        {
+            var gaps = new System.Collections.Generic.List<double>();
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            double prev = 0;
+            EventHandler tick = (_, _) => { double now = clock.Elapsed.TotalMilliseconds; gaps.Add(now - prev); prev = now; };
+            CompositionTarget.Rendering += tick;
+            Log("aba Notas na ilha (1ª vez): " + await Watch(() => { prev = clock.Elapsed.TotalMilliseconds; SelectTab(Tab.Notes, true); }, 600));
+            CompositionTarget.Rendering -= tick;
+            var g = gaps.Where(x => x > 0).ToList();
+            Log($"   quadros na abertura da aba: {g.Count(x => x < 500)} em ~600 ms, maior intervalo {(g.Count > 0 ? g.Max() : 0):0} ms, acima de 25 ms: {g.Count(x => x > 25)}");
+            await Task.Delay(1500);
+        }
+        Log("aba Notas na ilha (outra nota curta): " + await Watch(() => OpenNote(d), 2500));
+        Log("aba Notas na ilha (nota longa): " + await Watch(() => OpenNote(b), 2500));
+        SelectTab(Tab.Music, false);
+        _forcedState = null;
+        UpdateState();
+
+        var w = NotesWindow.Open();
+        await Task.Delay(1500);
+        foreach (var (name, spell) in new[] { ("corretor desligado", false), ("corretor ligado", true) })
+        {
+            S.NotesSpell = spell;
+            for (int i = 0; i < 3; i++) Log($"{name}, curtas, troca {i + 1}: " + await Watch(() => w.OpenFile(i % 2 == 0 ? c : d), 2500));
+            for (int i = 0; i < 3; i++)
+            {
+                Log($"{name}, troca {i + 1}: " + await Watch(() => w.OpenFile(i % 2 == 0 ? a : b), 2500));
+            }
+        }
+        // copies of the user's own pinned notes (read only; NOTCHY_PERFNOTES = their paths, separated by |)
+        if (Environment.GetEnvironmentVariable("NOTCHY_PERFNOTES") is { Length: > 0 } real)
+        {
+            var copies = real.Split('|').Select((src, n) => { string to = Path.Combine(dir, $"Real {n}.md"); File.Copy(src, to, true); return to; }).ToList();
+            foreach (var spell in new[] { true, false })
+            {
+                S.NotesSpell = spell;
+                for (int i = 0; i < 6; i++)
+                {
+                    await Task.Delay(700);
+                    var gaps = new System.Collections.Generic.List<double>();
+                    var clock = System.Diagnostics.Stopwatch.StartNew();
+                    double prev = 0;
+                    EventHandler tick = (_, _) => { double now = clock.Elapsed.TotalMilliseconds; gaps.Add(now - prev); prev = now; };
+                    CompositionTarget.Rendering += tick;
+                    prev = clock.Elapsed.TotalMilliseconds;
+                    w.OpenFile(copies[i % copies.Count]);
+                    double call = clock.Elapsed.TotalMilliseconds - prev;
+                    var lay = System.Diagnostics.Stopwatch.StartNew();
+                    w.UpdateLayout();
+                    double layout = lay.Elapsed.TotalMilliseconds;
+                    await Task.Delay(450);
+                    CompositionTarget.Rendering -= tick;
+                    Log($"notas reais, corretor {(spell ? "ligado" : "desligado")}: chamada {call:0} ms, layout depois {layout:0} ms, {gaps.Count} quadros, maior {gaps.Max():0} ms, intervalos: {string.Join(" ", gaps.Take(6).Select(g => g.ToString("0")))}");
+                }
+            }
+        }
+
+        // the switch's slide: frames drawn in its 320 ms (165 Hz screen: ~50 when smooth) and the longest gap between two
+        foreach (var spell in new[] { false, true })
+        {
+            S.NotesSpell = spell;
+            for (int i = 0; i < 4; i++)
+            {
+                await Task.Delay(800);
+                var gaps = new System.Collections.Generic.List<double>();
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                double prev = 0;
+                EventHandler tick = (_, _) => { double now = clock.Elapsed.TotalMilliseconds; gaps.Add(now - prev); prev = now; };
+                CompositionTarget.Rendering += tick;
+                w.OpenFile(i % 2 == 0 ? c : d);
+                prev = clock.Elapsed.TotalMilliseconds;
+                await Task.Delay(400);
+                CompositionTarget.Rendering -= tick;
+                Log($"animação da troca, corretor {(spell ? "ligado" : "desligado")}: {gaps.Count(g => g > 0)} quadros, maior intervalo {(gaps.Count > 0 ? gaps.Max() : 0):0} ms");
+            }
+        }
+        foreach (var spell in new[] { false, true })
+        {
+            S.NotesSpell = spell;
+            w.OpenFile(a);
+            await Task.Delay(1500);
+            var rich = w.TestEditor!.Rich!;
+            rich.Focus();
+            rich.CaretPosition = rich.Document.ContentEnd;
+            worst = 0; last.Restart();
+            void Type(string t) => System.Windows.Input.TextCompositionManager.StartComposition(new System.Windows.Input.TextComposition(System.Windows.Input.InputManager.Current, rich, t));
+            foreach (char ch in "escrevendo um texto com algums erros de digitaçao pra ver se o corretor trava a tela enquanto digito ")
+            {
+                Type(ch.ToString());
+                await Task.Delay(60);
+            }
+            await Task.Delay(1500);
+            Log($"digitando na nota longa, corretor {(spell ? "ligado" : "desligado")}: pior parada {worst:0} ms");
+        }
+        probe.Stop();
+        w.Close();
+        Log("FIM");
     }
 
     /// <summary>

@@ -178,6 +178,9 @@ public partial class MainWindow : Window
             StartFrameLoop();
             _claude.Start();
             if (AppSettings.WasFirstRun) _ = OpenSetupAfterIntroAsync();
+            // (not under the other snapshot tests: they point the notes at test folders after this would have opened a real one)
+            if (!Environment.GetCommandLineArgs().Contains("--snapshot") || Environment.GetEnvironmentVariable("NOTCHY_NOTESPERFTEST") == "1")
+                _notesWarm = WarmNotesAsync();
             try
             {
                 await _media.InitAsync();
@@ -204,7 +207,7 @@ public partial class MainWindow : Window
         keepPlaced.Tick += (_, _) =>
         {
             var (left, top) = WindowPlace();
-            if (Math.Abs(Left - left) > 0.5 || Math.Abs(Top - top) > 0.5) PositionWindow();
+            if (Math.Abs(Left - left) > 0.5 || Math.Abs(Top - top) > 0.5 || Math.Abs(Height - WindowTall) > 0.5) PositionWindow(); // (also a new size)
         };
         keepPlaced.Start();
     }
@@ -227,10 +230,15 @@ public partial class MainWindow : Window
 
     private void PositionWindow()
     {
+        // on a side the island stands centred in the window, open as tall as its column of tabs (with Notas, too tall for
+        // 540): room for a notification's bubble under it, and the same over it
+        if (Math.Abs(Height - WindowTall) > 0.5) Height = WindowTall;
         var (left, top) = WindowPlace();
         Left = left;
         Top = top;
     }
+
+    private double WindowTall => OnSide ? Math.Max(540, Math.Ceiling((RailMinHeight + 2 * (PillGap + PillHeight + 16)) * S.SizeScale)) : 540;
 
     /// <summary>Where the window goes: centred at the top of the main screen, or by its side.</summary>
     private (double left, double top) WindowPlace()
@@ -2575,6 +2583,49 @@ public partial class MainWindow : Window
         {
             await NotesGlassTestAsync(folder);
             Application.Current.Shutdown();
+        }
+        // quick: a notification on a side, the window's own picture and where each part sits against the window's edges
+        if (Environment.GetEnvironmentVariable("NOTCHY_SIDECUTTEST") == "1")
+        {
+            _notesDontCommit = true;
+            NotesStore.Folder = System.IO.Path.Combine(folder, "notas");
+            System.IO.Directory.CreateDirectory(NotesStore.Folder);
+            S.NotesPinned = new();
+            await Task.Delay(6000);
+            S.Place = IslandPlace.Right;
+            SyncPlace();
+            string log = System.IO.Path.Combine(folder, "lateral-corte.txt");
+            string Box(FrameworkElement e) => e.IsVisible ? $"{e.TransformToAncestor(this).TransformBounds(new Rect(e.RenderSize))}" : "escondido";
+            void Log(string what) => System.IO.File.AppendAllText(log, $"{what}: janela {ActualWidth:0}x{ActualHeight:0} ilha {Box(Island)} cartão {Box(_noticePanel)} pílula {Box(_noticePill)} estado {_state}/{_compactMode}{Environment.NewLine}");
+            await Task.Delay(7000);
+            uint id = 910000;
+            foreach (var (name, music, open) in new[] { ("com_musica", true, false), ("aberta", true, true), ("aberta_notas", true, true) })
+            {
+                _media.Fake(music ? "Waking up" : "", "Teste", music);
+                _forcedState = open ? IslandState.Expanded : null;
+                UpdateState();
+                if (open) SelectTab(name == "aberta_notas" ? Tab.Notes : Tab.Home, false);
+                await Task.Delay(2500);
+                OnNotice(new Notice(id++, "WhatsApp", "", "Mãe", "Já chegou em casa? Me avisa quando chegar, to te esperando aqui", DateTime.Now, null, false));
+                foreach (int ms in new[] { 400, 1200, 3000 })
+                {
+                    await Task.Delay(ms == 400 ? 400 : ms == 1200 ? 800 : 1800);
+                    Log($"{name} {ms} ms");
+                    await ShotAsync(folder, $"lc_{name}_{ms}", 0);
+                }
+                EndNotice();
+                _forcedState = null;
+                UpdateState();
+                await Task.Delay(2000);
+            }
+            Application.Current.Shutdown();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("NOTCHY_NOTESPERFTEST") == "1")
+        {
+            await NotesPerfTestAsync(folder);
+            Application.Current.Shutdown();
+            return;
         }
         if (Environment.GetEnvironmentVariable("NOTCHY_NOTESTEXTTEST") == "1")
         {

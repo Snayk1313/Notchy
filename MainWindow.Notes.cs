@@ -438,4 +438,21 @@ public partial class MainWindow
         }
         NotesMotion.Settle(_notesList, _notesSel, was, _noteFile?.Path);
     }
+
+    private System.Threading.Tasks.Task _notesWarm = System.Threading.Tasks.Task.CompletedTask;
+
+    /// <summary>
+    /// The first note editor with the speller costs ~0.4 s (WPF loads Windows' speller, only on the screen's thread):
+    /// paid once a few seconds after startup, with the island closed (compact with the lyrics counts as closed), by opening
+    /// the tab's note out of sight, instead of on the first click on Notas.
+    /// </summary>
+    private async System.Threading.Tasks.Task WarmNotesAsync()
+    {
+        await System.Threading.Tasks.Task.Delay(TimeSpan.FromSeconds(6));
+        while (_state == IslandState.Expanded) await System.Threading.Tasks.Task.Delay(TimeSpan.FromSeconds(3));
+        await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+        // the tab's note made ready too (its file read, its list built): the first click only shows it
+        try { if (_noteFile == null) OpenNote(null); }
+        catch (Exception ex) { App.Log(ex); }
+    }
 }

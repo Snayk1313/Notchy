@@ -797,26 +797,44 @@ public sealed partial class NoteEditor
 
     // ---------------------------------------------------------------- spelling
 
-    private static readonly string DictionaryPath = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Notchy", "dicionario.lex");
-
-    private static Uri? Dictionary()
-    {
-        try
-        {
-            if (!File.Exists(DictionaryPath)) File.WriteAllText(DictionaryPath, "");
-            return new Uri(DictionaryPath);
-        }
-        catch { return null; }
-    }
-
     /// <summary>Windows' own speller on the text (a .txt too big for it goes without).</summary>
     public void UseSpell(bool on)
     {
         var box = (TextBoxBase?)_rich ?? _plain;
-        if (box == null) return;
+        if (box == null || !_spellReady) return;
         on &= _plain == null || _plain.Text.Length < 100_000;
-        if (on && Dictionary() is { } uri && !box.SpellCheck.CustomDictionaries.Contains(uri)) box.SpellCheck.CustomDictionaries.Add(uri);
+        // (no CustomDictionaries: WPF loads them again for every text box and in its idle checks, 0.3-1 s each;
+        // words added go to Windows' own user dictionary, which its speller already reads)
         box.SpellCheck.IsEnabled = on;
+    }
+
+    private bool _spellReady;
+
+    /// <summary>
+    /// The speller turns on only once the note's entrance is over: its first look at a new text holds the screen for
+    /// 40-130 ms (Windows checks every word), which made the switch's slide stutter. Then nothing moves.
+    /// </summary>
+    private void SpellLater()
+    {
+        // (a note switched away before that never turns it on, and one leaving turns it off: its words aren't checked while
+        // the next one slides in)
+        var wait = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
+        wait.Tick += (_, _) =>
+        {
+            wait.Stop();
+            if (Parent == null) return;
+            _spellReady = true;
+            UseSpell(AppSettings.Current.NotesSpell);
+        };
+        wait.Start();
+        Loaded += (_, _) => { if (!_spellReady && Parent != null) wait.Start(); }; // (shown again after being hidden early)
+        Unloaded += (_, _) =>
+        {
+            wait.Stop();
+            if (Parent != null) return; // (only hidden, as when the island closes: still the open note)
+            _spellReady = false;
+            if (((TextBoxBase?)_rich ?? _plain) is { } box) box.SpellCheck.IsEnabled = false;
+        };
     }
 
     private Popup? _menu;
@@ -903,7 +921,7 @@ public sealed partial class NoteEditor
             }
             if (pills.Children.Count > 0) col.Children.Add(pills);
             col.Children.Add(NotesMenu.Item("\uE711", Loc.T("notes.spell.ignore"), null, () => { Close(); error.IgnoreAll(); }, tint: false));
-            if (word.Length > 0) col.Children.Add(NotesMenu.Item("\uE710", Loc.T("notes.spell.add"), null, () => { Close(); AddWord(box, word); }, tint: false));
+            if (word.Length > 0) col.Children.Add(NotesMenu.Item("\uE710", Loc.T("notes.spell.add"), null, () => { Close(); AddWord(box, word); error.IgnoreAll(); }, tint: false));
         }
         var panel = NotesMenu.Panel(col, plain: true);
         pop.Child = panel;
@@ -912,16 +930,19 @@ public sealed partial class NoteEditor
     }
 
     /// <summary>The word into the speller's own list (a file of ours); the box reads it again so its line goes away.</summary>
+    /// <summary>
+    /// Into Windows' user dictionary for the text's language (%APPDATA%\Microsoft\Spelling\pt-BR\default.dic, one word a
+    /// line in UTF-16): the speller knows it from then on, here and in other apps (what "Adicionar ao dicionário" does in Edge).
+    /// </summary>
     private static void AddWord(TextBoxBase box, string word)
     {
         try
         {
-            File.AppendAllText(DictionaryPath, word.Trim() + Environment.NewLine);
-            if (Dictionary() is not { } uri) return;
-            box.SpellCheck.CustomDictionaries.Remove(uri);
-            box.SpellCheck.CustomDictionaries.Add(uri);
+            string dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Microsoft", "Spelling", box.Language.IetfLanguageTag);
+            Directory.CreateDirectory(dir);
+            File.AppendAllText(System.IO.Path.Combine(dir, "default.dic"), word.Trim() + "\r\n", System.Text.Encoding.Unicode);
         }
-        catch (IOException) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { App.Log(ex); }
     }
 
     // ---------------------------------------------------------------- common typos

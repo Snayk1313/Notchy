@@ -48,6 +48,23 @@ public sealed class NoteFile
     /// <summary>A new, empty note in UTF-8 with Windows line breaks (what Notepad makes).</summary>
     public static NoteFile Empty(string path) => new(path, new UTF8Encoding(false), false, "\r\n", "") { };
 
+    /// <summary>
+    /// False for a picture, a program, a zip...: a zero byte in the first 8 KB (text has none, except UTF-16, told by its mark).
+    /// Read as text they're megabytes of garbage that hold the window for long.
+    /// </summary>
+    public static bool IsText(string path)
+    {
+        try
+        {
+            using var f = File.OpenRead(path);
+            var b = new byte[8192];
+            int n = f.Read(b, 0, b.Length);
+            if (n >= 2 && ((b[0] == 0xFF && b[1] == 0xFE) || (b[0] == 0xFE && b[1] == 0xFF))) return true;
+            return Array.IndexOf(b, (byte)0, 0, n) < 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return true; } // (Load says it can't open it)
+    }
+
     public static NoteFile Load(string path)
     {
         var info = new FileInfo(path);

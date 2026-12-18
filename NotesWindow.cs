@@ -131,6 +131,12 @@ public sealed partial class NotesWindow : Window
                 if (msg == 0x0003 /* WM_MOVE */ && _content != null)
                     SetWindowPos(_content.Handle, IntPtr.Zero, 0, 0, 0, 0, 0x0001 | 0x0004 | 0x0010 | 0x0020 /* NOSIZE | NOZORDER | NOACTIVATE | FRAMECHANGED */);
                 if (msg == 0x0005 /* WM_SIZE */) FitContent((int)((long)l & 0xFFFF), (int)(((long)l >> 16) & 0xFFFF));
+                if (msg is 0x0231 /* WM_ENTERSIZEMOVE */ or 0x0232 /* WM_EXITSIZEMOVE */)
+                {
+                    _sizing = msg == 0x0231;
+                    GetClientRect(h, out var c);
+                    FitContent(c.Right, c.Bottom);
+                }
                 // the keyboard belongs to the content window (its own last focused element comes back with it)
                 if (msg == 0x0007 /* WM_SETFOCUS */ && _content != null) SetFocus(_content.Handle);
                 return IntPtr.Zero;
@@ -420,9 +426,15 @@ public sealed partial class NotesWindow : Window
             S.NotesRecent.RemoveAll(p => string.Equals(p, path, StringComparison.OrdinalIgnoreCase));
             path = null;
         }
+        string? problem = null;
+        if (path != null && !NoteFile.IsText(path))
+        {
+            problem = Loc.F("notes.nottext", Path.GetFileName(path));
+            S.NotesRecent.RemoveAll(p => Same(p, path));
+            path = null;
+        }
         path ??= S.NotesPinned.FirstOrDefault(File.Exists) ?? NotesStore.List().FirstOrDefault()?.Path;
         NoteFile file;
-        string? problem = null;
         try { file = path != null ? NoteFile.Load(path) : NewEmpty(); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -941,14 +953,37 @@ public sealed partial class NotesWindow : Window
         Item(e.Path, pinned ? "" : e.IsList ? "" : "", e.Title, e.Modified.Date == DateTime.Today ? e.Modified.ToString("HH:mm") : When(e.Modified, false), e.Preview, pinned);
 
     private Border FileItem(string path) =>
-        Item(path, "", Path.GetFileName(path), When(File.GetLastWriteTime(path), false), Path.GetDirectoryName(path) ?? "", false);
+        Item(path, "", Path.GetFileName(path), When(File.GetLastWriteTime(path), false), Path.GetDirectoryName(path) ?? "", false, () => Forget(path));
 
-    private Border Item(string path, string glyph, string title, string when, string preview, bool accent)
+    /// <summary>A file out of Arquivos recentes (the file itself stays where it is); the open one closes.</summary>
+    private void Forget(string path)
+    {
+        S.NotesRecent.RemoveAll(p => Same(p, path));
+        Commit();
+        if (_file != null && Same(_file.Path, path)) OpenFile(null);
+        else RenderList();
+    }
+
+    private Border Item(string path, string glyph, string title, string when, string preview, bool accent, Action? remove = null)
     {
         bool open = _file != null && Same(path, _file.Path);
         var icon = Glyph(glyph, 10, accent || open ? Br(Accent) : T3);
         icon.Width = 17;
-        var head = new DockPanel { Children = { icon, new TextBlock { Text = title, FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = open ? Brushes.White : T1, TextTrimming = TextTrimming.CharacterEllipsis } } };
+        var head = new DockPanel();
+        Border? x = null;
+        if (remove != null)
+        {
+            var back = new SolidColorBrush(Colors.Transparent);
+            x = new Border { Width = 18, Height = 18, CornerRadius = new CornerRadius(6), Background = back, Opacity = 0, Child = Glyph("\ue711", 8, T2), Margin = new Thickness(6, -2, -4, -2), Cursor = Cursors.Hand };
+            DockPanel.SetDock(x, Dock.Right);
+            SetTip(x, Loc.T("notes.forget"));
+            x.MouseEnter += (_, _) => back.Color = Color.FromArgb(0x22, 255, 255, 255);
+            x.MouseLeave += (_, _) => back.Color = Colors.Transparent;
+            x.MouseLeftButtonUp += (_, ev) => { ev.Handled = true; remove(); };
+            head.Children.Add(x);
+        }
+        head.Children.Add(icon);
+        head.Children.Add(new TextBlock { Text = title, FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = open ? Brushes.White : T1, TextTrimming = TextTrimming.CharacterEllipsis });
         var line = new TextBlock { FontSize = 11, Foreground = T3, Margin = new Thickness(17, 3, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis };
         line.Inlines.Add(new System.Windows.Documents.Run(when) { Foreground = W(0x55) });
         if (preview.Length > 0) line.Inlines.Add(new System.Windows.Documents.Run("  " + preview));
@@ -958,6 +993,11 @@ public sealed partial class NotesWindow : Window
             Padding = new Thickness(10, 8, 10, 8), CornerRadius = new CornerRadius(12), BorderThickness = new Thickness(1), Cursor = Cursors.Hand,
             Background = Clear, BorderBrush = Clear, Child = new StackPanel { Children = { head, line } }, Tag = path,
         };
+        if (x != null)
+        {
+            row.MouseEnter += (_, _) => x.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(120)));
+            row.MouseLeave += (_, _) => x.BeginAnimation(OpacityProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(160)));
+        }
         if (!open)
         {
             NotesMotion.Hover(row, head, Color.FromArgb(0x0E, 255, 255, 255));
@@ -972,6 +1012,7 @@ public sealed partial class NotesWindow : Window
     internal string TestLit => string.Join(",", new[] { ("B", _boldBtn), ("I", _italicBtn), ("S", _strikeBtn), ("H", _headBtn), ("L", _listBtn), ("T", _checkBtn), ("K", _linkBtn) }.Where(b => b.Item2?.Tag is true).Select(b => b.Item1));
     internal string TestFooter => $"{_words.Text} | {_chars.Text} | {_lnCol.Text} | {_tasks.Text} | {_zoomText.Text}";
     internal NoteFile? TestFile => _file;
+    internal void TestForget(string path) => Forget(path);
     internal TextBox TestTitle => _title;
     internal string TestStatus => _status.Text;
     internal string TestFoot => $"{_words.Text} | {_tasks.Text} | {_enc.Text} | {_zoomText.Text}";
@@ -1295,9 +1336,10 @@ public sealed partial class NotesWindow : Window
     }
 
     private (int w, int h) _contentSize;
+    private bool _sizing;
 
     /// <summary>
-    /// The glass follows the frame at once. The content's window is never shrunk (resizing a see-through window makes
+    /// The glass follows the frame at once. While an edge is dragged the content's window is never shrunk (resizing a see-through window makes
     /// WPF build its whole surface again: ~15 ms a step); only the content inside is laid out to the new size.
     /// </summary>
     private void FitContent(int w, int h)
@@ -1305,13 +1347,14 @@ public sealed partial class NotesWindow : Window
         if (_content?.CompositionTarget == null || w <= 0 || h <= 0) return;
         _glassShape?.SetHostSize(new System.Numerics.Vector2(w, h));
         _glassShape?.Set(0, 0, w, h, 0); // (the round corners are the window's)
-        if (w > _contentSize.w || h > _contentSize.h)
+        // while an edge is dragged: at least the monitor, so it doesn't have to grow at every step; otherwise just the window
+        // (every frame of an animation copies the whole see-through surface: a monitor's worth made them stutter)
+        if (_sizing ? w > _contentSize.w || h > _contentSize.h : (w, h) != _contentSize)
         {
-            // at least the monitor, so dragging an edge doesn't have to grow it
             var mon = MonitorFromWindow(_hwnd, 2 /* NEAREST */);
             var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
             GetMonitorInfo(mon, ref info);
-            _contentSize = (Math.Max(w, info.MR - info.ML), Math.Max(h, info.MB - info.MT));
+            _contentSize = _sizing ? (Math.Max(w, info.MR - info.ML), Math.Max(h, info.MB - info.MT)) : (w, h);
 #if DEBUG
             TestFits++;
 #endif
