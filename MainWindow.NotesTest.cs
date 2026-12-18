@@ -1572,6 +1572,41 @@ public partial class MainWindow
         Type("a");
         await Task.Delay(200);
         Check("\"1. \" vira lista: espaço vindo do Windows", ed.Text == "abc\n1. a" && rich.CaretPosition.Paragraph?.Inlines.FirstInline is System.Windows.Documents.InlineUIContainer, ed.Text);
+        // every Markdown shortcut, with the space typed and with the space put straight in by Windows
+        foreach (bool windows in new[] { false, true })
+            foreach (var (typed, want, mark) in new (string, string, bool)[]
+            {
+                ("-", "- a", true), ("*", "- a", true), ("+", "- a", true), ("1.", "1. a", true), ("12.", "12. a", true),
+                ("[]", "- [ ] a", true), ("[ ]", "- [ ] a", true), ("-[]", "- [ ] a", true), ("-[ ]", "- [ ] a", true),
+                ("#", "# a", false), ("##", "## a", false), ("###", "### a", false),
+            })
+            {
+                ed.Text = "abc";
+                await Task.Delay(250);
+                rich.Focus();
+                rich.CaretPosition = rich.Document.ContentEnd.GetInsertionPosition(System.Windows.Documents.LogicalDirection.Backward);
+                ed.BreakLine();
+                await Task.Delay(150);
+                foreach (char ch in typed) { Type(ch.ToString()); await Task.Delay(25); }
+                if (windows) { rich.CaretPosition.InsertTextInRun(" "); rich.CaretPosition = rich.CaretPosition.Paragraph!.ContentEnd; }
+                else Type(" ");
+                await Task.Delay(150);
+                Type("a");
+                await Task.Delay(150);
+                var pr = rich.CaretPosition.Paragraph;
+                bool changed = mark ? pr?.Inlines.FirstInline is System.Windows.Documents.InlineUIContainer : pr?.FontSize > ed.BaseSize + 0.5;
+                Check($"atalho \"{typed} \" ({(windows ? "espaço do Windows" : "espaço digitado")})", changed && ed.Text == "abc\n" + want, ed.Text);
+            }
+        // "[] " on a list line makes it a to-do
+        ed.Text = "- item";
+        await Task.Delay(150);
+        rich.CaretPosition = rich.Document.ContentEnd;
+        Key(rich, System.Windows.Input.Key.Enter);
+        await Task.Delay(150);
+        foreach (char ch in "[] a") { Type(ch.ToString()); await Task.Delay(25); }
+        await Task.Delay(150);
+        Check("atalho \"[] \" numa linha de lista vira tarefa", ed.Text == "- item\n- [ ] a", ed.Text);
+
         // the fixes too, with the space put straight in (.md and .txt)
         ed.Text = "abc";
         await Task.Delay(200);
