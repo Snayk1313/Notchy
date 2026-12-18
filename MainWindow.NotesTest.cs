@@ -1289,5 +1289,264 @@ public partial class MainWindow
         using (var g = System.Drawing.Graphics.FromImage(bmp)) g.CopyFromScreen((int)at.X, (int)at.Y, 0, 0, bmp.Size);
         bmp.Save(file, System.Drawing.Imaging.ImageFormat.Png);
     }
+    /// <summary>
+    /// The text tools (NOTCHY_NOTESTEXTTEST, quick): Markdown round trips, numbered and nested lists, struck, link, clear
+    /// formatting, the to-do box, Ctrl+G, F5, the typo fix, the footer and the speller. Text typed by injection, no real keys.
+    /// </summary>
+    private async Task NotesTextTestAsync(string folder)
+    {
+        NotesWindow.TestQuiet = true;
+        string log = Path.Combine(folder, "notastexto.txt");
+        File.WriteAllText(log, "");
+        int fails = 0;
+        void Check(string what, bool ok, string got = "")
+        {
+            if (!ok) fails++;
+            File.AppendAllText(log, $"{(ok ? "ok  " : "ERRO")} {what}{(got.Length > 0 ? ": " + got.Replace("\n", "⏎").Replace("\t", "⇥") : "")}" + Environment.NewLine);
+        }
+        foreach (string line in new[] { "~~riscado~~ e **negrito**", "[site](https://a.com) fim", "1. um", "\t2) dois", "- [x] feito ~~não~~", "[**forte** link](a.com)", "~~**os dois**~~", "texto [quebrado](sem fim" })
+        {
+            var md = MarkdownLite.Parse(line);
+            Check($"Markdown ida e volta: {line}", MarkdownLite.Emit(md) == line && (md.Kind != LineKind.Raw || line.StartsWith("texto")), md.Kind.ToString());
+        }
+        Check("riscado lido", MarkdownLite.Parse("~~a~~").Spans is [{ Strike: true, Text: "a" }]);
+        Check("link lido", MarkdownLite.Parse("[a](b.com)").Spans is [{ Url: "b.com", Text: "a" }]);
+
+        _notesDontCommit = true;
+        NotesWindow.DontCommit = true;
+        string dir = Path.Combine(folder, "notas");
+        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        Directory.CreateDirectory(dir);
+        NotesStore.Folder = dir;
+        NoteDrafts.Folder = Path.Combine(folder, "rascunhos");
+        Directory.CreateDirectory(NoteDrafts.Folder);
+        string file = Path.Combine(dir, "Texto.md");
+        File.WriteAllText(file, "# Lista\n\nComprar café\nRevisar\nLigar");
+        S.NotesPinned = new(); S.NotesRecent = new(); S.NotesWindow = "";
+        await Task.Delay(1500);
+        var w = NotesWindow.Open(file);
+        w.Left = 200; w.Top = 150; w.Width = 900; w.Height = 620;
+        await Task.Delay(1400);
+        var ed = w.TestEditor!;
+        var rich = ed.Rich!;
+        System.Windows.Documents.Paragraph Line(int i) => (System.Windows.Documents.Paragraph)rich.Document.Blocks.ElementAt(i);
+        void Pick(int line, string word)
+        {
+            var p = Line(line);
+            var r = new System.Windows.Documents.TextRange(p.ContentStart, p.ContentEnd);
+            for (var q = p.ContentStart; q != null && q.CompareTo(p.ContentEnd) < 0; q = q.GetNextContextPosition(LogicalDirection.Forward))
+                if (q.GetPointerContext(LogicalDirection.Forward) == System.Windows.Documents.TextPointerContext.Text && q.GetTextInRun(LogicalDirection.Forward).IndexOf(word, StringComparison.Ordinal) is int k and >= 0)
+                {
+                    rich.Selection.Select(q.GetPositionAtOffset(k)!, q.GetPositionAtOffset(k + word.Length)!);
+                    return;
+                }
+        }
+        void Key(UIElement to, System.Windows.Input.Key k, bool preview = true) => to.RaiseEvent(new System.Windows.Input.KeyEventArgs(System.Windows.Input.Keyboard.PrimaryDevice, PresentationSource.FromVisual(to)!, 0, k) { RoutedEvent = preview ? System.Windows.Input.Keyboard.PreviewKeyDownEvent : System.Windows.Input.Keyboard.KeyDownEvent });
+        void Type(string t) => System.Windows.Input.TextCompositionManager.StartComposition(new System.Windows.Input.TextComposition(System.Windows.Input.InputManager.Current, System.Windows.Input.Keyboard.FocusedElement ?? rich, t));
+        void Shot(string name)
+        {
+            var root = w.TestRoot;
+            int pw = (int)root.ActualWidth, ph = (int)root.ActualHeight;
+            var dv = new DrawingVisual();
+            using (var dc = dv.RenderOpen())
+            {
+                dc.DrawRectangle(new SolidColorBrush(Color.FromRgb(0x1E, 0x18, 0x2C)), null, new Rect(0, 0, pw, ph));
+                dc.DrawRectangle(new VisualBrush(root), null, new Rect(0, 0, pw, ph));
+            }
+            var bmp = new System.Windows.Media.Imaging.RenderTargetBitmap(pw, ph, 96, 96, PixelFormats.Pbgra32);
+            bmp.Render(dv);
+            var png = new System.Windows.Media.Imaging.PngBitmapEncoder();
+            png.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bmp));
+            using var f = File.Create(Path.Combine(folder, name + ".png"));
+            png.Save(f);
+        }
+
+        // numbered list from three lines; its mark slides in (caught mid-way, 8x slower)
+        rich.Selection.Select(Line(2).ContentStart, Line(4).ContentEnd);
+        NoteEditor.TestSlow = 8;
+        ed.SetKind(LineKind.Numbered);
+        await Task.Delay(700);
+        Shot("nt1_numerada_entrando");
+        NoteEditor.TestSlow = 1;
+        await Task.Delay(1600);
+        Check("lista numerada", ed.Text == "# Lista\n\n1. Comprar café\n2. Revisar\n3. Ligar", ed.Text);
+        // Tab: "Revisar" one level in, its own list from 1; the next goes back to 2
+        rich.CaretPosition = Line(3).ContentEnd;
+        ed.TestNest(false);
+        await Task.Delay(300);
+        Check("Tab põe dentro", ed.Text == "# Lista\n\n1. Comprar café\n\t1. Revisar\n2. Ligar", ed.Text);
+        rich.CaretPosition = Line(3).ContentEnd;
+        ed.BreakLine();
+        Type("Agenda");
+        await Task.Delay(200);
+        Check("Enter continua a lista de dentro", ed.Text == "# Lista\n\n1. Comprar café\n\t1. Revisar\n\t2. Agenda\n2. Ligar", ed.Text);
+        rich.Selection.Select(Line(3).ContentStart, Line(4).ContentEnd);
+        ed.TestNest(false); // (Tab again: two levels)
+        await Task.Delay(200);
+        Check("Tab de novo, mais um nível", ed.Text.Contains("\t\t1. Revisar\n\t\t2. Agenda"), ed.Text);
+
+        // struck and a link (the little box under the word)
+        Pick(2, "Comprar");
+        ed.ToggleStrike();
+        await Task.Delay(100);
+        Shot("nt2_riscado_brilho");
+        Check("riscado", ed.Text.Contains("1. ~~Comprar~~ café"), ed.Text);
+        Pick(5, "Ligar");
+        ed.AskLink();
+        await Task.Delay(300);
+        var field = ed.TestAskField;
+        Check("caixinha do link aberta e com o teclado", field != null && field.IsKeyboardFocused, $"{field?.IsKeyboardFocused}");
+        Type("exemplo.com.br");
+        await Task.Delay(100);
+        Shot("nt3_caixinha_link");
+        if (field != null) Key(field, System.Windows.Input.Key.Enter, preview: false);
+        await Task.Delay(300);
+        Check("link escrito como [texto](endereço)", ed.Text.Contains("2. [Ligar](exemplo.com.br)"), ed.Text);
+        rich.CaretPosition = Line(5).ContentEnd.GetInsertionPosition(LogicalDirection.Backward).GetNextInsertionPosition(LogicalDirection.Backward)!;
+        await Task.Delay(100);
+        Check("botões acesos no link da lista", w.TestLit == "L,K", w.TestLit);
+        rich.CaretPosition = Line(2).ContentStart.GetPositionAtOffset(4)!;
+        await Task.Delay(100);
+        Check("botões acesos no riscado", w.TestLit == "S,L", w.TestLit);
+        ed.AskLink();
+        await Task.Delay(250);
+        ed.AskLink();
+        await Task.Delay(250);
+        Check("link de novo com a caixinha aberta: só fecha", ed.TestAskField == null);
+        ed.AskLink();
+        await Task.Delay(250);
+        Shot("nt3b_caixinha_estilo");
+        Check("e abre na outra vez, já com a palavra do cursor", ed.TestAskField != null && rich.Selection.Text == "Comprar", rich.Selection.Text);
+        ed.AskLink();
+        await Task.Delay(400);
+        Check("Ctrl+clique abre só endereços da web", !NoteEditor.TestOpenable("C:\\Windows\\notepad.exe") && NoteEditor.TestOpenable("exemplo.com.br"));
+        await Task.Delay(900);
+        Shot("nt4_link");
+        w.TestTip(0);
+        await Task.Delay(300);
+        w.TestTip(9);
+        await Task.Delay(60);
+        Shot("nt4b_dica_deslizando");
+        await Task.Delay(300);
+        Shot("nt4c_dica");
+        w.TestTip(-1);
+        await Task.Delay(400);
+        Shot("nt4d_dica_lixeira");
+        File.AppendAllText(log, "      dica da lixeira: " + w.TestTipBox + Environment.NewLine);
+        // clear formatting on the struck line: plain text again
+        rich.CaretPosition = Line(2).ContentEnd;
+        ed.ClearFormat();
+        await Task.Delay(300);
+        Check("limpar formatação", ed.Text.Contains("\nComprar café\n"), ed.Text);
+
+        // the to-do box: ticked mid-way, then done
+        ed.Text = "# Tarefas\n- [ ] Tarefa um\n- [ ] Tarefa ~~dois~~";
+        await Task.Delay(300);
+        NoteEditor.TestSlow = 8;
+        ed.ToggleCheck(Line(1));
+        await Task.Delay(1100);
+        Shot("nt5_tarefa_marcando");
+        NoteEditor.TestSlow = 1;
+        await Task.Delay(2200);
+        Shot("nt6_tarefa_marcada");
+        ed.ToggleCheck(Line(2));
+        await Task.Delay(500);
+        Check("tarefas marcadas sem \"~~\" a mais", ed.Text == "# Tarefas\n- [x] Tarefa um\n- [x] Tarefa ~~dois~~", ed.Text);
+        ed.ToggleCheck(Line(2));
+        await Task.Delay(500);
+        Check("desmarcar mantém o riscado do texto", ed.Text == "# Tarefas\n- [x] Tarefa um\n- [ ] Tarefa ~~dois~~", ed.Text);
+        ed.ToggleCheck(Line(2));
+        await Task.Delay(400);
+        System.Windows.Input.ApplicationCommands.Undo.Execute(null, rich);
+        await Task.Delay(300);
+        Check("Ctrl+Z depois de marcar desmarca", ed.Text == "# Tarefas\n- [x] Tarefa um\n- [ ] Tarefa ~~dois~~", ed.Text);
+        Shot("nt6b_ctrlz_desmarcou");
+
+        // Markdown as you type: "- ", "1. ", "[] ", "## "
+        ed.Text = "Topo\n\n\n\n";
+        await Task.Delay(200);
+        rich.Focus();
+        async Task TypeAt(int line, string text) { rich.CaretPosition = Line(line).ContentStart; foreach (char ch in text) { Type(ch.ToString()); await Task.Delay(30); } }
+        await TypeAt(1, "- item");
+        await TypeAt(2, "3. terceiro");
+        await TypeAt(3, "[] tarefa");
+        await TypeAt(4, "## Seção");
+        await Task.Delay(300);
+        Check("atalhos de Markdown ao digitar", ed.Text == "Topo\n- item\n3. terceiro\n- [ ] tarefa\n## Seção", ed.Text);
+        Shot("nt6c_atalhos");
+        rich.Selection.Select(Line(2).ContentStart.GetPositionAtOffset(3)!, Line(2).ContentEnd);
+        ed.TestPaste("https://exemplo.com");
+        await Task.Delay(300);
+        Check("colar endereço sobre texto vira link", ed.Text.Contains("[terceiro](https://exemplo.com)"), ed.Text);
+
+        // Ctrl+G, F5, the typo fix
+        ed.Text = string.Join("\n", Enumerable.Range(1, 60).Select(i => $"Linha {i}"));
+        await Task.Delay(300);
+        rich.Focus();
+        rich.CaretPosition = rich.Document.ContentStart;
+        Key(rich, System.Windows.Input.Key.G); // (Ctrl isn't down: nothing)
+        ed.AskLine();
+        await Task.Delay(300);
+        Type("40");
+        await Task.Delay(100);
+        Shot("nt7_ir_para_linha");
+        if (ed.TestAskField is { } go) Key(go, System.Windows.Input.Key.Enter, preview: false);
+        await Task.Delay(500);
+        Shot("nt8_linha_brilha");
+        ed.MarkAll("Linha 4");
+        await Task.Delay(100);
+        Check("busca marca todas as ocorrências visíveis", ed.TestMarks > 1, $"{ed.TestMarks}");
+        Shot("nt8b_busca_marca");
+        ed.MarkAll("");
+        Check("e tira ao fechar", ed.TestMarks == 0);
+        Check("Ctrl+G foi para a linha 40", ed.Where().line == 40 && rich.VerticalOffset > 100, $"{ed.Where()} rolagem {rich.VerticalOffset:0}");
+        Check("rodapé", w.TestFooter.Contains("Ln 40, Col 1") && w.TestFooter.Contains("caracteres"), w.TestFooter);
+        rich.CaretPosition = Line(39).ContentEnd;
+        Type(" ");
+        await Task.Delay(50);
+        ed.InsertDate();
+        await Task.Delay(150);
+        Shot("nt9_data");
+        Check("F5 põe hora e data", ed.Text.Contains("Linha 40 " + DateTime.Now.ToString("t")) && ed.Text.Contains(DateTime.Now.ToString("d")), ed.Text.Split('\n')[39]);
+        rich.CaretPosition = Line(0).ContentEnd;
+        foreach (string t in new[] { " ", "v", "o", "c", "e", " ", "N", "a", "o", "." }) { Type(t); await Task.Delay(20); }
+        await Task.Delay(100);
+        Check("corrige erros comuns", ed.Text.StartsWith("Linha 1 você Não."), ed.Text.Split('\n')[0]);
+        rich.Selection.Select(Line(0).ContentStart, Line(0).ContentEnd);
+        await Task.Delay(100);
+        Check("rodapé com seleção", w.TestFooter.Contains(" de "), w.TestFooter);
+
+        // the speller: a wrong word gets its line
+        ed.Text = "Isso aqui esta erradu mesmo";
+        await Task.Delay(1500);
+        var wrong = Line(0).ContentStart.GetPositionAtOffset(18)!;
+        var err = rich.GetSpellingError(wrong);
+        Check("corretor marca a palavra errada", rich.SpellCheck.IsEnabled && err != null, err == null ? "sem erro" : string.Join(", ", err.Suggestions.Take(3)));
+        rich.CaretPosition = wrong.GetPositionAtOffset(2)!;
+        await Task.Delay(100);
+        ed.TestMenu();
+        await Task.Delay(500);
+        Check("menu do botão direito com sugestões", ed.TestMenuPopup?.IsOpen == true);
+        if (ed.TestMenuPopup?.Child is FrameworkElement menuPanel)
+        {
+            var bmp = new System.Windows.Media.Imaging.RenderTargetBitmap((int)menuPanel.ActualWidth + 40, (int)menuPanel.ActualHeight + 40, 96, 96, PixelFormats.Pbgra32);
+            var dv = new DrawingVisual();
+            using (var dc = dv.RenderOpen())
+            {
+                dc.DrawRectangle(new SolidColorBrush(Color.FromRgb(0x2A, 0x20, 0x3A)), null, new Rect(0, 0, bmp.Width, bmp.Height));
+                dc.DrawRectangle(new VisualBrush(menuPanel), null, new Rect(20, 20, menuPanel.ActualWidth, menuPanel.ActualHeight));
+            }
+            bmp.Render(dv);
+            var png = new System.Windows.Media.Imaging.PngBitmapEncoder();
+            png.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bmp));
+            using var f = File.Create(Path.Combine(folder, "nt11_menu_direito.png"));
+            png.Save(f);
+        }
+        ed.TestMenuPopup!.IsOpen = false;
+        Shot("nt10_corretor");
+
+        File.AppendAllText(log, (fails == 0 ? "TUDO OK" : $"{fails} FALHA(S)") + Environment.NewLine);
+        w.Close();
+    }
 }
 #endif

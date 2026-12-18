@@ -1302,6 +1302,8 @@ public sealed partial class SettingsWindow : Window
         ShortcutRow(main, NotesShortcut());
         Row(main, Loc.T("s.no.scale"), Loc.T("s.no.scale.d"),
             Segmented(NotesWindow.Scales.Select(s => (s, $"{s * 100:0}%")), S.NotesScale, v => { S.NotesScale = v; NotesWindow.Current?.SetScale(v); }));
+        Row(main, Loc.T("s.no.spell"), Loc.T("s.no.spell.d"), Toggle(S.NotesSpell, v => { S.NotesSpell = v; NotesWindow.Current?.ApplySpell(); }));
+        Row(main, Loc.T("s.no.auto"), Loc.T("s.no.auto.d"), Toggle(S.NotesAutocorrect, v => S.NotesAutocorrect = v));
 
         var cap = Section(p, Loc.T("s.sec.capture"));
         ShortcutRow(cap, CaptureShortcut());

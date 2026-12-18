@@ -127,6 +127,10 @@ public sealed class AppSettings
     public bool NotesSideAway { get; set; }
     /// <summary>The Notchy Notas window drawn bigger or smaller, all of it (1 = 100%).</summary>
     public double NotesScale { get; set; } = 1;
+    /// <summary>Notchy Notas: misspelled words underlined (Windows' own speller).</summary>
+    public bool NotesSpell { get; set; } = true;
+    /// <summary>Notchy Notas: common typos fixed as you type ("voce" → "você").</summary>
+    public bool NotesAutocorrect { get; set; } = true;
     public bool ClipPaused { get; set; }
     public int ClipMaxItems { get; set; } = 200;
     public int ClipMaxDays { get; set; } = 30;

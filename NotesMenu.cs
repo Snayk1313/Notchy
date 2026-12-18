@@ -1,0 +1,81 @@
+using System;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Effects;
+
+namespace Notchy;
+
+/// <summary>
+/// Notchy Notas' little menus (lists, scale, the link box, the right-click menu): dark, a fuchsia edge, the row under the
+/// mouse tinted fuchsia with its icon lit; they come down 6 px and grow a little as they open.
+/// </summary>
+internal static class NotesMenu
+{
+    public static readonly Color Accent = Color.FromRgb(0xF0, 0x8C, 0xFF);
+    public static readonly Brush Ink = Frozen(Color.FromArgb(0xE6, 255, 255, 255)), Soft = Frozen(Color.FromArgb(0xB3, 255, 255, 255)),
+        Faint = Frozen(Color.FromArgb(0x70, 255, 255, 255)), Pink = Frozen(Color.FromRgb(0xF6, 0xB8, 0xFF)), AccentBrush = Frozen(Accent);
+    private static Brush Frozen(Color c) { var b = new SolidColorBrush(c); b.Freeze(); return b; }
+
+    /// <summary>The panel: <paramref name="plain"/> is the right-click menu's neutral edge, otherwise the fuchsia one.</summary>
+    public static Border Panel(UIElement child, bool plain = false) => new()
+    {
+        Background = Frozen(plain ? Color.FromArgb(0xF2, 0x1A, 0x1A, 0x1E) : Color.FromArgb(0xF0, 0x1C, 0x1A, 0x22)),
+        BorderBrush = Frozen(plain ? Color.FromArgb(0x2A, 255, 255, 255) : Color.FromArgb(0x40, Accent.R, Accent.G, Accent.B)),
+        BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(plain ? 14 : 12), Padding = new Thickness(plain ? 6 : 5),
+        Child = child, Margin = new Thickness(12, 6, 12, 16), // (room for the shadow inside the popup)
+        Effect = new DropShadowEffect { BlurRadius = 22, ShadowDepth = 5, Direction = 270, Opacity = 0.45, Color = Colors.Black },
+        RenderTransformOrigin = new Point(0, 0),
+    };
+
+    /// <summary>A row: icon (a Segoe glyph, or text such as "1."), name, keys on the right; <paramref name="on"/>: the one in use.</summary>
+    public static Border Item(string icon, string text, string? keys, Action click, bool on = false, bool tint = true)
+    {
+        var mark = new TextBlock { Text = icon, Width = 24, FontSize = icon.Length == 1 && icon[0] >= 0xE000 ? 12 : 12.5, Foreground = on ? AccentBrush : Soft, VerticalAlignment = VerticalAlignment.Center };
+        if (icon.Length == 1 && icon[0] >= 0xE000) mark.SetResourceReference(TextBlock.FontFamilyProperty, "IconFont");
+        else mark.FontWeight = FontWeights.SemiBold;
+        var name = new TextBlock { Text = text, FontSize = 12.5, Foreground = on ? Pink : Ink, FontWeight = on ? FontWeights.SemiBold : FontWeights.Normal, VerticalAlignment = VerticalAlignment.Center };
+        var row = new DockPanel { LastChildFill = true };
+        DockPanel.SetDock(mark, Dock.Left);
+        row.Children.Add(mark);
+        if (!string.IsNullOrEmpty(keys))
+        {
+            var k = new TextBlock { Text = keys, FontSize = 11, Foreground = Faint, Margin = new Thickness(22, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+            DockPanel.SetDock(k, Dock.Right);
+            row.Children.Add(k);
+        }
+        row.Children.Add(name);
+        var back = new SolidColorBrush(Colors.Transparent);
+        var item = new Border { CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 7, 12, 7), Background = back, Child = row, Cursor = System.Windows.Input.Cursors.Hand };
+        var hover = tint ? Color.FromArgb(0x26, Accent.R, Accent.G, Accent.B) : Color.FromArgb(0x20, 255, 255, 255);
+        item.MouseEnter += (_, _) =>
+        {
+            back.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(hover, TimeSpan.FromMilliseconds(110)));
+            if (tint) mark.Foreground = AccentBrush;
+        };
+        item.MouseLeave += (_, _) =>
+        {
+            back.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(Colors.Transparent, TimeSpan.FromMilliseconds(160)));
+            if (tint && !on) mark.Foreground = Soft;
+        };
+        item.MouseLeftButtonUp += (_, e) => { e.Handled = true; click(); };
+        return item;
+    }
+
+    public static Border Line() => new() { Height = 1, Margin = new Thickness(6, 4, 6, 4), Background = Frozen(Color.FromArgb(0x1F, 255, 255, 255)) };
+
+    /// <summary>Opening: fades in, comes down 6 px and grows from 97% (200 ms).</summary>
+    public static void Arrive(FrameworkElement panel, double from = 0.97, double drop = 6)
+    {
+        var move = new TranslateTransform();
+        var grow = new ScaleTransform();
+        panel.RenderTransform = new TransformGroup { Children = { grow, move } };
+        var span = TimeSpan.FromMilliseconds(200);
+        var back = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.35 };
+        panel.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(140)));
+        grow.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(from, 1, span) { EasingFunction = back });
+        grow.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(from, 1, span) { EasingFunction = back });
+        if (drop != 0) move.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(-drop, 0, span) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+    }
+}

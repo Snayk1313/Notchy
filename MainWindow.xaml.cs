@@ -2576,6 +2576,12 @@ public partial class MainWindow : Window
             await NotesGlassTestAsync(folder);
             Application.Current.Shutdown();
         }
+        if (Environment.GetEnvironmentVariable("NOTCHY_NOTESTEXTTEST") == "1")
+        {
+            await NotesTextTestAsync(folder);
+            Application.Current.Shutdown();
+            return;
+        }
         if (Environment.GetEnvironmentVariable("NOTCHY_NOTESCARETTEST") == "1")
         {
             await NotesCaretTestAsync(folder);
