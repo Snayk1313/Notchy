@@ -1025,10 +1025,16 @@ public sealed partial class NoteEditor
         ["wouldnt"] = "wouldn't", ["couldnt"] = "couldn't", ["shouldnt"] = "shouldn't", ["im"] = "I'm", ["ive"] = "I've", ["thats"] = "that's",
     };
 
-    /// <summary>A space or a mark typed after a common typo ("voce"): the word fixed first ("você"). Ctrl+Z puts it back.</summary>
-    private void AutoFix(string typed)
+    /// <summary>What ends a word for the fixes (and a space, for the Markdown shortcut too).</summary>
+    private static bool IsFixMark(char c) => char.IsWhiteSpace(c) || ".,;:!?)".Contains(c);
+
+    /// <summary>
+    /// A space or a mark typed after a common typo ("voce"): the word fixed first ("você"). Ctrl+Z puts it back.
+    /// <paramref name="at"/>: where the mark already is (Windows' typing help puts it in without a text-input event).
+    /// </summary>
+    private void AutoFix(string typed, int? at = null)
     {
-        if (!AppSettings.Current.NotesAutocorrect || typed.Length != 1 || !(char.IsWhiteSpace(typed[0]) || ".,;:!?)".Contains(typed[0]))) return;
+        if (!AppSettings.Current.NotesAutocorrect || typed.Length != 1 || !IsFixMark(typed[0])) return;
         var fixes = _english ? FixesEn : FixesPt;
         string? Fix(string before, out string word)
         {
@@ -1044,21 +1050,21 @@ public sealed partial class NoteEditor
         if (_plain != null)
         {
             if (_plain.SelectionLength > 0) return;
-            int i = _plain.CaretIndex;
-            if (Fix(_plain.Text[..i], out var w) is not { } f) return;
+            int i = at ?? _plain.CaretIndex, keep = _plain.CaretIndex;
+            if (i > _plain.Text.Length || Fix(_plain.Text[..i], out var w) is not { } f) return;
             _plain.Select(i - w.Length, w.Length);
             _plain.SelectedText = f;
-            _plain.Select(i - w.Length + f.Length, 0);
+            _plain.Select(at == null ? i - w.Length + f.Length : keep + f.Length - w.Length, 0);
             return;
         }
         if (_rich == null || !_rich.Selection.IsEmpty) return;
-        var caret = _rich.CaretPosition;
-        if (Fix(caret.GetTextInRun(LogicalDirection.Backward), out var word) is not { } fix) return;
         var docStart = _rich.Document.ContentStart;
+        var caret = at is { } o ? docStart.GetPositionAtOffset(o) : _rich.CaretPosition;
+        if (caret == null || Fix(caret.GetTextInRun(LogicalDirection.Backward), out var word) is not { } fix) return;
         var from = caret.GetPositionAtOffset(-word.Length);
         if (from == null) return;
         int offset = docStart.GetOffsetToPosition(from);
         new TextRange(from, caret).Text = fix;
-        if (docStart.GetPositionAtOffset(offset + fix.Length) is { } after) _rich.CaretPosition = after;
+        if (docStart.GetPositionAtOffset(offset + fix.Length + (at == null ? 0 : 1)) is { } after) _rich.CaretPosition = after;
     }
 }

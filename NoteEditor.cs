@@ -121,7 +121,8 @@ public sealed partial class NoteEditor : Border
             _rich.PreviewKeyDown += OnRichKey;
             _rich.PreviewTextInput += (_, e) =>
             {
-                if (e.Text == " " && Shortcut()) { e.Handled = true; return; }
+                _inputSeen = true;
+                if (e.Text == " " && Shortcut()) { e.Handled = true; _inputSeen = false; return; }
                 AutoFix(e.Text);
                 _typed = e.Text.Length == 1 && !char.IsControl(e.Text[0]);
                 if (_typed && _rich.Selection.IsEmpty) Remember(1);
@@ -129,10 +130,12 @@ public sealed partial class NoteEditor : Border
             };
             _rich.TextChanged += (_, e) =>
             {
-                // a space that came in without a text-input event (Windows' typing help): the Markdown shortcut still applies
-                if (!_building && e.Changes.Count == 1 && e.Changes.First() is { AddedLength: 1, RemovedLength: 0 } added
-                    && _rich.Document.ContentStart.GetPositionAtOffset(added.Offset)?.GetTextInRun(LogicalDirection.Forward) is [' ', ..])
-                    Dispatcher.BeginInvoke(() => Shortcut(spaceIn: true), System.Windows.Threading.DispatcherPriority.Input);
+                // a space or a mark that came in without a text-input event (Windows' typing help): the Markdown shortcut and the fixes still apply
+                bool seen = _inputSeen;
+                _inputSeen = false;
+                if (!_building && !seen && e.Changes.Count == 1 && e.Changes.First() is { AddedLength: 1, RemovedLength: 0 } added
+                    && _rich.Document.ContentStart.GetPositionAtOffset(added.Offset)?.GetTextInRun(LogicalDirection.Forward) is [var c, ..] && IsFixMark(c))
+                    Dispatcher.BeginInvoke(() => { if (c != ' ' || !Shortcut(spaceIn: true)) AutoFix(c.ToString(), added.Offset); }, System.Windows.Threading.DispatcherPriority.Input);
                 if (_typed) { _typed = false; Rise(); }
                 AfterEdit();
                 if (!_building && _rich.CaretPosition.Paragraph is { } here && (here.Tag is LineTag { Kind: LineKind.Numbered } || here.NextBlock?.Tag is LineTag { Kind: LineKind.Numbered }))
@@ -164,8 +167,17 @@ public sealed partial class NoteEditor : Border
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             };
             _plain.SetResourceReference(Control.FontFamilyProperty, "UiFont");
-            _plain.TextChanged += (_, _) => { if (!_building) { Changed?.Invoke(); LanguageLater(); } RedrawMarks(); };
-            _plain.PreviewTextInput += (_, e) => AutoFix(e.Text);
+            _plain.TextChanged += (_, e) =>
+            {
+                bool seen = _inputSeen;
+                _inputSeen = false;
+                if (!_building && !seen && e.Changes.Count == 1 && e.Changes.First() is { AddedLength: 1, RemovedLength: 0 } added
+                    && added.Offset < _plain.Text.Length && _plain.Text[added.Offset] is var c && IsFixMark(c))
+                    Dispatcher.BeginInvoke(() => AutoFix(c.ToString(), added.Offset), System.Windows.Threading.DispatcherPriority.Input);
+                if (!_building) { Changed?.Invoke(); LanguageLater(); }
+                RedrawMarks();
+            };
+            _plain.PreviewTextInput += (_, e) => { _inputSeen = true; AutoFix(e.Text); };
             _plain.SelectionChanged += (_, _) => CaretMoved?.Invoke();
             Child = new Grid { Children = { _plain, (Caret = new NoteCaret(_plain, caret)), _layer } };
         }
@@ -178,7 +190,7 @@ public sealed partial class NoteEditor : Border
         AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, _) => { if (_markQuery.Length > 0) DrawMarks(); }));
     }
 
-    private bool _typed;
+    private bool _typed, _inputSeen;
     internal NoteCaret? Caret { get; private set; }
 
     /// <summary>

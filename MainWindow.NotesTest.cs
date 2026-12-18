@@ -1572,6 +1572,25 @@ public partial class MainWindow
         Type("a");
         await Task.Delay(200);
         Check("\"1. \" vira lista: espaço vindo do Windows", ed.Text == "abc\n1. a" && rich.CaretPosition.Paragraph?.Inlines.FirstInline is System.Windows.Documents.InlineUIContainer, ed.Text);
+        // the fixes too, with the space put straight in (.md and .txt)
+        ed.Text = "abc";
+        await Task.Delay(200);
+        rich.CaretPosition = rich.Document.ContentEnd.GetInsertionPosition(System.Windows.Documents.LogicalDirection.Backward);
+        foreach (char ch in " voce") { Type(ch.ToString()); await Task.Delay(30); }
+        rich.CaretPosition.InsertTextInRun(" ");
+        rich.CaretPosition = rich.Document.ContentEnd.GetInsertionPosition(System.Windows.Documents.LogicalDirection.Backward);
+        await Task.Delay(200);
+        Type("x");
+        await Task.Delay(200);
+        Check("corrige com o espaço vindo do Windows (.md)", ed.Text == "abc você x", ed.Text);
+        var plainEd = new NoteEditor(false, Colors.White);
+        plainEd.Text = "abc voce";
+        var pb = plainEd.Plain!;
+        pb.CaretIndex = pb.Text.Length;
+        pb.SelectedText = " ";
+        pb.CaretIndex = pb.Text.Length;
+        await Task.Delay(200);
+        Check("corrige com o espaço vindo do Windows (.txt)", plainEd.Text == "abc você " && pb.CaretIndex == pb.Text.Length, $"{plainEd.Text}|{pb.CaretIndex}");
         if (Environment.GetEnvironmentVariable("NOTCHY_NUMONLY") == "1") { File.AppendAllText(log, "SÓ NUMERADA" + Environment.NewLine); Application.Current.Shutdown(); return; }
         ed.Text = "# Lista\n\nComprar café\nRevisar\nLigar";
         await Task.Delay(300);
