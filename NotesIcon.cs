@@ -8,7 +8,7 @@ using System.Windows.Media.Imaging;
 namespace Notchy;
 
 /// <summary>
-/// Notchy Notas' own icon (a fuchsia page with Notchy's eyes and a pencil with a red eraser), drawn here so it needs no
+/// Notchy Notas' own icon (a fuchsia page with Notchy's eyes and two lines of writing, centred), drawn here so it needs no
 /// image file in the repo. Written once as a .ico beside the settings for "Abrir com"; the window shows it and gets its
 /// own taskbar button (an app id of its own), apart from Notchy's Settings.
 /// </summary>
@@ -16,28 +16,25 @@ internal static class NotesIcon
 {
     public const string AppId = "Notchy.Notas";
     /// <summary>Bumped when the drawing changes, so the .ico is written again.</summary>
-    private const int Version = 1;
+    private const int Version = 3;
 
     public static string File => Path.Combine(AppSettings.Folder, $"notas-{Version}.ico");
 
     private static Drawing Make()
     {
         var page = new LinearGradientBrush(Color.FromRgb(0xF7, 0xB4, 0xFF), Color.FromRgb(0xC9, 0x5B, 0xE0), new Point(0, 0), new Point(1, 1));
-        var g = new DrawingGroup();
-        void Add(Brush b, string path) => g.Children.Add(new GeometryDrawing(b, null, Geometry.Parse(path)));
-        Add(page, "M12 4h24l11 11v33a4 4 0 0 1-4 4H12a4 4 0 0 1-4-4V8a4 4 0 0 1 4-4z");
-        Add(new SolidColorBrush(Color.FromArgb(0x88, 255, 255, 255)), "M36 4v7a4 4 0 0 0 4 4h7z");
         var ink = new SolidColorBrush(Color.FromRgb(0x14, 0x0E, 0x1E));
-        g.Children.Add(new GeometryDrawing(ink, null, new RectangleGeometry(new Rect(17, 24, 6, 13), 3, 3)));
-        g.Children.Add(new GeometryDrawing(ink, null, new RectangleGeometry(new Rect(29, 24, 6, 13), 3, 3)));
-        // the pencil, over the page's corner (turned 45°)
-        var turn = new TransformGroup { Children = { new RotateTransform(45, 48, 46), new TranslateTransform(-2, -8) } };
-        var pencil = new DrawingGroup { Transform = turn };
-        pencil.Children.Add(new GeometryDrawing(new SolidColorBrush(Color.FromRgb(0xFF, 0xD3, 0x6B)), null, new RectangleGeometry(new Rect(44, 30, 8, 24), 2, 2)));
-        pencil.Children.Add(new GeometryDrawing(new SolidColorBrush(Color.FromRgb(0xF3, 0xD9, 0xB1)), null, Geometry.Parse("M44 54h8l-4 7z")));
-        pencil.Children.Add(new GeometryDrawing(ink, null, Geometry.Parse("M47 59.5h2l-1 1.8z")));
-        pencil.Children.Add(new GeometryDrawing(new SolidColorBrush(Color.FromRgb(0xFF, 0x5A, 0x5A)), null, new RectangleGeometry(new Rect(44, 30, 8, 5), 2, 2)));
-        g.Children.Add(pencil);
+        var faint = new SolidColorBrush(Color.FromArgb(0x8C, 0x14, 0x0E, 0x1E));
+        // the page is the middle of the square (no pencil off to a side pulling it off centre), 58 of the 64 tall
+        double k = 58 / 48.0;
+        var g = new DrawingGroup { Transform = new TransformGroup { Children = { new TranslateTransform(-32, -32), new ScaleTransform(k, k), new TranslateTransform(32, 32) } } };
+        void Add(Brush b, Geometry geo) => g.Children.Add(new GeometryDrawing(b, null, geo));
+        Add(page, Geometry.Parse("M16.5 8h24l11 11v33a4 4 0 0 1-4 4h-31a4 4 0 0 1-4-4V12a4 4 0 0 1 4-4z"));
+        Add(new SolidColorBrush(Color.FromArgb(0x88, 255, 255, 255)), Geometry.Parse("M40.5 8v7a4 4 0 0 0 4 4h7z"));
+        Add(ink, new RectangleGeometry(new Rect(21.5, 25, 6, 13), 3, 3));
+        Add(ink, new RectangleGeometry(new Rect(33.5, 25, 6, 13), 3, 3));
+        Add(faint, new RectangleGeometry(new Rect(21.5, 44, 18, 2.6), 1.3, 1.3));
+        Add(faint, new RectangleGeometry(new Rect(21.5, 49, 11, 2.6), 1.3, 1.3));
         g.Freeze();
         return g;
     }
@@ -59,11 +56,13 @@ internal static class NotesIcon
     }
 
     /// <summary>The .ico on disk (written the first time), or null if it can't be.</summary>
-    public static string? EnsureFile()
+    public static string? EnsureFile() => System.IO.File.Exists(File) ? File : Write(File);
+
+    /// <summary>The icon in every size Windows asks for, as a .ico at <paramref name="path"/> (also the launcher's, NotchyNotas.ico).</summary>
+    public static string? Write(string path)
     {
         try
         {
-            if (System.IO.File.Exists(File)) return File;
             int[] sizes = { 16, 20, 24, 32, 40, 48, 64, 256 };
             var pngs = new byte[sizes.Length][];
             for (int i = 0; i < sizes.Length; i++)
@@ -74,7 +73,7 @@ internal static class NotesIcon
                 enc.Save(ms);
                 pngs[i] = ms.ToArray();
             }
-            string tmp = File + ".tmp";
+            string tmp = path + ".tmp";
             using (var w = new BinaryWriter(System.IO.File.Create(tmp)))
             {
                 w.Write((short)0);
@@ -94,8 +93,8 @@ internal static class NotesIcon
                 }
                 foreach (var p in pngs) w.Write(p);
             }
-            System.IO.File.Move(tmp, File, true);
-            return File;
+            System.IO.File.Move(tmp, path, true);
+            return path;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

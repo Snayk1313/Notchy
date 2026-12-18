@@ -2584,6 +2584,20 @@ public partial class MainWindow : Window
             await NotesGlassTestAsync(folder);
             Application.Current.Shutdown();
         }
+        // the notes icon written as a file (NOTCHY_NOTESICON = where; the launcher's NotchyNotas.ico comes from it) and a picture
+        if (Environment.GetEnvironmentVariable("NOTCHY_NOTESICON") is { Length: > 0 } icoPath)
+        {
+            NotesIcon.Write(icoPath);
+            foreach (int size in new[] { 24, 32, 256 })
+            {
+                var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(NotesIcon.Render(size)));
+                using var f = System.IO.File.Create(System.IO.Path.Combine(folder, $"icone_{size}.png"));
+                enc.Save(f);
+            }
+            Application.Current.Shutdown();
+            return;
+        }
         // quick: a notification on a side, the window's own picture and where each part sits against the window's edges
         if (Environment.GetEnvironmentVariable("NOTCHY_SIDECUTTEST") == "1")
         {
