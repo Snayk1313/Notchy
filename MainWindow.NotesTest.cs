@@ -1718,6 +1718,20 @@ public partial class MainWindow
         ed.TestMenuPopup!.IsOpen = false;
         Shot("nt10_corretor");
 
+        // a note in English: the speller in English (its words aren't red), a typo still is
+        ed.Text = "This is a beautiful note about the things I need to do tomorrow, with one mistakke";
+        await Task.Delay(1500);
+        var good = Line(0).ContentStart.GetPositionAtOffset(12)!;
+        var typo = Line(0).ContentStart.GetPositionAtOffset(ed.Text.IndexOf("mistakke") + 3)!;
+        Check("nota em inglês: corretor em inglês", ed.TestEnglish && rich.Language.IetfLanguageTag.Equals("en-US", StringComparison.OrdinalIgnoreCase) && rich.GetSpellingError(good) == null,
+            $"inglês={ed.TestEnglish} idioma={rich.Language.IetfLanguageTag} bom={(rich.GetSpellingError(good) == null ? "ok" : "marcado")} erro={(rich.GetSpellingError(typo) != null ? "marcado" : "não")}");
+        // (the typo is only marked where Windows has English spelling: Settings > Idioma > English, "Digitação básica")
+        File.AppendAllText(log, $"      erro em inglês marcado: {rich.GetSpellingError(typo) != null}" + Environment.NewLine);
+        Shot("nt10b_corretor_ingles");
+        ed.Text = "Isso aqui é uma nota em português de novo, com o que eu preciso fazer";
+        await Task.Delay(300);
+        Check("e volta ao português", !ed.TestEnglish && rich.Language.IetfLanguageTag.Equals("pt-BR", StringComparison.OrdinalIgnoreCase), rich.Language.IetfLanguageTag);
+
         File.AppendAllText(log, (fails == 0 ? "TUDO OK" : $"{fails} FALHA(S)") + Environment.NewLine);
         w.Close();
     }

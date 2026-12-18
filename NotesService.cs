@@ -328,6 +328,7 @@ public static class NotesSend
     /// </summary>
     public static void Register(bool repoint)
     {
+        FollowDefault();
         try
         {
             string exe = Environment.ProcessPath ?? "";
@@ -374,6 +375,43 @@ public static class NotesSend
         }
     }
 
+    /// <summary>
+    /// The type's own class (Software\Classes\.txt's default value) set to Notchy Notas while the user has chosen it as the
+    /// app for that type, as WinRAR or 7-Zip do: some file managers take a file's icon from there, not from the choice
+    /// Windows keeps (they showed Notepad's icon on files that open here). What was there before is kept and put back
+    /// when another app is chosen, or Notchy goes.
+    /// </summary>
+    private static void FollowDefault(bool leaving = false)
+    {
+        try
+        {
+            var user = Microsoft.Win32.Registry.CurrentUser;
+            using var saved = user.CreateSubKey(@"Software\Notchy\Notas\Antes");
+            foreach (string ext in Types)
+            {
+                string exts = $@"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\{ext}";
+                string? chosen;
+                using (var latest = user.OpenSubKey(exts + @"\UserChoiceLatest\ProgId")) chosen = latest?.GetValue("ProgId") as string;
+                if (chosen == null) using (var choice = user.OpenSubKey(exts + @"\UserChoice")) chosen = choice?.GetValue("ProgId") as string;
+                using var type = user.CreateSubKey($@"Software\Classes\{ext}");
+                string? now = type.GetValue(null) as string;
+                bool ours = chosen == ProgId && !leaving;
+                if (ours && now != ProgId)
+                {
+                    saved.SetValue(ext, now ?? "");
+                    type.SetValue(null, ProgId);
+                }
+                else if (!ours && now == ProgId)
+                {
+                    string before = saved.GetValue(ext) as string ?? "";
+                    if (before.Length > 0) type.SetValue(null, before); else type.DeleteValue("", false);
+                    saved.DeleteValue(ext, false);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or System.Security.SecurityException) { App.Log(ex); }
+    }
+
     /// <summary>Uninstalling: every entry goes (a file made default here falls back to Windows' choice).</summary>
     public static void Unregister()
     {
@@ -383,6 +421,7 @@ public static class NotesSend
             user.DeleteSubKeyTree(@"Software\Classes\" + ProgId, false);
             foreach (string ext in Types)
                 using (var with = user.OpenSubKey($@"Software\Classes\{ext}\OpenWithProgids", true)) with?.DeleteValue(ProgId, false);
+            FollowDefault(leaving: true);
             user.DeleteSubKeyTree(@"Software\Notchy\Notas", false);
             using (var reg = user.OpenSubKey(@"Software\RegisteredApplications", true)) reg?.DeleteValue(AppName, false);
             SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero);

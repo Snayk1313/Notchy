@@ -945,6 +945,65 @@ public sealed partial class NoteEditor
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { App.Log(ex); }
     }
 
+    // ---------------------------------------------------------------- the note's language
+
+    private bool _english = Loc.Language == "en";
+    private System.Windows.Threading.DispatcherTimer? _langTimer;
+
+    private static readonly HashSet<string> WordsEn = new(StringComparer.Ordinal)
+    {
+        "the", "and", "is", "are", "was", "were", "to", "of", "you", "it", "that", "this", "with", "for", "not", "i", "my", "have",
+        "has", "be", "on", "in", "at", "what", "if", "or", "but", "we", "they", "he", "she", "will", "can", "just", "do", "don't",
+        "it's", "i'm", "your", "from", "about", "there", "would", "should", "get", "need",
+    };
+    private static readonly HashSet<string> WordsPt = new(StringComparer.Ordinal)
+    {
+        "de", "que", "não", "é", "o", "os", "as", "um", "uma", "para", "pra", "com", "em", "do", "da", "dos", "das", "no", "na",
+        "mas", "se", "por", "eu", "você", "isso", "está", "tá", "muito", "mais", "também", "quando", "ele", "ela", "nós",
+        "seu", "sua", "meu", "minha", "foi", "ser", "ter", "tem", "como", "já", "só", "ao", "aos", "nao", "voce",
+    };
+
+    /// <summary>
+    /// Is this text English? By the small words both languages use most ("the", "and" / "de", "que"); null when there are
+    /// too few of them to tell (a list of names, a short note): the language stays as it was.
+    /// </summary>
+    internal static bool? LooksEnglish(string text)
+    {
+        int en = 0, pt = 0;
+        foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(text.Length > 4000 ? text[..4000] : text, @"[\p{L}']+"))
+        {
+            string w = m.Value.ToLowerInvariant();
+            if (WordsEn.Contains(w)) en++;
+            else if (WordsPt.Contains(w)) pt++;
+        }
+        return en + pt < 3 ? null : en > pt;
+    }
+
+    /// <summary>
+    /// The speller (and the common typos fixed) in the note's language: a note written in English isn't all red. Decided
+    /// for the whole note; a mixed one goes by what it has most of.
+    /// </summary>
+    private void FollowLanguage(string text)
+    {
+        if (LooksEnglish(text) is not { } english || english == _english && ((TextBoxBase?)_rich ?? _plain)?.Language.IetfLanguageTag.Equals(english ? "en-US" : "pt-BR", StringComparison.OrdinalIgnoreCase) == true) return;
+        _english = english;
+        if (((TextBoxBase?)_rich ?? _plain) is { } box) box.Language = System.Windows.Markup.XmlLanguage.GetLanguage(english ? "en-US" : "pt-BR");
+    }
+
+    /// <summary>After typing stops for a moment: the language looked at again (the speller checks the whole note anew when it changes).</summary>
+    private void LanguageLater()
+    {
+        if (_langTimer == null)
+        {
+            _langTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1500) };
+            _langTimer.Tick += (_, _) => { _langTimer.Stop(); FollowLanguage(Text); };
+        }
+        _langTimer.Stop();
+        _langTimer.Start();
+    }
+
+    internal bool TestEnglish => _english;
+
     // ---------------------------------------------------------------- common typos
 
     private static readonly Dictionary<string, string> FixesPt = new()
@@ -963,7 +1022,7 @@ public sealed partial class NoteEditor
     private void AutoFix(string typed)
     {
         if (!AppSettings.Current.NotesAutocorrect || typed.Length != 1 || !(char.IsWhiteSpace(typed[0]) || ".,;:!?)".Contains(typed[0]))) return;
-        var fixes = Loc.Language == "en" ? FixesEn : FixesPt;
+        var fixes = _english ? FixesEn : FixesPt;
         string? Fix(string before, out string word)
         {
             int k = before.Length;

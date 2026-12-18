@@ -116,7 +116,7 @@ public sealed partial class NoteEditor : Border
             };
             _rich.SetResourceReference(Control.FontFamilyProperty, "UiFont");
             _rich.Document = NewDocument();
-            _rich.TextChanged += (_, _) => { if (!_building) { _ticks.Clear(); Changed?.Invoke(); } RedrawMarks(); };
+            _rich.TextChanged += (_, _) => { if (!_building) { _ticks.Clear(); Changed?.Invoke(); LanguageLater(); } RedrawMarks(); };
             _rich.PreviewKeyDown += BeforeEdit; // (before OnRichKey: it handles Enter)
             _rich.PreviewKeyDown += OnRichKey;
             _rich.PreviewTextInput += (_, e) =>
@@ -160,7 +160,7 @@ public sealed partial class NoteEditor : Border
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             };
             _plain.SetResourceReference(Control.FontFamilyProperty, "UiFont");
-            _plain.TextChanged += (_, _) => { if (!_building) Changed?.Invoke(); RedrawMarks(); };
+            _plain.TextChanged += (_, _) => { if (!_building) { Changed?.Invoke(); LanguageLater(); } RedrawMarks(); };
             _plain.PreviewTextInput += (_, e) => AutoFix(e.Text);
             _plain.SelectionChanged += (_, _) => CaretMoved?.Invoke();
             Child = new Grid { Children = { _plain, (Caret = new NoteCaret(_plain, caret)), _layer } };
@@ -250,6 +250,7 @@ public sealed partial class NoteEditor : Border
                 }
             }
             finally { _building = false; }
+            FollowLanguage(value);
         }
     }
 
