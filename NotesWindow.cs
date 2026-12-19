@@ -561,7 +561,7 @@ public sealed partial class NotesWindow : Window
     internal void SaveForExit() => LeaveFile();
 
     /// <summary>A note saves itself (this runs a moment after typing stops); a file from elsewhere only on Ctrl+S.</summary>
-    private void Flush()
+    internal void Flush()
     {
         _saveTimer.Stop();
         if (!IsNote) return;
@@ -781,6 +781,12 @@ public sealed partial class NotesWindow : Window
         if (_file == null || !File.Exists(_file.Path) || !_file.ChangedOnDisk()) { RenderList(); return; }
         if (!_dirty) { OpenFile(_file.Path, keepCreated: true); return; }
         AskChanged();
+    }
+
+    internal void FolderChanged()
+    {
+        if (IsNote && !_dirty && !File.Exists(_file!.Path)) OpenFile(null);
+        else RenderList();
     }
 
     private void AskChanged()

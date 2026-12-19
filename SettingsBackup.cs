@@ -16,7 +16,8 @@ namespace Notchy;
 public static class SettingsBackup
 {
     public const string Extension = ".notchy";
-    private const string AlarmsKey = "$alarms";
+    private const string AlarmsKey = "$alarms", NotesKey = "$notes";
+    public const string NotesGroup = "notes";
 
     /// <summary>A group of options; <see cref="Props"/> are <see cref="AppSettings"/>' property names.</summary>
     public sealed record Group(string Key, bool OnByDefault, string[] Props);
@@ -33,6 +34,8 @@ public static class SettingsBackup
         new("sounds", true, new[] { "SoundsEnabled", "SoundVolume", "AlarmVolume", "SoundOpenClose", "SoundClicks", "SoundFocus", "SoundNotice", "LyricsEnabled", "NotesTyping", "NotesTypingVolume" }),
         new("clip", true, new[] { "ClipEnabled", "ClipMaxItems", "ClipMaxDays", "ClipSaveToDisk", "ClipIgnoredApps" }),
         new("claude", true, new[] { "ClaudeEnabled", "ClaudeSoundDone", "ClaudeSoundAttention", "ClaudeAnswerOnIsland", "ClaudeWindowsNotifications", "ClaudeShowInCompact", "ClaudePod", "ChatTranslateTo", "ChatUseGemini" }),
+        // (personal, in a file that may be passed on: off unless ticked)
+        new(NotesGroup, false, new[] { NotesKey }),
         // (another PC may have other screens and folders: off unless ticked)
         new("place", false, new[] { "Place", "PlaceDrag", "PlaceRules" }),
         new("paths", false, new[] { "CaptureFolder", "NotesFolder" }),
@@ -42,6 +45,7 @@ public static class SettingsBackup
     public static string? Label(string prop) => prop switch
     {
         AlarmsKey => Loc.T("bk.alarms"),
+        _ when prop.StartsWith(NotesKey) => prop[NotesKey.Length..], // (a note's own name)
         "Size" => Loc.T("s.size"), "Style" => Loc.T("s.style"), "GlowLevel" => Loc.T("s.glow"), "EyeColor" => Loc.T("s.eyecolor"),
         "IntroAnimation" => Loc.T("s.intro"), "Open" => Loc.T("s.open"), "Speed" => Loc.T("s.speed"), "Language" => Loc.T("gen.language"),
         "BatteryLowPercent" => Loc.T("s.batlow"), "ClipHotkey" => Loc.T("s.cl.key"), "CaptureHotkey" => Loc.T("s.cap.key"), "NotesQuickHotkey" => Loc.T("s.no.quick"), "NotesScale" => Loc.T("s.no.scale"), "NotesZoom" => Loc.T("s.no.zoom"), "NotesWrap" => Loc.T("s.no.wrap"),
@@ -69,6 +73,7 @@ public static class SettingsBackup
         public string Version = "", Pc = "", Name = "";
         public DateTime Made;
         public JsonObject Groups = new();
+        public NotesBackup Notes = new();
     }
 
     /// <summary>The ticked groups' options (and the alarms, with Alarmes e foco), as the file's text.</summary>
@@ -82,9 +87,10 @@ public static class SettingsBackup
             foreach (var p in g.Props)
             {
                 if (p == AlarmsKey) o[p] = JsonSerializer.SerializeToNode(alarms.ToList());
+                else if (p == NotesKey) { if (NotesBackup.Pack(NotesStore.Folder) is { } notes) o[p] = notes; }
                 else if (all[p] is { } v) o[p] = v.DeepClone();
             }
-            groups[g.Key] = o;
+            if (o.Count > 0) groups[g.Key] = o;
         }
         var file = new JsonObject
         {
@@ -109,6 +115,12 @@ public static class SettingsBackup
                 if (groups[g.Key] is JsonObject go)
                 {
                     var keep = new JsonObject();
+                    if (g.Key == NotesGroup)
+                    {
+                        f.Notes = NotesBackup.Parse(go[NotesKey]);
+                        if (!f.Notes.Empty) f.Groups[g.Key] = keep;
+                        continue;
+                    }
                     foreach (var p in g.Props)
                         if (go[p] is { } v) keep[p] = v.DeepClone();
                     if (keep.Count > 0) f.Groups[g.Key] = keep;
@@ -130,13 +142,18 @@ public static class SettingsBackup
         foreach (var g in Groups)
         {
             if (f.Groups[g.Key] is not JsonObject go) continue;
+            if (g.Key == NotesGroup)
+            {
+                list.Add((g, f.Notes.Coming(NotesStore.Folder).names.Select(n => NotesKey + n).ToList()));
+                continue;
+            }
             var changed = go.Where(kv => !JsonNode.DeepEquals(kv.Value, now[kv.Key])).Select(kv => kv.Key).ToList();
             list.Add((g, changed));
         }
         return list;
     }
 
-    /// <summary>The settings with the ticked groups taken from the file, and the file's alarms if those come too (else null).</summary>
+    /// <summary>The settings with the ticked groups taken from the file (the notes apart: <see cref="Loaded.Notes"/>), and the file's alarms if those come too (else null).</summary>
     public static (AppSettings settings, List<Alarm>? alarms) Apply(Loaded f, IEnumerable<string> keys, AppSettings s)
     {
         var all = (JsonObject)JsonSerializer.SerializeToNode(s)!;

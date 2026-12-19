@@ -21,6 +21,8 @@ public sealed partial class SettingsWindow
     private HashSet<string> _bkApply = new(), _bkOpen = new();
     private string? _bkExportNote, _bkImportNote;
     private int _bkDone = -1; // options changed by the last import (-1: none to undo)
+    private readonly List<(string path, byte[] data)> _bkNotes = new(); // (the notes and pictures it brought)
+    private bool _bkNotesFailed;
 
     private void BackupSection(StackPanel page)
     {
@@ -128,6 +130,7 @@ public sealed partial class SettingsWindow
         if (dialog.ShowDialog(this) != true) return;
         try
         {
+            if (_bkTicks.Contains(SettingsBackup.NotesGroup)) Island?.SaveOpenNotes();
             File.WriteAllText(dialog.FileName, SettingsBackup.Export(_bkTicks, S, Island?.AlarmsForBackup ?? new List<Alarm>()));
             _bkExportNote = Loc.F("bk.saved", dialog.FileName);
             _bkExporting = false;
@@ -192,9 +195,11 @@ public sealed partial class SettingsWindow
         foreach (var (group, props) in changes)
         {
             string key = group.Key;
-            string count = props.Count == 0 ? Loc.T("bk.none") : props.Count == 1 ? Loc.T("bk.one") : Loc.F("bk.n", props.Count);
+            bool notes = key == SettingsBackup.NotesGroup;
+            string count = notes && !f.Notes.Coming(NotesStore.Folder).pictures ? props.Count == 1 ? Loc.T("bk.notes.one") : Loc.F("bk.notes.n", props.Count)
+                : props.Count == 0 ? Loc.T("bk.none") : props.Count == 1 ? Loc.T("bk.one") : Loc.F("bk.n", props.Count);
             bool open = _bkOpen.Contains(key) && props.Count > 0;
-            var tile = TickTile(Loc.T("bk.g." + key), "", _bkApply.Contains(key), props.Count > 0,
+            var tile = TickTile(Loc.T("bk.g." + key), notes ? Loc.T("bk.notes.d") : "", _bkApply.Contains(key), props.Count > 0,
                 on => { if (on) _bkApply.Add(key); else _bkApply.Remove(key); },
                 count + (props.Count > 0 ? (open ? "  ˅" : "  ›") : ""),
                 () => { if (!_bkOpen.Remove(key)) _bkOpen.Add(key); Rebuild(); });
@@ -217,11 +222,20 @@ public sealed partial class SettingsWindow
     {
         if (_bkFile == null || _bkApply.Count == 0) return;
         var alarms = Island?.AlarmsForBackup.ToList() ?? new List<Alarm>();
-        int changed = Changes(_bkFile).Where(c => _bkApply.Contains(c.group.Key)).Sum(c => c.props.Count);
+        int changed = Changes(_bkFile).Where(c => _bkApply.Contains(c.group.Key) && c.group.Key != SettingsBackup.NotesGroup).Sum(c => c.props.Count);
         SettingsBackup.KeepForUndo(S, alarms);
         var (next, newAlarms) = SettingsBackup.Apply(_bkFile, _bkApply, S);
         AppSettings.Replace(next);
         if (newAlarms != null) Island?.ReplaceAlarms(newAlarms);
+        _bkNotes.Clear();
+        _bkNotesFailed = false;
+        if (_bkApply.Contains(SettingsBackup.NotesGroup))
+        {
+            Island?.SaveOpenNotes();
+            try { _bkFile.Notes.Bring(NotesStore.Folder, _bkNotes); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { App.Log(ex); _bkNotesFailed = true; }
+            Island?.RefreshNotes();
+        }
         _bkFile = null;
         _bkDone = changed;
         SoundService.Play(Sfx.Done);
@@ -233,6 +247,13 @@ public sealed partial class SettingsWindow
         if (SettingsBackup.ReadUndo() is not { } before) return;
         AppSettings.Replace(before.settings);
         Island?.ReplaceAlarms(before.alarms);
+        if (_bkNotes.Count > 0)
+        {
+            Island?.SaveOpenNotes(); // (written in since: it stays)
+            NotesBackup.TakeBack(_bkNotes);
+            _bkNotes.Clear();
+            Island?.RefreshNotes();
+        }
         _bkDone = -1;
         _bkImportNote = "✓ " + Loc.T("bk.undone");
         _bkImportGood = true;
@@ -270,6 +291,16 @@ public sealed partial class SettingsWindow
     }
 #endif
 
+    private string DoneText()
+    {
+        int notes = _bkNotes.Count(n => NotesStore.IsNote(n.path));
+        var said = new List<string>();
+        if (_bkDone > 0 || _bkNotes.Count == 0 && !_bkNotesFailed) said.Add(_bkDone == 1 ? Loc.T("bk.done.one") : Loc.F("bk.done", _bkDone));
+        if (_bkNotes.Count > 0) said.Add(notes > 0 ? Loc.F("bk.done.notes", notes) : Loc.F("bk.done.pics", _bkNotes.Count));
+        if (_bkNotesFailed) said.Add(Loc.T("bk.done.notesfail"));
+        return (_bkNotesFailed ? "" : "✓  ") + string.Join(" ", said);
+    }
+
     private UIElement DoneStrip()
     {
         var row = new DockPanel { Margin = new Thickness(16, 2, 16, 12), Tag = new GlideKey("bk:done") };
@@ -278,8 +309,8 @@ public sealed partial class SettingsWindow
         row.Children.Add(undo);
         row.Children.Add(new TextBlock
         {
-            Text = "✓  " + (_bkDone == 1 ? Loc.T("bk.done.one") : Loc.F("bk.done", _bkDone)), FontSize = 12, FontWeight = FontWeights.SemiBold,
-            Foreground = new SolidColorBrush(HappyGreen), VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap
+            Text = DoneText(), FontSize = 12, FontWeight = FontWeights.SemiBold,
+            Foreground = new SolidColorBrush(_bkNotesFailed ? Color.FromRgb(0xFF, 0xB0, 0xB0) : HappyGreen), VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap
         });
         return row;
     }

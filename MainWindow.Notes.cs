@@ -216,6 +216,22 @@ public partial class MainWindow
         return problem;
     }
 
+    /// <summary>What's being written, here and in the window, goes to the files now (the backup reads them).</summary>
+    internal void SaveOpenNotes()
+    {
+        FlushNote();
+        NotesWindow.Current?.Flush();
+    }
+
+    /// <summary>Notes came to the folder or left it: the lists, and whatever was open and isn't there anymore.</summary>
+    internal void RefreshNotes()
+    {
+        NotesWindow.Current?.FolderChanged();
+        if (_noteFile == null) return;
+        if (_noteFile.Path is var path && !File.Exists(path) && !_noteDirty) OpenNote(null);
+        else RenderNotesList();
+    }
+
     /// <summary>Leaving the tab (or the island closing): the note saved and the keyboard given back.</summary>
     private void LeaveNotes()
     {

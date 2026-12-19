@@ -10173,7 +10173,8 @@ public partial class MainWindow : Window
         // Sobre → Backup: the self-check, the export panel, a file read for import. Nothing is applied or saved.
         if (Environment.GetEnvironmentVariable("NOTCHY_BACKUPTEST") == "1")
         {
-            System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "backup.txt"), SettingsBackup.SelfCheck());
+            System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "backup.txt"), SettingsBackup.SelfCheck() + NotesBackup.SelfCheck(folder));
+            NotesStore.Folder = System.IO.Path.Combine(folder, "nb-a"); // (never the user's notes)
             var other = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(System.Text.Json.JsonSerializer.Serialize(S))!;
             other.Size = S.Size == IslandSize.Large ? IslandSize.Compact : IslandSize.Large;
             other.EyeColor = S.EyeColor == "#C4B0FF" ? "#FFFFFF" : "#C4B0FF";
@@ -10182,6 +10183,7 @@ public partial class MainWindow : Window
             other.CaptureHotkey = "Ctrl+Shift+S";
             var file = System.IO.Path.Combine(folder, "Notchy-config-teste" + SettingsBackup.Extension);
             System.IO.File.WriteAllText(file, SettingsBackup.Export(SettingsBackup.Groups.Select(g => g.Key), other, new[] { new Alarm { Hour = 6, Minute = 45 } }));
+            NotesStore.Folder = System.IO.Path.Combine(folder, "nb-vazia");
             sw.ShowPage("about");
             await Task.Delay(700);
             sw.TestBackup(true);
@@ -10194,6 +10196,11 @@ public partial class MainWindow : Window
             sw.ScrollPageTo(330);
             await Task.Delay(300);
             RenderSettings("backup_import");
+            sw.TestBackup(false, file, "notes");
+            await Task.Delay(600);
+            sw.ScrollPageTo(900);
+            await Task.Delay(300);
+            RenderSettings("backup_notes");
             System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "bad.notchy"), "{ nada }");
             sw.TestBackup(false, System.IO.Path.Combine(folder, "bad.notchy"));
             await Task.Delay(500);
