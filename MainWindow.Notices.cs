@@ -1849,9 +1849,9 @@ public partial class MainWindow
     /// Drag <paramref name="handle"/> sideways: <paramref name="parts"/> follow it, fading; let go far enough and they fly
     /// out and <paramref name="clear"/> runs, otherwise they spring back. A press that didn't move stays a click.
     /// With <paramref name="pull"/>, dragging it down (or up) instead stretches it a little and, while held, opens or
-    /// closes all of its text as it passes the mark (<see cref="LivePull"/>); the first few pixels decide which way the drag goes.
+    /// closes all of its text as it passes the mark (<see cref="LivePull"/>); the first few pixels decide which way the drag goes. <paramref name="follow"/> has the first say over a vertical drag.
     /// </summary>
-    private void SwipeToClear(FrameworkElement handle, Func<IEnumerable<FrameworkElement>> parts, Action clear, Func<bool>? active = null, Func<bool, bool>? pull = null)
+    private void SwipeToClear(FrameworkElement handle, Func<IEnumerable<FrameworkElement>> parts, Action clear, Func<bool>? active = null, Func<bool, bool>? pull = null, NoticeFollow? follow = null)
     {
         var live = pull == null ? null : new LivePull(pull);
         Point? start = null;
@@ -1932,6 +1932,7 @@ public partial class MainWindow
             }
             if (pulling)
             {
+                if (follow?.Move(dy) == true) return;
                 Stretch(dy);
                 live!.Update(dy);
             }
@@ -1946,6 +1947,7 @@ public partial class MainWindow
             {
                 pulling = false;
                 handle.ReleaseMouseCapture();
+                follow?.LetGo();
                 Unstretch(); // (opened or closed already, while it was pulled)
                 return;
             }
@@ -1961,6 +1963,7 @@ public partial class MainWindow
             {
                 pulling = false;
                 start = null;
+                follow?.LetGo();
                 Unstretch();
                 return;
             }

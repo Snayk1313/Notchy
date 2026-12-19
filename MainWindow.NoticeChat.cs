@@ -65,7 +65,8 @@ public partial class MainWindow
         SoftHover(front);
 
         // ---- what opens under it (the bubbles are made the first time it does)
-        var bubbles = new StackPanel { Margin = new Thickness(48, 0, 8, 4) };
+        var bubbles = new StackPanel { Margin = new Thickness(48, 0, 8, 4), VerticalAlignment = VerticalAlignment.Bottom };
+        var older = new Border { Child = bubbles }; // ("Ver mais" and "Ver menos" unfold and fold it from above)
         var made = new Dictionary<Notice, Border>();
         Action showMore = () => { }; // (ShowMore, once the card exists)
         var morePill = ListPill("", "", false, () => showMore());
@@ -74,7 +75,7 @@ public partial class MainWindow
         morePill.Margin = new Thickness(0, 0, 6, 0);
         var openPill = ListPill(Glyph(0xE8A7), Loc.F("notif.openin", all[0].App), false, () => OpenNoticeApp(all[0]));
         var foot = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(48, 2, 8, 9), Children = { morePill, openPill } };
-        var inner = new StackPanel { VerticalAlignment = VerticalAlignment.Top, Visibility = Visibility.Collapsed, Opacity = 0, Children = { bubbles, foot } };
+        var inner = new StackPanel { VerticalAlignment = VerticalAlignment.Top, Visibility = Visibility.Collapsed, Opacity = 0, Children = { older, foot } };
         var fold = new Border { Child = inner, Height = 0, ClipToBounds = true };
 
         var rest = White(0x10);
@@ -99,9 +100,13 @@ public partial class MainWindow
             Labels();
         }
 
+        int olderTurn = 0;
         // the bubbles as the messages are now: only the new ones are made
         void Bubbles()
         {
+            olderTurn++; // (still folding or unfolding: at its size already)
+            older.BeginAnimation(HeightProperty, null);
+            older.Height = double.NaN;
             var want = all.Take(showing).Reverse().ToList();
             foreach (var gone in made.Keys.Except(want).ToList()) made.Remove(gone);
             double room = (card.ActualWidth > 0 ? card.ActualWidth : 440) - bubbles.Margin.Left - bubbles.Margin.Right;
@@ -157,23 +162,55 @@ public partial class MainWindow
             fold.BeginAnimation(HeightProperty, grow);
         }
 
-        // the older ones come in above: what was being read, and the button under the mouse, stay where they are
+        // the older ones unfold above, or fold away: what was being read, and the button under the mouse, stay where they are
         void ShowMore()
         {
-            showing = showing >= all.Count ? ChatBubbles : showing + ChatMoreBubbles;
-            var before = ListGlide.Snap(_subPage);
-            var sv = FindScroller(_subPage);
-            double y = sv == null ? 0 : foot.TranslatePoint(new Point(), sv).Y;
-            Bubbles();
-            Labels();
-            FitSubPage();
-            _subPage.UpdateLayout();
-            if (sv != null)
+            bool less = showing >= all.Count;
+            double from = older.ActualHeight;
+            var had = made.Keys.ToHashSet();
+            showing = less ? ChatBubbles : showing + ChatMoreBubbles;
+            var time = TimeSpan.FromMilliseconds(Dur(340));
+            void Fade(Border b, double to) => b.BeginAnimation(OpacityProperty, new DoubleAnimation(to, less ? time * 0.6 : time) { EasingFunction = ease });
+            double to = bubbles.Margin.Bottom;
+            if (less)
             {
-                sv.ScrollToVerticalOffset(sv.VerticalOffset + foot.TranslatePoint(new Point(), sv).Y - y);
-                sv.UpdateLayout();
+                // (they stay until it has folded over them)
+                olderTurn++;
+                older.BeginAnimation(HeightProperty, null);
+                var stay = all.Take(showing).ToHashSet();
+                foreach (var (n, b) in made)
+                    if (stay.Contains(n)) to += b.DesiredSize.Height;
+                    else Fade(b, 0);
             }
-            ListGlide.Play(_subPage, before, Dur(300));
+            else
+            {
+                Bubbles();
+                foreach (var (n, b) in made)
+                {
+                    if (!had.Contains(n)) b.Opacity = 0;
+                    if (b.Opacity < 1) Fade(b, 1);
+                }
+                bubbles.Measure(new Size(older.ActualWidth, double.PositiveInfinity));
+                to = bubbles.DesiredSize.Height;
+            }
+            Labels();
+            older.Height = to;
+            MeasureAgain(older);
+            FitSubPage(); // (the island knows the final height first)
+            int turnNow = olderTurn;
+            var sv = FindScroller(_subPage);
+            double start = sv?.VerticalOffset ?? 0, end = Math.Max(0, start + to - from);
+            void Along(object? sender, SizeChangedEventArgs e) => sv?.ScrollToVerticalOffset(start + (end - start) * Math.Clamp((e.NewSize.Height - from) / (to - from), 0, 1));
+            if (Math.Abs(to - from) >= 1) older.SizeChanged += Along;
+            var grow = new DoubleAnimation(from, to, time) { EasingFunction = ease };
+            grow.Completed += (_, _) =>
+            {
+                older.SizeChanged -= Along;
+                if (turnNow != olderTurn) return;
+                Bubbles();
+                sv?.ScrollToVerticalOffset(end);
+            };
+            older.BeginAnimation(HeightProperty, grow);
         }
 
         bool Update(List<Notice> now)
@@ -215,16 +252,38 @@ public partial class MainWindow
             if (IsOpen()) Open(false);
             else OpenNoticeApp(all[0]);
         };
-        // swiped, the whole conversation goes, open or closed; pulled down it opens, up it closes
-        SwipeToClear(card, () => new[] { card }, () => ClearNotices(all, Loc.F("notif.cleared.chat", all[0].Title), null, here: true),
-            pull: down =>
-            {
-                if (down == IsOpen()) return false;
-                Open(down);
-                return true;
-            });
+        // the long bubble the drag began on, if any (the card's own press comes first, on its way in)
+        NoticeFollow? held = null;
+        card.PreviewMouseLeftButtonDown += (_, e) =>
+        {
+            held = null;
+            for (var at = e.OriginalSource as DependencyObject; at != null && at != card; at = at is Visual ? VisualTreeHelper.GetParent(at) : LogicalTreeHelper.GetParent(at))
+                if (at is Border b && _noticeFollow.TryGetValue(b, out var its)) held = its;
+        };
+        // swiped, the whole conversation goes, open or closed; pulled down it opens, up it closes (a long bubble follows the mouse instead)
+        var follow = new NoticeFollow(dy => IsOpen() && held?.Move(dy) == true, () => held?.LetGo());
+        SwipeToClear(card, () => new[] { card }, () => ClearNotices(all, Loc.F("notif.cleared.chat", all[0].Title), null, here: true), pull: Pull, follow: follow);
+        _noticeRowPull.AddOrUpdate(card, Pull);
+        _noticeFollow.AddOrUpdate(card, follow);
         return card;
+
+        bool Pull(bool down)
+        {
+            if (down == IsOpen()) return false;
+            Open(down);
+            return true;
+        }
     }
+
+    /// <summary>Something inside changed and is about to be measured by hand: WPF only tells the parents at the next layout, and gives the old size until then.</summary>
+    private void MeasureAgain(UIElement changed)
+    {
+        for (DependencyObject? at = changed; at != null && at != _subPage; at = VisualTreeHelper.GetParent(at)) (at as UIElement)?.InvalidateMeasure();
+    }
+
+    /// <summary>What a vertical drag moves along with the mouse. Move: how far it went; false when this drag isn't for it. LetGo: it settles open or closed.</summary>
+    private sealed record NoticeFollow(Func<double, bool> Move, Action LetGo);
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Border, NoticeFollow> _noticeFollow = new();
 
     /// <summary>The "▾" in its small pill (turned by <paramref name="turn"/>).</summary>
     private static Border ChatChevron(double height, out RotateTransform turn)
@@ -247,7 +306,7 @@ public partial class MainWindow
         var copy = NoticeCopyPill(said);
         (copy.HorizontalAlignment, copy.Margin) = (HorizontalAlignment.Left, new Thickness(0, 6, 0, 2));
         var texts = new StackPanel { Children = { text, copy } };
-        var end = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(10, 0, 0, isLong ? 0 : 1), VerticalAlignment = VerticalAlignment.Bottom, Children = { when } };
+        var end = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(10, isLong ? 1 : 0, 0, isLong ? 0 : 1), VerticalAlignment = isLong ? VerticalAlignment.Top : VerticalAlignment.Bottom, Children = { when } };
         var grid = new Grid { ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } }, Children = { texts, end } };
         Grid.SetColumn(end, 1);
         var bubble = new Border { Child = grid, Padding = new Thickness(10, 4, 10, 5), Margin = new Thickness(0, 0, 0, 3), Background = White(0x1C), ClipToBounds = true, Cursor = Cursors.Hand, ToolTip = Loc.F("notif.open", n.App),
@@ -260,6 +319,7 @@ public partial class MainWindow
             copy.Visibility = all ? Visibility.Visible : Visibility.Collapsed;
         }
         Look(_noticeOpenRows.Contains(n));
+        copy.Opacity = _noticeOpenRows.Contains(n) ? 1 : 0;
         SoftHover(bubble, 0x2B, rest: 0x1C);
         bubble.MouseLeftButtonUp += (_, e) =>
         {
@@ -268,6 +328,9 @@ public partial class MainWindow
             OpenNoticeApp(n);
         };
         if (!isLong) return bubble;
+        // how tall on one line and with all of its text; how tall as a drag took it; whether this drag moves it
+        double one = 0, full = 0, held = 0;
+        bool? follows = null;
         var more = ChatChevron(14, out var turn);
         more.ToolTip = Loc.T("notif.more");
         more.Margin = new Thickness(6, 0, -3, 0);
@@ -279,29 +342,102 @@ public partial class MainWindow
         {
             e.Handled = true;
             SoundService.Play(Sfx.Click);
-            bool all = _noticeOpenRows.Add(n);
-            if (!all) _noticeOpenRows.Remove(n);
-            more.ToolTip = Loc.T(all ? "notif.less" : "notif.more");
-            turn.BeginAnimation(RotateTransform.AngleProperty, new DoubleAnimation(all ? 180 : 0, TimeSpan.FromMilliseconds(Dur(320))));
-            double from = bubble.ActualHeight;
-            bubble.BeginAnimation(HeightProperty, null);
+            SetOpen(!_noticeOpenRows.Contains(n));
+        };
+        // while it moves, the line its edge is crossing fades out instead of being cut
+        var edge = new LinearGradientBrush(Colors.Black, Colors.Transparent, 90) { MappingMode = BrushMappingMode.Absolute };
+        bubble.SizeChanged += (_, e) =>
+        {
+            double h = e.NewSize.Height, soft = Math.Min(12, Math.Min(full - h, h - one)), end = h - bubble.Padding.Top - bubble.Padding.Bottom;
+            (edge.StartPoint, edge.EndPoint) = (new Point(0, end - soft), new Point(0, end));
+            texts.OpacityMask = soft > 0.5 ? edge : null;
+            // pulled open past the end of the list: the list goes up by as much
+            if (follows == true && !_noticeOpenRows.Contains(n) && FindScroller(_subPage) is { } sv)
+            {
+                double over = Math.Min(bubble.TranslatePoint(new Point(0, h), sv).Y + ScrollPolish.FadeWidth - sv.ViewportHeight, h - e.PreviousSize.Height);
+                if (over > 0) sv.ScrollToVerticalOffset(sv.VerticalOffset + over);
+            }
+        };
+        _noticeFollow.AddOrUpdate(bubble, new NoticeFollow(Move, LetGo));
+        return bubble;
+
+        double Tall(bool all)
+        {
             Look(all);
+            MeasureAgain(text);
             bubble.Measure(new Size(bubble.ActualWidth, double.PositiveInfinity));
-            double to = bubble.DesiredSize.Height - bubble.Margin.Bottom;
+            return bubble.DesiredSize.Height - bubble.Margin.Bottom;
+        }
+
+        // its height now, free to be measured
+        double Free()
+        {
+            double h = double.IsNaN(bubble.Height) ? bubble.ActualHeight : bubble.Height;
+            bubble.BeginAnimation(HeightProperty, null);
+            bubble.Height = double.NaN;
+            return h;
+        }
+
+        // its lower edge goes with the mouse, between one line and all of the text (a little past it, with resistance)
+        bool Move(double dy)
+        {
+            bool open = _noticeOpenRows.Contains(n);
+            if (follows == null)
+            {
+                follows = open != dy > 0;
+                if (follows == false) return false;
+                held = Free();
+                (one, full) = (Tall(false), Tall(true));
+                if (!open) FitSubPage(); // (room for all of it, once)
+                turn.BeginAnimation(RotateTransform.AngleProperty, null);
+                copy.BeginAnimation(OpacityProperty, null);
+            }
+            if (follows == false) return false;
+            double h = held + dy + (open ? 8 : -8); // (from where the drag was taken as one)
+            h = h > full ? full + Math.Min(8, (h - full) * 0.2) : Math.Max(one, h);
+            double done = Math.Clamp((h - one) / (full - one), 0, 1);
+            bubble.Height = h;
+            turn.Angle = 180 * done;
+            copy.Opacity = Math.Max(0, done * 2 - 1);
+            return true;
+        }
+
+        void LetGo()
+        {
+            bool moved = follows == true;
+            follows = null;
+            if (!moved) return;
+            bool open = _noticeOpenRows.Contains(n);
+            bool go = Math.Abs(bubble.Height - (open ? full : one)) >= Math.Min(NoticePullOpen, (full - one) * 0.4);
+            if (go) SoundService.Play(Sfx.Click);
+            SetOpen(open != go);
+        }
+
+        void SetOpen(bool all)
+        {
+            if (all) _noticeOpenRows.Add(n);
+            else _noticeOpenRows.Remove(n);
+            more.ToolTip = Loc.T(all ? "notif.less" : "notif.more");
+            double from = Free();
+            full = Tall(true);
+            one = Tall(false);
+            if (all) Tall(true);
             FitSubPage();
+            double to = all ? full : one;
             if (all) ScrollAlong(bubble, from, to, bubble);
             else Look(true); // (closing, the text stays while it folds; then the one line with its "…")
-            copy.BeginAnimation(OpacityProperty, new DoubleAnimation(all ? 0 : 1, all ? 1 : 0, TimeSpan.FromMilliseconds(Dur(all ? 260 : 120))));
-            var grow = new DoubleAnimation(from, to, TimeSpan.FromMilliseconds(Dur(320))) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
+            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            turn.BeginAnimation(RotateTransform.AngleProperty, new DoubleAnimation(all ? 180 : 0, TimeSpan.FromMilliseconds(Dur(320))) { EasingFunction = ease });
+            copy.BeginAnimation(OpacityProperty, new DoubleAnimation(all ? 1 : 0, TimeSpan.FromMilliseconds(Dur(all ? 260 : 120))));
+            var grow = new DoubleAnimation(from, to, TimeSpan.FromMilliseconds(Dur(320))) { EasingFunction = ease };
             grow.Completed += (_, _) =>
             {
-                if (_noticeOpenRows.Contains(n) != all) return;
+                if (_noticeOpenRows.Contains(n) != all || follows == true) return;
                 if (!all) Look(false);
                 bubble.BeginAnimation(HeightProperty, null);
             };
             bubble.BeginAnimation(HeightProperty, grow);
-        };
-        return bubble;
+        }
     }
 
     /// <summary>A message that just came: its bubble springs up from its corner.</summary>

@@ -29,6 +29,56 @@ public partial class MainWindow
 
     private static void TestUp(UIElement on) => on.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = MouseLeftButtonUpEvent });
 
+    /// <summary>A vertical drag as <see cref="SwipeToClear"/> passes it on, without a mouse.</summary>
+    private sealed record TestDrag(NoticeFollow Follow, LivePull Live)
+    {
+        public void Move(double dy) { if (!Follow.Move(dy)) Live.Update(dy); }
+        public void LetGo() => Follow.LetGo();
+        public void Pull(double dy) { Move(dy); LetGo(); }
+    }
+
+    /// <summary>Every frame of the next <paramref name="ms"/>, put on one picture only afterwards (filme_name.png, each with its time).</summary>
+    private async Task FilmAsync(string folder, string name, int ms, Action start, Action<double>? each = null)
+    {
+        var root = (FrameworkElement)Content;
+        var frames = new List<(double at, System.Windows.Media.Imaging.RenderTargetBitmap picture)>();
+        var clock = new System.Diagnostics.Stopwatch();
+        void Frame(object? sender, EventArgs e)
+        {
+            double at = clock.Elapsed.TotalMilliseconds;
+            var picture = new System.Windows.Media.Imaging.RenderTargetBitmap((int)root.ActualWidth, (int)root.ActualHeight, 96, 96, PixelFormats.Pbgra32);
+            each?.Invoke(at);
+            root.UpdateLayout();
+            picture.Render(root);
+            frames.Add((at, picture));
+        }
+        clock.Start();
+        start();
+        CompositionTarget.Rendering += Frame;
+        await Task.Delay(ms);
+        CompositionTarget.Rendering -= Frame;
+        // twelve of them, spread over the time, on one picture
+        const int W = 540, H = 370, Cols = 4, Count = 12;
+        var sheet = new DrawingVisual();
+        using (var dc = sheet.RenderOpen())
+        {
+            dc.DrawRectangle(new SolidColorBrush(Color.FromRgb(0x5B, 0x2A, 0x86)), null, new Rect(0, 0, W * Cols, H * Count / Cols));
+            for (int i = 0; i < Count && frames.Count > 0; i++)
+            {
+                var (at, picture) = frames[Math.Min(frames.Count - 1, (int)Math.Round(i * (frames.Count - 1) / (Count - 1.0)))];
+                var part = new System.Windows.Media.Imaging.CroppedBitmap(picture, new Int32Rect((picture.PixelWidth - W) / 2, 0, W, Math.Min(H, picture.PixelHeight)));
+                dc.DrawImage(part, new Rect(i % Cols * W, i / Cols * H, W, part.PixelHeight));
+                dc.DrawText(new FormattedText($"{at:0} ms", System.Globalization.CultureInfo.InvariantCulture, FlowDirection.LeftToRight, new Typeface("Segoe UI"), 14, Brushes.Yellow, 1), new Point(i % Cols * W + 6, i / Cols * H + H - 22));
+            }
+        }
+        var whole = new System.Windows.Media.Imaging.RenderTargetBitmap(W * Cols, H * Count / Cols, 96, 96, PixelFormats.Pbgra32);
+        whole.Render(sheet);
+        var png = new System.Windows.Media.Imaging.PngBitmapEncoder();
+        png.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(whole));
+        using var file = File.Create(Path.Combine(folder, $"filme_{name}.png"));
+        png.Save(file);
+    }
+
     private async Task ChatCardTestAsync(string folder)
     {
         string log = Path.Combine(folder, "balões.txt");
@@ -104,6 +154,34 @@ public partial class MainWindow
         Check("só o balão dela foi feito", Bubbles().Children.OfType<Border>().Take(4).SequenceEqual(kept4));
         Check("no fim, acompanha", InView(Newest()), $"fim {Bottom(Newest()):0} de {Sv().ViewportHeight:0}");
 
+        if (Environment.GetEnvironmentVariable("NOTCHY_CHATFILM") == "1")
+        {
+            for (int i = 0; i < 8; i++) _notices.AddLocal(N("WhatsApp", "Carlos", $"recado número {i}", 0));
+            await Task.Delay(800);
+            void Pills(bool more) => TestUp((UIElement)VisualTreeHelper.GetParent(VisualTreeHelper.GetParent(TestFind<TextBlock>(Card(), t => t.Text == Loc.T("notif.chat.less") || more && t.Text.StartsWith("Ver mais"))!)));
+            await FilmAsync(folder, "mais", 450, () => Pills(true));
+            await Task.Delay(500);
+            await FilmAsync(folder, "menos", 450, () => Pills(false));
+            await Task.Delay(500);
+            _notices.AddLocal(N("WhatsApp", "Carlos", "Se quiser eu passo aí pra te buscar, é caminho. Só me avisa até umas 19h, porque antes preciso passar no mercado e pegar o bolo 🎂", 0));
+            _notices.AddLocal(N("WhatsApp", "Carlos", "Cheguei 🎉", 0));
+            await Task.Delay(900);
+            foreach (var (name, way) in new[] { ("puxar_abre", 1), ("puxar_fecha", -1) })
+            {
+                var b = Bubbles().Children.OfType<Border>().First(b => b.HorizontalAlignment == HorizontalAlignment.Stretch);
+                b.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = PreviewMouseDownEvent });
+                _noticeFollow.TryGetValue(Card(), out var f);
+                bool held = true;
+                await FilmAsync(folder, name, 700, () => { }, at =>
+                {
+                    if (!held) return;
+                    if (held = at < 350) f!.Move(way * (8 + at / 350 * 34)); // (slowly, then let go)
+                    else f!.LetGo();
+                });
+                await Task.Delay(400);
+            }
+            return;
+        }
         double foot = Bottom((FrameworkElement)Pill(Loc.T("notif.openin").Replace("{0}", "WhatsApp")));
         ClickPill(Loc.F("notif.chat.more", 4));
         await ShotAsync(folder, "bal_6_ver_mais", 700);
@@ -125,6 +203,52 @@ public partial class MainWindow
         TestUp(lng);
         Check("longa: o clique no texto abre a mensagem", _noticeOpenedForTest?.Body.StartsWith("Se quiser") == true);
         Check("longa fecha", Math.Abs(lng.ActualHeight - one) < 1);
+
+        // pulled (the drag itself without a mouse: where it was pressed, then how far it went)
+        TestDrag Press(UIElement on)
+        {
+            on.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = PreviewMouseDownEvent }); // (the one that goes down the tree; the left-button one comes from it)
+            _noticeFollow.TryGetValue(Card(), out var follow);
+            return new TestDrag(follow!, new LivePull(RowPull(Card())!));
+        }
+        bool ChatOpen() => _noticeOpenStacks.Contains("WhatsApp\nCarlos");
+        double ArrowAt() => More().TranslatePoint(new Point(), lng).Y;
+        double arrow = ArrowAt();
+        var drag = Press(TextOf(lng));
+        for (int y = 8; y <= 30; y += 2) drag.Move(y);
+        await ShotAsync(folder, "bal_7b_puxando", 100);
+        Check("a borda segue o mouse", Math.Abs(lng.ActualHeight - (one + 22)) < 1, $"{one:0} → {lng.ActualHeight:0}");
+        drag.Move(40);
+        drag.LetGo();
+        await ShotAsync(folder, "bal_7c_puxada", 700);
+        Check("puxar para baixo abre só o balão", lng.ActualHeight > one * 2 && ChatOpen(), $"{one:0} → {lng.ActualHeight:0}");
+        Check("a setinha não sai de cima", Math.Abs(ArrowAt() - arrow) < 1, $"{arrow:0.0} → {ArrowAt():0.0}");
+        Press(TextOf(lng)).Pull(-40);
+        await Task.Delay(700);
+        drag = Press(TextOf(lng));
+        drag.Move(40);
+        drag.Move(5);
+        drag.LetGo();
+        await Task.Delay(700);
+        Check("voltou no mesmo arrasto: recolhe", Math.Abs(lng.ActualHeight - one) < 1 && ChatOpen());
+        Press(TextOf(lng)).Pull(40);
+        await Task.Delay(120); // (still opening)
+        Press(TextOf(lng)).Pull(-40);
+        await Task.Delay(700);
+        Check("puxar para cima recolhe só o balão", Math.Abs(lng.ActualHeight - one) < 1 && ChatOpen());
+        drag = Press(TextOf(lng));
+        drag.Move(-40);
+        Check("já recolhido: recolhe a conversa", !ChatOpen());
+        drag.Move(0);
+        drag.LetGo();
+        await Task.Delay(700);
+        Check("e voltando, abre a conversa, não o balão", ChatOpen() && Math.Abs(lng.ActualHeight - one) < 1);
+        Press(Bubbles().Children[^1]).Pull(-40);
+        await Task.Delay(700);
+        Check("balão curto: recolhe a conversa", !ChatOpen());
+        Press(((Panel)Card().Child).Children[0]).Pull(40);
+        await Task.Delay(700);
+        Check("no topo do cartão: abre a conversa", ChatOpen());
 
         // cleared whole, "Desfazer" where it was, and back
         var all = LiveNotices("WhatsApp").Where(n => n.Title == "Carlos").ToList();
