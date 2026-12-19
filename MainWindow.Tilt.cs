@@ -41,7 +41,7 @@ public partial class MainWindow
     private DateTime _homeTiltBlockedUntil;
 
     /// <summary>The home widgets don't tilt while being edited, or while they slide to another page.</summary>
-    private bool HomeTiltBlocked(Tilt t) => t != _artTilt && (_editingWidgets || _tiltOffForTest || DateTime.Now < _homeTiltBlockedUntil);
+    private bool HomeTiltBlocked(Tilt t) => t != _artTilt && (_editingWidgets || _tiltOffForTest || NoteCardTyping && t.Button == Card("notes").Button || DateTime.Now < _homeTiltBlockedUntil);
 
     /// <summary>
     /// Every home widget flat again at once: its 3D plane is drawn on a layer that stays where it is, so a widget

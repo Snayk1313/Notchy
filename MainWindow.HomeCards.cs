@@ -37,10 +37,12 @@ public partial class MainWindow
         Extra("clip", "tab.clip", "", ClipColor, () => Go(Tab.Clip));
         Extra("downloads", "tab.downloads", "", DoneGreen, () => Go(Tab.Downloads));
         Extra("monitor", "mon.title", "\uE9D9", MonitorColor, OpenMonitorPage);
+        Extra("notes", "tab.notes", "\uE70B", NotesColor, OpenNoteCard);
 
         void Go(Tab t) { _userTab = t; SelectTab(t, true); }
         InitCardActions();
         InitMonitor();
+        InitNoteCard();
         foreach (var c in _homeCards) HookWidgetHold(c);
 
         void Extra(string id, string nameKey, string glyph, Color color, Action click)
@@ -83,6 +85,7 @@ public partial class MainWindow
         foreach (var c in _homeCards)
         {
             if (c.Big == null || c.Sub == null || !shown.Contains(c.Id)) continue;
+            if (c.Id == "notes") { UpdateNoteCard(); continue; } // (MainWindow.NoteCard.cs)
             var (big, sub) = c.Id switch
             {
                 "clock" => ClockCardText(),

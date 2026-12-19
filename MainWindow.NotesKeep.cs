@@ -28,13 +28,7 @@ public partial class MainWindow
         string? created = null;
         try
         {
-            // open somewhere with something not saved yet: that goes first (stuck: nothing is written over it)
-            if (path != null && _noteFile != null && NotesStore.SamePath(_noteFile.Path, path))
-            {
-                FlushNote();
-                if (_noteDirty) return null;
-            }
-            if (path != null && NotesWindow.Current?.SaveNow(path) == false) return null;
+            if (path != null && !NoteIsFree(path)) return null;
             string folder = NotesStore.Folder;
             Directory.CreateDirectory(folder);
             string add = made(folder).Replace("\r\n", "\n").Replace('\r', '\n').Trim('\n');
@@ -52,6 +46,17 @@ public partial class MainWindow
             if (created != null) try { File.Delete(created); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { App.Log(e); }
             return null;
         }
+    }
+
+    /// <summary>About to be written from outside its editors: if it's open somewhere with something not saved yet, that goes first (false: stuck, nothing may be written over it).</summary>
+    private bool NoteIsFree(string path)
+    {
+        if (_noteFile != null && NotesStore.SamePath(_noteFile.Path, path))
+        {
+            FlushNote();
+            if (_noteDirty) return false;
+        }
+        return NotesWindow.Current?.SaveNow(path) != false;
     }
 
     /// <summary>A copied thing as note text: pictures (and picture files) go to the note's "Anexos"; other files, their paths.</summary>

@@ -160,6 +160,10 @@ public partial class MainWindow
                 if (bottom != null) bottom.Visibility = Visibility.Collapsed;
                 UpdateMonitorCard();
                 break;
+            case "notes":
+                extra.Visibility = Visibility.Collapsed; // (its own page: MainWindow.NoteCard.cs)
+                UpdateNoteCard(force: true);
+                break;
             case "clip":
                 if (size is WSize.Tall or WSize.Big or WSize.Wide && _clipChip != null) _clipChip.Visibility = Visibility.Collapsed;
                 if (size == WSize.Small && _clipChip != null) _clipChip.Visibility = Visibility.Collapsed;

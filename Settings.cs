@@ -117,6 +117,15 @@ public sealed class AppSettings
     public bool ClipEnabled { get; set; } = true;
     /// <summary>Notchy Notas: the pinned notes (full paths), in order; the files themselves are left alone.</summary>
     public List<string> NotesPinned { get; set; } = new();
+    /// <summary>The home page's Notas widget: the note it shows ("" = the one called "Tarefas").</summary>
+    public string NotesCard { get; set; } = "";
+    /// <summary>The widget's note was renamed or moved; true when it was that one.</summary>
+    public bool NotesCardMoved(string from, string to)
+    {
+        if (!string.Equals(NotesCard, from, StringComparison.OrdinalIgnoreCase)) return false;
+        NotesCard = to;
+        return true;
+    }
     /// <summary>Notchy Notas: files opened from outside the notes folder, newest first (the window's "Arquivos recentes").</summary>
     public List<string> NotesRecent { get; set; } = new();
     /// <summary>The quick note's shortcut: a small card on the island, ready to type ("" = none).</summary>

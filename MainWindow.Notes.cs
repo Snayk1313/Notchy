@@ -37,7 +37,7 @@ public partial class MainWindow
     private string? _noteCreated;
     private readonly DispatcherTimer _noteSaveTimer = new() { Interval = TimeSpan.FromMilliseconds(700) };
 
-    private bool NotesKeepsOpen => IsActive && (_noteEditor?.IsKeyboardFocusWithin == true || _noteTitle?.IsKeyboardFocused == true);
+    private bool NotesKeepsOpen => IsActive && (_noteEditor?.IsKeyboardFocusWithin == true || _noteTitle?.IsKeyboardFocused == true || NoteCardTyping);
 
     private void InitNotes()
     {
@@ -207,6 +207,7 @@ public partial class MainWindow
         }
         S.NotesPinned = S.NotesPinned.Select(p => moved.GetValueOrDefault(p, p)).ToList();
         S.NotesRecent = S.NotesRecent.Select(p => moved.GetValueOrDefault(p, p)).ToList();
+        S.NotesCard = moved.GetValueOrDefault(S.NotesCard, S.NotesCard);
         CommitNotesSettings();
         // a note left in the old folder gives its place to one of the new; a file from elsewhere stays open
         string? After(string path) => moved.TryGetValue(path, out var to) ? to
@@ -409,7 +410,8 @@ public partial class MainWindow
         {
             string now = _noteFile.Rename(want);
             int pin = S.NotesPinned.FindIndex(p => string.Equals(p, old, StringComparison.OrdinalIgnoreCase));
-            if (pin >= 0) { S.NotesPinned[pin] = now; CommitNotesSettings(); }
+            if (pin >= 0) S.NotesPinned[pin] = now;
+            if (S.NotesCardMoved(old, now) | pin >= 0) CommitNotesSettings();
             if (string.Equals(_noteCreated, old, StringComparison.OrdinalIgnoreCase)) _noteCreated = now;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { App.Log(ex); }

@@ -720,7 +720,8 @@ public sealed partial class NotesWindow : Window
         {
             string now = _file.Rename(want);
             int pin = S.NotesPinned.FindIndex(p => string.Equals(p, old, StringComparison.OrdinalIgnoreCase));
-            if (pin >= 0) { S.NotesPinned[pin] = now; Commit(); }
+            if (pin >= 0) S.NotesPinned[pin] = now;
+            if (S.NotesCardMoved(old, now) | pin >= 0) Commit();
             if (string.Equals(_created, old, StringComparison.OrdinalIgnoreCase)) _created = now;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { App.Log(ex); }
@@ -1398,6 +1399,7 @@ public sealed partial class NotesWindow : Window
     {
         for (int i = 0; i < S.NotesRecent.Count; i++) if (Same(S.NotesRecent[i], from)) S.NotesRecent[i] = to;
         for (int i = 0; i < S.NotesPinned.Count; i++) if (Same(S.NotesPinned[i], from)) S.NotesPinned[i] = to;
+        S.NotesCardMoved(from, to);
         NoteDrafts.Delete(from);
         Commit();
     }
