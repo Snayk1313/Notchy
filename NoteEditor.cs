@@ -117,11 +117,13 @@ public sealed partial class NoteEditor : Border
             _rich.SetResourceReference(Control.FontFamilyProperty, "UiFont");
             _rich.Document = NewDocument();
             _rich.TextChanged += (_, _) => { if (!_building) { _ticks.Clear(); Changed?.Invoke(); LanguageLater(); } RedrawMarks(); };
+            _rich.PreviewKeyDown += OnPictureKey; // (first: what it handles isn't an edit of the text)
             _rich.PreviewKeyDown += BeforeEdit; // (before OnRichKey: it handles Enter)
             _rich.PreviewKeyDown += OnRichKey;
             _rich.PreviewTextInput += (_, e) =>
             {
                 _inputSeen = true;
+                LeavePicture();
                 if (e.Text == " " && Shortcut()) { e.Handled = true; _inputSeen = false; return; }
                 AutoFix(e.Text);
                 _typed = e.Text.Length == 1 && !char.IsControl(e.Text[0]);
@@ -156,6 +158,7 @@ public sealed partial class NoteEditor : Border
             });
             _rich.SelectionChanged += (_, _) => CaretMoved?.Invoke();
             Child = new Grid { Children = { _rich, (Caret = new NoteCaret(_rich, caret)), _layer } };
+            InitPictures();
         }
         else
         {
@@ -180,6 +183,7 @@ public sealed partial class NoteEditor : Border
             _plain.PreviewTextInput += (_, e) => { _inputSeen = true; AutoFix(e.Text); };
             _plain.SelectionChanged += (_, _) => CaretMoved?.Invoke();
             Child = new Grid { Children = { _plain, (Caret = new NoteCaret(_plain, caret)), _layer } };
+            InitPlainPictures();
         }
         var box = (System.Windows.Controls.Primitives.TextBoxBase?)_rich ?? _plain!;
         box.Language = System.Windows.Markup.XmlLanguage.GetLanguage(Loc.Language == "en" ? "en-US" : "pt-BR");
@@ -245,7 +249,7 @@ public sealed partial class NoteEditor : Border
     public string Text
     {
         get => _viewText ?? (_rich != null
-            ? string.Join("\n", _rich.Document.Blocks.OfType<Paragraph>().Select(p => MarkdownLite.Emit(Read(p))))
+            ? string.Join("\n", _rich.Document.Blocks.OfType<Paragraph>().SelectMany(ReadAll).Select(MarkdownLite.Emit))
             : _plain!.Text.Replace("\r\n", "\n"));
         set
         {
@@ -285,6 +289,8 @@ public sealed partial class NoteEditor : Border
         var tag = new LineTag { Kind = l.Kind, Checked = l.Checked, Indent = l.Indent, Marker = l.Marker, Tick = l.Tick, Number = l.Number, Dim = l.Dim };
         p.Tag = tag;
         if (l.Kind == LineKind.Raw) p.Inlines.Add(new Run(l.RawText));
+        else if (l.Kind == LineKind.Image)
+            p.Inlines.Add(BuildPictures(l));
         else
         {
             Hyperlink? link = null;
@@ -310,7 +316,7 @@ public sealed partial class NoteEditor : Border
         var spans = new List<MdSpan>();
         foreach (var i in p.Inlines) Collect(i, new MdSpan("", false, false), spans);
         var kind = tag.Kind;
-        if (MarkdownLite.IsList(kind) && !Marked(p)) kind = LineKind.Text;
+        if (kind == LineKind.Image || MarkdownLite.IsList(kind) && !Marked(p)) kind = LineKind.Text; // (a picture is read by ReadAll)
         if (kind == LineKind.Raw) return MarkdownLite.RawLine(string.Concat(spans.Select(s => s.Text)), tag.Dim);
         if (kind == LineKind.Text && tag.Indent.Length > 0 && MarkdownLite.IsList(tag.Kind)) spans.Insert(0, new MdSpan(tag.Indent, false, false));
         return new MdLine { Kind = kind, Checked = tag.Checked, Indent = tag.Indent, Marker = tag.Marker, Tick = tag.Tick, Number = tag.Number, Spans = spans };
@@ -374,7 +380,7 @@ public sealed partial class NoteEditor : Border
         }
         if (list)
         {
-            var mark = new InlineUIContainer(tag.Kind switch { LineKind.Check => CheckBox(p, tag), LineKind.Numbered => Number(tag), _ => Dot() }) { BaselineAlignment = BaselineAlignment.Center };
+            var mark = new InlineUIContainer(tag.Kind switch { LineKind.Check => CheckBox(tag), LineKind.Numbered => Number(tag), _ => Dot() }) { BaselineAlignment = BaselineAlignment.Center };
             if (p.Inlines.FirstInline is { } first) p.Inlines.InsertBefore(first, mark); else p.Inlines.Add(mark);
         }
     }
@@ -391,7 +397,7 @@ public sealed partial class NoteEditor : Border
         Margin = new Thickness(0, 0, 4, 0), TextAlignment = TextAlignment.Center,
     };
 
-    private FrameworkElement CheckBox(Paragraph p, LineTag tag)
+    private FrameworkElement CheckBox(LineTag tag)
     {
         double s = BaseSize + 1;
         var box = new Border
@@ -401,8 +407,14 @@ public sealed partial class NoteEditor : Border
             Background = tag.Checked ? _accent : Clear, Cursor = Cursors.Hand,
         };
         if (tag.Checked) box.Child = Tickmark();
-        box.MouseLeftButtonDown += (_, e) => { ToggleCheck(p); e.Handled = true; };
+        box.MouseLeftButtonDown += OnBox;
         return box;
+    }
+
+    private void OnBox(object sender, MouseButtonEventArgs e)
+    {
+        e.Handled = true;
+        if ((sender as Border)?.Parent is InlineUIContainer { Parent: Paragraph p } && !IsReadOnly) ToggleCheck(p);
     }
 
     private static Path Tickmark() => new()
@@ -456,7 +468,7 @@ public sealed partial class NoteEditor : Border
     {
         if (_rich == null) return;
         var sel = _rich.Selection;
-        var lines = Lines.Where(p => p.ContentEnd.CompareTo(sel.Start) >= 0 && p.ContentStart.CompareTo(sel.End) <= 0).ToList();
+        var lines = SelectedLines();
         if (lines.Count == 0) return;
         bool all = lines.All(p => Read(p).Kind == kind);
         Paragraph? last = null;
@@ -614,6 +626,11 @@ public sealed partial class NoteEditor : Border
         if (_rich == null) return;
         if (!_rich.Selection.IsEmpty) _rich.Selection.Text = "";
         var p = _rich.CaretPosition.Paragraph;
+        if (p != null && Holder(Pictures(p)) is { } pic)
+        {
+            LineBeside(p, after: _rich.CaretPosition.CompareTo(pic.ElementStart) > 0);
+            return;
+        }
         var tag = p?.Tag as LineTag;
         if (p != null && tag != null && MarkdownLite.IsList(tag.Kind) && Read(p) is { } item && MarkdownLite.IsList(item.Kind) && MarkdownLite.EmitSpans(item.Spans).Length == 0)
         {
@@ -637,6 +654,7 @@ public sealed partial class NoteEditor : Border
 
     private void OnPaste(object sender, DataObjectPastingEventArgs e)
     {
+        LeavePicture();
         if (e.SourceDataObject.GetData(DataFormats.UnicodeText) is not string text) { e.CancelCommand(); return; }
         // an address pasted over some words of one line: those words become its link
         string url = text.Trim();

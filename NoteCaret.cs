@@ -24,6 +24,9 @@ public sealed class NoteCaret : Canvas
     private bool _queued, _placed;
     private const int MoveMs = 130, TypeMs = 50;
 
+    /// <summary>The caret is on a picture: its outline shows it, a bar as tall as the picture wouldn't look like a caret.</summary>
+    public Func<bool>? Hidden;
+
     public NoteCaret(TextBoxBase box, Brush color)
     {
         _box = box;
@@ -77,7 +80,7 @@ public sealed class NoteCaret : Canvas
 #if DEBUG
         focused |= TestAlwaysOn;
 #endif
-        if (focused && _box.IsVisible)
+        if (focused && _box.IsVisible && Hidden?.Invoke() != true)
         {
             if (_box is RichTextBox rich && rich.Selection.IsEmpty)
                 r = rich.CaretPosition.GetCharacterRect(rich.CaretPosition.LogicalDirection);

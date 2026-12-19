@@ -1588,6 +1588,7 @@ public partial class MainWindow
                 ed.BreakLine();
                 await Task.Delay(150);
                 foreach (char ch in typed) { Type(ch.ToString()); await Task.Delay(25); }
+                await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle); // (the letters are in: a busy PC takes longer)
                 if (windows) { rich.CaretPosition.InsertTextInRun(" "); rich.CaretPosition = rich.CaretPosition.Paragraph!.ContentEnd; }
                 else Type(" ");
                 await Task.Delay(150);
@@ -1830,6 +1831,484 @@ public partial class MainWindow
 
         File.AppendAllText(log, (fails == 0 ? "TUDO OK" : $"{fails} FALHA(S)") + Environment.NewLine);
         w.Close();
+    }
+
+    /// <summary>
+    /// Pictures in the notes (NOTCHY_NOTESIMAGETEST, quick, ~20 s): the file's lines, paste, side by side, the divider, sizes,
+    /// moving, Enter/Backspace/typing around one, Ctrl+Z, a missing one, a .txt, "Salvar como", seen big, the island's row.
+    /// The window stays off the screen; the clipboard, the mouse and the keys aren't touched.
+    /// </summary>
+    private async Task NotesImageTestAsync(string folder)
+    {
+        NotesWindow.TestQuiet = true;
+        string log = Path.Combine(folder, "notasimagens.txt");
+        File.WriteAllText(log, "");
+        int fails = 0;
+        void Check(string what, bool ok, string got = "")
+        {
+            if (!ok) fails++;
+            File.AppendAllText(log, $"{(ok ? "ok  " : "ERRO")} {what}{(got.Length > 0 ? ": " + got.Replace("\n", "⏎") : "")}" + Environment.NewLine);
+        }
+        _notesDontCommit = true;
+        NotesWindow.DontCommit = true;
+        string dir = Path.Combine(folder, "notas"), other = Path.Combine(folder, "fora");
+        foreach (var d in new[] { dir, other }) { if (Directory.Exists(d)) Directory.Delete(d, true); Directory.CreateDirectory(d); }
+        NotesStore.Folder = dir;
+        NoteDrafts.Folder = Path.Combine(folder, "rascunhos");
+        Directory.CreateDirectory(NoteDrafts.Folder);
+        S.NotesPinned = new(); S.NotesRecent = new(); S.NotesWindow = "";
+
+        System.Windows.Media.Imaging.BitmapSource Drawn(int w, int h, Color a, Color b)
+        {
+            var dv = new DrawingVisual();
+            using (var dc = dv.RenderOpen())
+            {
+                dc.DrawRectangle(new LinearGradientBrush(a, b, 60), null, new Rect(0, 0, w, h));
+                dc.DrawEllipse(Brushes.White, null, new Point(w * 0.25, h * 0.3), h * 0.1, h * 0.1);
+            }
+            var r = new System.Windows.Media.Imaging.RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
+            r.Render(dv);
+            return r;
+        }
+        void Keep(System.Windows.Media.Imaging.BitmapEncoder enc, System.Windows.Media.Imaging.BitmapFrame frame, string path)
+        {
+            enc.Frames.Add(frame);
+            using var f = File.Create(path);
+            enc.Save(f);
+        }
+        string sea = Path.Combine(other, "praia (1) á.png"), hill = Path.Combine(other, "serra.jpg"), tall = Path.Combine(other, "retrato.jpg");
+        Keep(new System.Windows.Media.Imaging.PngBitmapEncoder(), System.Windows.Media.Imaging.BitmapFrame.Create(Drawn(1600, 900, Colors.DeepSkyBlue, Colors.SandyBrown)), sea);
+        Keep(new System.Windows.Media.Imaging.JpegBitmapEncoder(), System.Windows.Media.Imaging.BitmapFrame.Create(Drawn(800, 800, Colors.SeaGreen, Colors.Gold)), hill);
+        // a phone's picture: kept lying down, with "turn me 90°" written in it
+        var turned = new System.Windows.Media.Imaging.BitmapMetadata("jpg");
+        turned.SetQuery("/app1/ifd/{ushort=274}", (ushort)6);
+        Keep(new System.Windows.Media.Imaging.JpegBitmapEncoder(), System.Windows.Media.Imaging.BitmapFrame.Create(Drawn(1200, 600, Colors.HotPink, Colors.Indigo), null, turned, null), tall);
+
+        // the file's lines: what it reads is what it writes, and only safe, local pictures are drawn
+        foreach (var (line, kind) in new[]
+        {
+            ("![](Anexos/a.png)", LineKind.Image), ("![praia|300](Anexos/a%20b.png)", LineKind.Image), ("![](a.png) ![x|20](b.jpg)", LineKind.Image), ("![](../fotos/a.webp)", LineKind.Image),
+            ("![](https://site.com/a.png)", LineKind.Text), ("![](a.pdf)", LineKind.Text), ("olha ![](a.png)", LineKind.Text), ("![](a.png) legenda", LineKind.Text), ("![](a.png)  ![](b.png)", LineKind.Text), ("- ![](a.png)", LineKind.Bullet), ("![[a.png]]", LineKind.Text),
+        })
+        {
+            var l = MarkdownLite.Parse(line);
+            Check("linha " + line, (l.Kind == kind || kind == LineKind.Text && l.Kind == LineKind.Raw) && MarkdownLite.Emit(l) == line, l.Kind + " " + MarkdownLite.Emit(l));
+        }
+        Check("no meio de código não vira imagem", MarkdownLite.ParseDoc("```\n![](a.png)\n```")[1].Kind == LineKind.Raw);
+        foreach (var bad in new[] { "//servidor/x.png", "%5C%5Cservidor%5Cx.png", "\\\\servidor\\x.png", "/x.png", "C:/x.png", "C%3A/x.png", "file:///C:/x.png" })
+            Check("endereço recusado " + bad, NotePictures.Resolve(dir, bad) == null);
+        Check("foto deitada aparece em pé", NotePictures.SizeOf(tall) is { Width: 600, Height: 1200 }, NotePictures.SizeOf(tall)?.ToString() ?? "nada");
+
+        string file = Path.Combine(dir, "Viagem.md");
+        File.WriteAllText(file, "# Viagem\nlinha A\nlinha B");
+        await Task.Delay(1000);
+        Opacity = 0; // (the island too: someone is using the PC)
+        var w = NotesWindow.Open(file);
+        w.Left = -4000; w.Top = 100; w.Width = 900; w.Height = 760;
+        await Task.Delay(1300);
+        var ed = w.TestEditor!;
+        var rich = ed.Rich!;
+        System.Windows.Documents.Paragraph Line(int i) => (System.Windows.Documents.Paragraph)rich.Document.Blocks.ElementAt(i);
+        void Shot(string name)
+        {
+            var root = w.TestRoot;
+            int pw = (int)root.ActualWidth, ph = (int)root.ActualHeight;
+            var dv = new DrawingVisual();
+            using (var dc = dv.RenderOpen())
+            {
+                dc.DrawRectangle(new SolidColorBrush(Color.FromRgb(0x1E, 0x18, 0x2C)), null, new Rect(0, 0, pw, ph));
+                dc.DrawRectangle(new VisualBrush(root), null, new Rect(0, 0, pw, ph));
+            }
+            var bmp = new System.Windows.Media.Imaging.RenderTargetBitmap(pw, ph, 96, 96, PixelFormats.Pbgra32);
+            bmp.Render(dv);
+            Keep(new System.Windows.Media.Imaging.PngBitmapEncoder(), System.Windows.Media.Imaging.BitmapFrame.Create(bmp), Path.Combine(folder, name + ".png"));
+        }
+        static DataObject Files(params string[] f) { var d = new DataObject(); var c = new System.Collections.Specialized.StringCollection(); c.AddRange(f); d.SetFileDropList(c); return d; }
+        static DataObject Picture(System.Windows.Media.Imaging.BitmapSource b) { var d = new DataObject(); d.SetImage(b); return d; }
+
+        // pasted: a file, then a copied picture right after
+        rich.CaretPosition = Line(1).ContentEnd;
+        var two = Files(sea);
+        Check("arquivo de imagem é aceito", NotePictures.Has(two));
+        Check("texto com imagem junto: vale o texto", !NotePictures.Has(new Func<DataObject>(() => { var d = Picture(Drawn(9, 9, Colors.Red, Colors.Red)); d.SetText("a"); return d; })()));
+        Check("imagem com outro arquivo junto: não", !NotePictures.Has(Files(sea, file)));
+        await ed.PastePicture(two);
+        await Task.Delay(500);
+        const string Sea = "![](Anexos/praia%20%281%29%20%C3%A1.png)";
+        Check("colou embaixo da linha", ed.Text == "# Viagem\nlinha A\n" + Sea + "\n\nlinha B", ed.Text);
+        Check("copiou para Anexos", File.Exists(Path.Combine(dir, "Anexos", "praia (1) á.png")));
+        Check("imagem carregou", ed.TestPictures(2)!.TestLoaded);
+        Check("lida só no tamanho mostrado", ed.TestPictures(2)!.TestPixels[0] is > 400 and < 1600, ed.TestPictures(2)!.TestPixels[0] + " px");
+        Shot("ni1_colada");
+        await ed.PastePicture(Picture(Drawn(500, 300, Colors.OrangeRed, Colors.Purple)));
+        await Task.Delay(500);
+        var texts = ed.Text.Split('\n');
+        Check("segunda fica embaixo da primeira", texts.Length == 6 && texts[2] == Sea && texts[3].StartsWith("![](Anexos/imagem-") && texts[4] == "" && texts[5] == "linha B", ed.Text);
+        Check("imagem copiada tem cor", ed.TestPictures(3)!.TestLoaded && ed.TestPictures(3)!.TestSizes[0].W > 400, ed.TestPictures(3)!.TestSizes[0].ToString());
+        await Task.Delay(900);
+        Check("salvou sozinho", File.ReadAllText(file) == ed.Text);
+        string before = ed.Text;
+        rich.Undo();
+        await Task.Delay(400);
+        Check("Ctrl+Z tira a segunda", !ed.Text.Contains("imagem-") && ed.Text.Contains(Sea), ed.Text);
+        rich.Redo();
+        await Task.Delay(500);
+        Check("Ctrl+Y traz de volta", ed.Text == before, ed.Text);
+        Check("e ela aparece", ed.TestPictures(3) is { TestLoaded: true });
+
+        // picked, its sizes
+        ed.PickPicture(ed.TestPictures(2)!, 0, bar: true);
+        await Task.Delay(300);
+        Check("clicada mostra a barrinha", ed.TestPictures(2)!.TestBar);
+        Check("barrinha: P M G O, a original acesa", ed.TestPictures(2)!.TestBarText == "PMGO*", ed.TestPictures(2)!.TestBarText);
+        Shot("ni2_escolhida");
+        ed.TestPictures(2)!.Resize((int)NoteImages.Small);
+        await Task.Delay(400);
+        Check("tamanho P", ed.Text.Contains("![|220](Anexos/praia") && Math.Abs(ed.TestPictures(2)!.TestSizes[0].W - 220) < 1, ed.Text);
+        Shot("ni3_pequena");
+        ed.TestPictures(2)!.Resize(null);
+        Check("tamanho G", ed.Text == before, ed.Text);
+
+        // side by side, the divider
+        ed.PickPicture(ed.TestPictures(2)!, 0, bar: false);
+        await ed.AddFiles(new[] { hill });
+        await Task.Delay(500);
+        Check("colada com uma escolhida fica ao lado", ed.Text.Split('\n')[2] == Sea + " ![](Anexos/serra.jpg)", ed.Text);
+        var row = ed.TestPictures(2)!;
+        Check("as duas com a mesma altura", Math.Abs(row.TestSizes[0].H - row.TestSizes[1].H) < 1.5, string.Join(" ", row.TestSizes));
+        Shot("ni4_lado_a_lado");
+        double total = row.TestSizes.Sum(x => x.W);
+        row.Divide(0, row.Widths(), -90);
+        ed.PictureChanged(row);
+        Check("divisória muda as duas, a soma não", Math.Abs(row.TestSizes.Sum(x => x.W) - total) < 2, string.Join(" ", row.TestSizes));
+        string shares = ed.Text;
+        Check("tamanhos vão para o arquivo", System.Text.RegularExpressions.Regex.IsMatch(shares.Split('\n')[2], @"^!\[\|\d+\].* !\[\|\d+\]"), shares);
+        row.Divide(0, row.Widths(), -9999);
+        Check("divisória tem limite", row.TestSizes[0].W >= 59, string.Join(" ", row.TestSizes));
+        row.Divide(0, row.Widths(), 200);
+        await Task.Delay(200);
+        Shot("ni5_divisoria");
+        w.Width = 640;
+        await Task.Delay(400);
+        Check("janela estreita: cabe", ed.TestPictures(2)!.TestSizes.Sum(x => x.W) + 8 <= ed.PictureRoom, $"{ed.TestPictures(2)!.TestSizes.Sum(x => x.W):0} em {ed.PictureRoom:0}");
+        Shot("ni6_estreita");
+        w.Width = 900;
+        await Task.Delay(300);
+
+        // moved: out to its own line, back beside, the order swapped
+        ed.TestMark(new NoteEditor.Spot(Line(2), 0, true));
+        await Task.Delay(100);
+        Shot("ni7_marca");
+        ed.TestMark(null);
+        ed.MovePicture(ed.TestPictures(2)!, 1, new NoteEditor.Spot(Line(0), -1, true));
+        await Task.Delay(300);
+        Check("sai para uma linha só dela", ed.Text.Split('\n')[1] == "![](Anexos/serra.jpg)" && ed.Text.Split('\n')[3] == Sea, ed.Text);
+        ed.MovePicture(ed.TestPictures(3)!, 0, new NoteEditor.Spot(Line(1), 0, false));
+        await Task.Delay(300);
+        Check("vai para a esquerda da outra", ed.Text.Split('\n')[1] == Sea + " ![](Anexos/serra.jpg)" && ed.Text.Split('\n')[2] == "linha A", ed.Text);
+        ed.MovePicture(ed.TestPictures(1)!, 0, new NoteEditor.Spot(Line(1), 1, true));
+        Check("troca a ordem na mesma linha", ed.Text.Split('\n')[1] == "![](Anexos/serra.jpg) " + Sea, ed.Text);
+        string moved = ed.Text;
+        ed.MovePicture(ed.TestPictures(1)!, 0, new NoteEditor.Spot(Line(1), 0, true));
+        Check("largada no mesmo lugar não muda", ed.Text == moved);
+        rich.UpdateLayout();
+        var mid = ed.TestPictures(1)!.TranslatePoint(ed.TestPictures(1)!.BoxOf(1).TopRight + new Vector(-6, 50), rich);
+        Check("soltar na direita da imagem = ao lado", ed.DropAt(mid) is { Beside: 1, After: true } at1 && at1.Line == Line(1), ed.DropAt(mid).ToString());
+        mid = ed.TestPictures(1)!.TranslatePoint(new Point(ed.TestPictures(1)!.BoxOf(0).X + ed.TestPictures(1)!.BoxOf(0).Width * 0.4, 60), rich);
+        Check("soltar perto do meio já vale como ao lado", ed.DropAt(mid) is { Beside: 0, After: false }, ed.DropAt(mid).ToString());
+        mid = ed.TestPictures(1)!.TranslatePoint(new Point(ed.TestPictures(1)!.BoxOf(1).X + ed.TestPictures(1)!.BoxOf(1).Width / 2, 8), rich);
+        Check("soltar no meio, em cima = acima dela", ed.DropAt(mid) is { Beside: -1, After: false }, ed.DropAt(mid).ToString());
+
+        async Task Reset(string text) { ed.Text = text; await Task.Delay(250); }
+        // dragged: the little copy, the note scrolling at its edges; the bar of sizes stays in sight
+        ed.Text = "topo\n![](Anexos/retrato.jpg)\n![|220](Anexos/serra.jpg)\n" + string.Join("\n", Enumerable.Range(1, 40).Select(i => "linha " + i));
+        await ed.AddFiles(new[] { tall });
+        ed.Text = "topo\n![](Anexos/retrato.jpg)\n![|220](Anexos/serra.jpg)\n" + string.Join("\n", Enumerable.Range(1, 40).Select(i => "linha " + i));
+        rich.ScrollToVerticalOffset(0);
+        await Task.Delay(500);
+        ed.TestLift(ed.TestPictures(1)!, 0);
+        ed.TestTrack(new Point(260, 300));
+        await Task.Delay(250);
+        Shot("ni15_arrastando");
+        Check("arrastando: miniatura e nada rola no meio", ed.TestGhost && rich.VerticalOffset == 0);
+        for (int i = 0; i < 25; i++) { ed.TestTrack(new Point(260, rich.ActualHeight - 8)); await Task.Delay(15); }
+        double down = rich.VerticalOffset;
+        Check("perto da borda de baixo rola para baixo", down > 100, down.ToString("0"));
+        var level = ed.TestPictures(2)!.TranslatePoint(new Point(ed.PictureRoom - 20, 110), rich);
+        Check("soltar no vazio à direita de uma pequena = ao lado", ed.DropAt(level) is { Beside: 0, After: true } at2 && at2.Line == Line(2), ed.DropAt(level).ToString());
+        ed.TestTrack(level);
+        await Task.Delay(60);
+        Shot("ni16_ao_lado");
+        for (int i = 0; i < 60; i++) { ed.TestTrack(new Point(260, -20)); await Task.Delay(8); }
+        Check("e para cima", rich.VerticalOffset < 1, rich.VerticalOffset.ToString("0"));
+        ed.TestPutDown();
+        Check("solto: a miniatura some", !ed.TestGhost);
+        ed.PickPicture(ed.TestPictures(1)!, 0, bar: true);
+        await Task.Delay(200);
+        rich.ScrollToVerticalOffset(300);
+        await Task.Delay(200);
+        double seen = ed.TestPictures(1)!.TranslatePoint(new Point(0, ed.TestPictures(1)!.TestBarTop), rich).Y;
+        Check("barrinha acompanha a rolagem", seen is > 0 and < 30, seen.ToString("0"));
+        Shot("ni17_barrinha");
+        ed.TestPictures(1)!.Resize((int)NoteImages.Small);
+        await Task.Delay(500);
+        Check("diminuída rolada: a barrinha fica dentro dela", ed.TestPictures(1)!.TestBarTop <= ed.TestPictures(1)!.TestSizes[0].H - 34 && ed.TestPictures(1)!.TestBarText == "P*MGO", ed.TestPictures(1)!.TestBarText + " " + ed.TestPictures(1)!.TestBarTop);
+
+        // two pictures sharing the line, the divider dragged until the note is just about as tall as the room: the scroll bar
+        // coming in shrank them, which took it away, which made them grow... for ever (it held the app still)
+        Keep(new System.Windows.Media.Imaging.PngBitmapEncoder(), System.Windows.Media.Imaging.BitmapFrame.Create(Drawn(246, 214, Colors.Gray, Colors.Black)), Path.Combine(dir, "Anexos", "a.png"));
+        Keep(new System.Windows.Media.Imaging.PngBitmapEncoder(), System.Windows.Media.Imaging.BitmapFrame.Create(Drawn(550, 550, Colors.Crimson, Colors.Navy)), Path.Combine(dir, "Anexos", "b.png"));
+        var sizeWas = new Size(w.Width, w.Height);
+        w.Width = 1163; w.Height = 726;
+        ed.Text = "um\n\ndois\n![](Anexos/a.png) ![](Anexos/b.png)";
+        await Task.Delay(500);
+        int flips = 0, worst = 0;
+        rich.AddHandler(System.Windows.Controls.ScrollViewer.ScrollChangedEvent, new System.Windows.Controls.ScrollChangedEventHandler((_, e) => { if (e.ViewportWidthChange != 0) flips++; }));
+        var split = ed.TestPictures(3)!;
+        ed.PickPicture(split, 1, bar: true);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        for (int i = 0; i < 160; i++)
+        {
+            flips = 0;
+            split.Divide(0, split.Widths(), -2);
+            await Task.Delay(25);
+            worst = Math.Max(worst, flips);
+            if (flips > 2) File.AppendAllText(log, $"     largura mudou {flips} vezes em 25 ms, passo {i}, tamanhos {string.Join(" ", split.TestSizes)}\n");
+        }
+        Check("divisória no limite da barra de rolagem: sem vaivém", worst <= 2, $"{worst} vezes; {clock.ElapsedMilliseconds / 160} ms por passo");
+        Shot("ni18_limite");
+        (w.Width, w.Height) = (sizeWas.Width, sizeWas.Height);
+        await Task.Delay(200);
+
+        // rolling while dragging: as even as the screen's own pace
+        ed.Text = string.Join("\n", Enumerable.Range(1, 60).Select(i => i % 8 == 3 ? (i % 16 == 3 ? "![](Anexos/serra.jpg)" : "![](Anexos/a.png) ![](Anexos/b.png)") : "linha " + i));
+        await Task.Delay(900);
+        rich.ScrollToVerticalOffset(0);
+        await Task.Delay(200);
+        var at4 = new System.Collections.Generic.List<(double T, double Y)>();
+        // (the same frame of the screen is told twice: by its own time)
+        EventHandler frame = (_, e) =>
+        {
+            double t = ((RenderingEventArgs)e).RenderingTime.TotalMilliseconds;
+            if (at4.Count == 0 || t > at4[^1].T) at4.Add((t, rich.VerticalOffset)); else at4[^1] = (t, rich.VerticalOffset);
+        };
+        ed.TestMouse = new Point(260, rich.ActualHeight - 4);
+        ed.TestDrag(ed.TestPictures(2)!, 0);
+        CompositionTarget.Rendering += frame;
+        await Task.Delay(1800);
+        CompositionTarget.Rendering -= frame;
+        ed.TestMouse = null;
+        ed.TestPutDown();
+        var gaps = at4.Zip(at4.Skip(1), (a, b) => (Ms: b.T - a.T, Px: b.Y - a.Y)).Skip(10).Where(g => g.Ms > 0.5).ToArray();
+        double still = gaps.Count(g => g.Px < 0.01) * 100.0 / gaps.Length, slow = gaps.Max(g => g.Ms);
+        Check("rolar arrastando: anda em todo quadro", still < 10 && gaps.Sum(g => g.Px) > 400, $"{gaps.Length} quadros, {still:0}% parados, maior passo {gaps.Max(g => g.Px):0.0} px, quadro médio {gaps.Average(g => g.Ms):0.0} ms, pior {slow:0} ms, acima de 10 ms: {gaps.Count(g => g.Ms > 10)}, rolou {gaps.Sum(g => g.Px):0} px");
+
+        // minimized and back (without activating): the note stays where it was rolled to
+        foreach (bool end in new[] { true, false })
+        {
+            rich.ScrollToVerticalOffset(end ? 1e6 : 300);
+            await Task.Delay(300);
+            double at = rich.VerticalOffset;
+            w.TestShow(7 /* SW_SHOWMINNOACTIVE */);
+            await Task.Delay(500);
+            string small = $"{rich.ActualWidth:0}x{rich.ActualHeight:0}";
+            w.TestShow(4 /* SW_SHOWNOACTIVATE */);
+            await Task.Delay(700);
+            Check($"minimizar e voltar {(end ? "no fim" : "no meio")}: no mesmo lugar", at > 100 && Math.Abs(rich.VerticalOffset - at) < 1, $"{at:0} -> {rich.VerticalOffset:0}, minimizada o texto tinha {small}");
+        }
+
+        // copied as a right click leaves it: the picture selected, not just the caret on it
+        await Reset("um\n![](Anexos/serra.jpg)\ndois");
+        rich.Selection.Select(Line(1).ContentStart, Line(1).ContentEnd);
+        NoteEditor.TestClipboard = new DataObject();
+        Check("selecionada (botão direito): Copiar ligado", !rich.Selection.IsEmpty && System.Windows.Input.ApplicationCommands.Copy.CanExecute(null, rich));
+        System.Windows.Input.ApplicationCommands.Copy.Execute(null, rich);
+        var copied = (DataObject)NoteEditor.TestClipboard;
+        Check("copia o arquivo e a imagem", copied.ContainsFileDropList() && copied.GetFileDropList()[0]!.EndsWith("serra.jpg") && copied.ContainsImage() && !copied.ContainsText(), string.Join(",", copied.GetFormats()));
+        NoteEditor.TestClipboard = null;
+        Check("e Delete apaga só ela", ed.TestPictureKey(System.Windows.Input.Key.Delete) && ed.Text == "um\ndois", ed.Text);
+
+        // around one: Enter, Backspace, Delete, letters
+        await Reset("antes\n![](Anexos/serra.jpg)\ndepois");
+        ed.PickPicture(ed.TestPictures(1)!, 0, bar: false);
+        ed.BreakLine();
+        Check("Enter na imagem abre linha embaixo", ed.Text == "antes\n![](Anexos/serra.jpg)\n\ndepois", ed.Text);
+        rich.CaretPosition.InsertTextInRun("oi");
+        Check("e escreve nela", ed.Text == "antes\n![](Anexos/serra.jpg)\noi\ndepois", ed.Text);
+        rich.CaretPosition = Line(1).ContentStart;
+        ed.BreakLine();
+        Check("Enter antes da imagem abre linha em cima", ed.Text == "antes\n\n![](Anexos/serra.jpg)\noi\ndepois", ed.Text);
+        await Reset("antes\n![](Anexos/serra.jpg)\ndepois");
+        rich.CaretPosition = Line(2).ContentStart;
+        Check("Backspace no começo da linha de baixo só escolhe", ed.TestPictureKey(System.Windows.Input.Key.Back) && ed.Text == "antes\n![](Anexos/serra.jpg)\ndepois" && rich.CaretPosition.Paragraph == Line(1), ed.Text);
+        Check("de novo apaga a imagem", ed.TestPictureKey(System.Windows.Input.Key.Back) && ed.Text == "antes\ndepois", ed.Text);
+        rich.Undo();
+        await Task.Delay(400);
+        Check("Ctrl+Z devolve", ed.Text == "antes\n![](Anexos/serra.jpg)\ndepois" && ed.TestPictures(1) is { TestLoaded: true }, ed.Text);
+        rich.CaretPosition = Line(0).ContentEnd;
+        Check("Delete no fim da linha de cima só escolhe", ed.TestPictureKey(System.Windows.Input.Key.Delete) && ed.Text.Contains("serra"), ed.Text);
+        rich.CaretPosition = Line(0).ContentStart.GetPositionAtOffset(3)!;
+        Check("Backspace no meio do texto segue normal", !ed.TestPictureKey(System.Windows.Input.Key.Back));
+        // text running into a picture (typed there, lines joined by a selection erased)
+        rich.CaretPosition = Line(1).ContentEnd;
+        rich.CaretPosition.InsertTextInRun("legenda");
+        Check("letra na imagem: no arquivo já sai separado", ed.Text == "antes\n![](Anexos/serra.jpg)\nlegenda\ndepois", ed.Text);
+        await Task.Delay(200);
+        Check("e vira linha própria", Line(2).Inlines.Count > 0 && ed.TestPictures(2) == null && ed.TestPictures(1) != null && rich.Document.Blocks.Count == 4, ed.Text);
+        await Reset("antes\n![](Anexos/serra.jpg)\ndepois");
+        rich.Selection.Select(Line(0).ContentStart.GetPositionAtOffset(3)!, Line(1).ContentStart);
+        rich.Selection.Text = "";
+        await Task.Delay(200);
+        Check("linha juntada à imagem não perde nada", ed.Text.Contains("![](Anexos/serra.jpg)") && ed.Text.StartsWith("an") && ed.Text.EndsWith("depois") && !ed.Text.Contains("an!"), ed.Text);
+        await Reset("![](Anexos/serra.jpg)");
+        ed.PickPicture(ed.TestPictures(0)!, 0, bar: false);
+        Check("única linha da nota: apaga e sobra uma vazia", ed.TestPictureKey(System.Windows.Input.Key.Delete) && ed.Text == "" && rich.Document.Blocks.Count == 1, ed.Text);
+        await Reset("um\n![](Anexos/serra.jpg)\ndois");
+        rich.SelectAll();
+        ed.SetKind(LineKind.Bullet);
+        Check("lista na nota toda pula a imagem", ed.Text == "- um\n![](Anexos/serra.jpg)\n- dois", ed.Text);
+        rich.SelectAll();
+        ed.ClearFormat();
+        Check("limpar formatação também", ed.Text == "um\n![](Anexos/serra.jpg)\ndois", ed.Text);
+        rich.Selection.Select(Line(0).ContentStart, Line(0).ContentStart);
+        ed.PutMarkdown("resumo", replace: true, NotesColor);
+        Check("Claude substituindo a nota não some com a imagem", ed.Text == "resumo\n![](Anexos/serra.jpg)", ed.Text);
+
+        // what came back with Ctrl+Z goes on working: its size, moving it, a to-do's box
+        await Reset("![](Anexos/serra.jpg)\n- [ ] tarefa\nfim");
+        ed.TestPictures(0)!.Resize(300);
+        ed.PickPicture(ed.TestPictures(0)!, 0, bar: false);
+        ed.TestPictureKey(System.Windows.Input.Key.Delete);
+        rich.Undo();
+        await Task.Delay(300);
+        Check("Ctrl+Z volta com o tamanho que tinha", ed.Text == "![|300](Anexos/serra.jpg)\n- [ ] tarefa\nfim" && Math.Abs(ed.TestPictures(0)!.TestSizes[0].W - 300) < 1, ed.Text);
+        ed.TestPictures(0)!.Resize(null);
+        ed.MovePicture(ed.TestPictures(0)!, 0, new NoteEditor.Spot(Line(2), -1, true));
+        Check("e dá para mudar e mover", ed.Text.StartsWith("- [ ] tarefa\nfim\n![](Anexos/serra.jpg)"), ed.Text);
+        for (int i = 0; i < 6; i++) rich.Undo();
+        for (int i = 0; i < 6; i++) rich.Redo();
+        Check("desfazer e refazer tudo chega no mesmo lugar", ed.Text.StartsWith("- [ ] tarefa\nfim\n!["), ed.Text);
+        await Reset("um\n- [ ] tarefa\nfim");
+        rich.Selection.Select(Line(0).ContentStart, Line(2).ContentStart);
+        rich.Selection.Text = "";
+        rich.Undo();
+        await Task.Delay(300);
+        if ((Line(1).Inlines.FirstInline as System.Windows.Documents.InlineUIContainer)?.Child is UIElement box)
+            box.RaiseEvent(new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice, 0, System.Windows.Input.MouseButton.Left) { RoutedEvent = UIElement.MouseLeftButtonDownEvent });
+        Check("caixinha que voltou com Ctrl+Z marca", ed.Text == "um\n- [x] tarefa\nfim", ed.Text);
+
+        // the real commands and drag events, with a made-up clipboard
+        await Reset("topo\nfim");
+        rich.CaretPosition = Line(0).ContentEnd;
+        NoteEditor.TestClipboard = Files(hill);
+        Check("Colar está ligado com uma imagem copiada", System.Windows.Input.ApplicationCommands.Paste.CanExecute(null, rich));
+        System.Windows.Input.ApplicationCommands.Paste.Execute(null, rich);
+        await Task.Delay(400);
+        Check("comando Colar", ed.Text.StartsWith("topo\n![](Anexos/serra") && ed.Text.EndsWith(".jpg)\n\nfim"), ed.Text);
+        NoteEditor.TestClipboard = null;
+        bool Drop(UIElement on, IDataObject data, Point at, RoutedEvent what)
+        {
+            var e = (DragEventArgs)Activator.CreateInstance(typeof(DragEventArgs), System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance, null,
+                new object[] { data, DragDropKeyStates.None, DragDropEffects.Copy | DragDropEffects.Move, on, at }, null)!;
+            e.RoutedEvent = what;
+            on.RaiseEvent(e);
+            return e.Handled;
+        }
+        await Reset("topo\nfim");
+        rich.UpdateLayout();
+        var under = new Point(20, Line(0).ContentStart.GetCharacterRect(System.Windows.Documents.LogicalDirection.Forward).Bottom - 2);
+        Drop(rich, Files(sea), under, DragDrop.PreviewDragOverEvent);
+        bool took = Drop(rich, Files(sea), under, DragDrop.PreviewDropEvent);
+        await Task.Delay(400);
+        Check("soltar arquivo de imagem no texto", took && ed.Text.StartsWith("topo\n![](Anexos/praia") && ed.Text.EndsWith(")\nfim"), ed.Text);
+        Drop(w.TestTitle, Files(hill), new Point(5, 5), DragDrop.PreviewDropEvent);
+        await Task.Delay(400);
+        Check("soltar no resto da janela também entra na nota", ed.Text.Contains("serra") && w.TestFile!.Path == file, ed.Text);
+        string md2 = Path.Combine(dir, "Outra.md");
+        File.WriteAllText(md2, "outra");
+        Drop(rich, Files(md2), under, DragDrop.PreviewDropEvent);
+        await Task.Delay(500);
+        Check("soltar uma nota continua abrindo a nota", w.TestFile!.Path == md2, w.TestFile!.Path);
+        w.OpenFile(file);
+        await Task.Delay(500);
+        ed = w.TestEditor!;
+        rich = ed.Rich!;
+
+        // a fourth one goes below; a lost one says so; read again from the file
+        await Reset("![](Anexos/serra.jpg) ![](Anexos/serra.jpg) ![](Anexos/serra.jpg)");
+        ed.PickPicture(ed.TestPictures(0)!, 2, bar: false);
+        await ed.AddFiles(new[] { tall });
+        await Task.Delay(400);
+        Check("a quarta vai para baixo", ed.Text.Split('\n')[1].StartsWith("![](Anexos/retrato"), ed.Text);
+        await Reset("![](Anexos/retrato.jpg)\n![](Anexos/sumiu.png)\nfim");
+        Check("em pé e sem ocupar a página", ed.TestPictures(0)!.TestSizes[0] is var up && up.H <= NoteImages.MaxTall + 1 && up.H > up.W, ed.TestPictures(0)!.TestSizes[0].ToString());
+        await Task.Delay(300);
+        Shot("ni8_retrato_e_sumida");
+
+        // seen big, and back
+        ed.TestPictures(0)!.Peek(0);
+        await Task.Delay(150);
+        Shot("ni9_abrindo");
+        await Task.Delay(500);
+        Check("abre grande", NotePeek.IsOpen);
+        Shot("ni10_grande");
+        // Esc, as the window gets it (no real key)
+        var esc = new System.Windows.Input.KeyEventArgs(System.Windows.Input.Keyboard.PrimaryDevice, PresentationSource.FromVisual(ed)!, 0, System.Windows.Input.Key.Escape) { RoutedEvent = UIElement.PreviewKeyDownEvent };
+        rich.RaiseEvent(esc);
+        await Task.Delay(350);
+        Check("Esc fecha", !NotePeek.IsOpen && esc.Handled);
+        // a quick second one while the first still grows; the note changed under it
+        ed.TestPictures(0)!.Peek(0); ed.TestPictures(0)!.Peek(0); NotePeek.Close(); NotePeek.Close();
+        await Task.Delay(350);
+        Check("abrir e fechar depressa não deixa nada preso", !NotePeek.IsOpen);
+        ed.TestPictures(0)!.Peek(0);
+        w.OpenFile(file);
+        Check("trocar de nota fecha", !NotePeek.IsOpen);
+        w.TestFlush();
+
+        // a .txt: offers to become a .md; "Salvar como" elsewhere takes the pictures along
+        string txt = Path.Combine(dir, "Lista.txt");
+        File.WriteAllText(txt, "um texto");
+        w.OpenFile(txt);
+        await Task.Delay(500);
+        w.TestAddImages(new() { hill });
+        await Task.Delay(400);
+        Check("no .txt só avisa", w.TestEditor!.Text == "um texto" && File.Exists(txt));
+        Shot("ni11_txt");
+        w.TestBarButton(0);
+        await Task.Delay(800);
+        Check("vira .md com a imagem", w.TestEditor!.Text == "um texto\n![](Anexos/serra.jpg)\n" || w.TestEditor!.Text.StartsWith("um texto\n![](Anexos/serra"), w.TestEditor!.Text);
+        w.TestFlush();
+        NotePictures.CopyUsed("![](Anexos/serra.jpg)\n![](../fora/praia.png)\n![](Anexos/nada.png)", dir, other);
+        Check("Salvar como leva as imagens", File.Exists(Path.Combine(other, "Anexos", "serra.jpg")));
+        Check("lista mostra o texto, não a imagem", NotesStore.List().All(e => !e.Preview.Contains("![")));
+        w.Close();
+        await Task.Delay(300);
+
+        // the island's row
+        File.WriteAllText(file, "# Viagem\n![](Anexos/serra.jpg)\n![](Anexos/praia%20%281%29%20%C3%A1.png) ![](Anexos/sumiu.png)\nlinha B");
+        await Task.Delay(1500);
+        _forcedState = IslandState.Expanded;
+        UpdateState();
+        await Task.Delay(900);
+        SelectTab(Tab.Notes, false);
+        OpenNote(file);
+        await Task.Delay(700);
+        Check("ilha: miniaturas", _noteEditor!.TestPictures(1) is { TestLoaded: true });
+        await ShotAsync(folder, "ni12_ilha", 300);
+        _noteEditor.TestPictures(1)!.Peek(0);
+        await ShotAsync(folder, "ni13_ilha_grande", 700);
+        Check("ilha: abre grande", NotePeek.IsOpen);
+        SelectTab(Tab.Music, false);
+        Check("sair da aba fecha", !NotePeek.IsOpen);
+        SelectTab(Tab.Notes, false);
+        _noteEditor.Rich!.CaretPosition = _noteEditor.Lines.Last().ContentEnd;
+        await _noteEditor.PastePicture(Picture(Drawn(640, 360, Colors.Teal, Colors.Black)));
+        await Task.Delay(1500);
+        Check("ilha: colar salva na nota", File.ReadAllText(file).Split('\n') is [.., "linha B", var pic, ""] && pic.StartsWith("![](Anexos/imagem-"), File.ReadAllText(file));
+        await ShotAsync(folder, "ni14_ilha_colada", 300);
+        Check("ilha: não disputa o arrastar da prateleira", !_noteEditor.TakesDrop(Files(sea)));
+        File.AppendAllText(log, fails == 0 ? "TUDO OK" : $"{fails} ERRO(S)");
     }
 
     /// <summary>

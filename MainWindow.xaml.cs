@@ -2741,6 +2741,12 @@ public partial class MainWindow : Window
             Application.Current.Shutdown();
             return;
         }
+        if (Environment.GetEnvironmentVariable("NOTCHY_NOTESIMAGETEST") == "1")
+        {
+            await NotesImageTestAsync(folder);
+            Application.Current.Shutdown();
+            return;
+        }
         if (Environment.GetEnvironmentVariable("NOTCHY_NOTESTABTEST") == "1")
         {
             await NotesTabTestAsync(folder);

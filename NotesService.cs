@@ -229,7 +229,9 @@ public static class NotesStore
         {
             var t = l.Trim();
             if (t.Length == 0) continue;
-            if (MarkdownLite.Parse(t).Kind == LineKind.Check) checks++; else texts++;
+            var kind = MarkdownLite.Parse(t).Kind;
+            if (kind == LineKind.Image) continue;
+            if (kind == LineKind.Check) checks++; else texts++;
             if (preview.Length == 0) preview = t.TrimStart('#', ' ').Replace("**", "").Replace("- [ ] ", "").Replace("- [x] ", "");
         }
         return (preview, checks > 0 && checks >= texts);

@@ -131,7 +131,7 @@ public sealed partial class NotesWindow : Window
                 // position it last heard of, so tell it (it doesn't hear of its parent moving)
                 if (msg == 0x0003 /* WM_MOVE */ && _content != null)
                     SetWindowPos(_content.Handle, IntPtr.Zero, 0, 0, 0, 0, 0x0001 | 0x0004 | 0x0010 | 0x0020 /* NOSIZE | NOZORDER | NOACTIVATE | FRAMECHANGED */);
-                if (msg == 0x0005 /* WM_SIZE */) FitContent((int)((long)l & 0xFFFF), (int)(((long)l >> 16) & 0xFFFF));
+                if (msg == 0x0005 /* WM_SIZE */ && w != 1 /* minimized: a sliver of a size; laid out to it, the note lost its place */) FitContent((int)((long)l & 0xFFFF), (int)(((long)l >> 16) & 0xFFFF));
                 if (msg is 0x0231 /* WM_ENTERSIZEMOVE */ or 0x0232 /* WM_EXITSIZEMOVE */)
                 {
                     _sizing = msg == 0x0231;
@@ -277,6 +277,7 @@ public sealed partial class NotesWindow : Window
         _format.Children.Add(_checkBtn = Btn("", null, Loc.T("notes.check"), () => _editor?.SetKind(LineKind.Check)));
         _format.Children.Add(new Border { Width = 1, Height = 16, Background = Line, Margin = new Thickness(4, 0, 4, 0) });
         _format.Children.Add(_linkBtn = Btn("", null, Loc.T("notes.link") + " (Ctrl+K)", () => _editor?.AskLink()));
+        _format.Children.Add(Btn("\uEB9F", null, Loc.T("notes.image"), PickImages));
         _format.Children.Add(Btn("", null, Loc.T("notes.clearfmt"), () => _editor?.ClearFormat()));
         tools.Children.Add(_format);
         _wrapBtn = Btn("", Loc.T("notes.wrap"), "", () => { _wrap = !_wrap; if (_editor != null) _editor.Wrap = _wrap; Act(_wrapBtn!, _wrap); });
@@ -388,14 +389,16 @@ public sealed partial class NotesWindow : Window
         _root.AllowDrop = true;
         _root.PreviewDragOver += (_, e) =>
         {
-            if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+            if (!e.Data.GetDataPresent(DataFormats.FileDrop) || OverEditor(e) && _editor!.TakesDrop(e.Data)) return;
             e.Effects = e.Data.GetData(DataFormats.FileDrop) is string[] f && f.Any(File.Exists) ? DragDropEffects.Copy : DragDropEffects.None;
             e.Handled = true;
         };
         _root.PreviewDrop += (_, e) =>
         {
-            if (e.Data.GetData(DataFormats.FileDrop) is not string[] files) return;
+            if (e.Data.GetData(DataFormats.FileDrop) is not string[] files || OverEditor(e) && _editor!.TakesDrop(e.Data)) return;
             e.Handled = true;
+            // pictures go in the open note wherever they fall (the rest of the window: under the caret's line)
+            if (NotePictures.Files(e.Data) is { Count: > 0 } pics && _file?.ReadOnly == false) { AddImages(pics); Activate(); return; }
             foreach (var f in files.Where(File.Exists)) OpenFile(f);
             Activate();
         };
@@ -453,7 +456,11 @@ public sealed partial class NotesWindow : Window
 
         // a big text (a log...): the light viewer, a text box lays out every line before showing it (6 MB held the app 6 s)
         bool huge = file.Text.Length > NoteFile.MaxEditBytes;
-        var ed = huge ? NoteEditor.Viewer(file.Text, Accent, 14) : new NoteEditor(file.IsMarkdown, Accent, 14) { ReadOnly = file.ReadOnly, Wrap = _wrap };
+        var ed = huge ? NoteEditor.Viewer(file.Text, Accent, 14) : new NoteEditor(file.IsMarkdown, Accent, 14) { ReadOnly = file.ReadOnly, Wrap = _wrap, Folder = Path.GetDirectoryName(Path.GetFullPath(file.Path))! };
+        NotePeek.Drop(_grid);
+        ed.PictureOpened += (from, shown, picture) => NotePeek.Open(_grid, from, shown, picture, 12);
+        ed.PictureInPlain += () => OfferMd(() => _editor?.PastePicture());
+        ed.PictureFailed += () => ShowBar(Loc.T("notes.image.failed"));
         ed.LayoutTransform = new ScaleTransform(_zoom, _zoom);
         ed.Text = file.Text;
         HideBar();
@@ -550,6 +557,33 @@ public sealed partial class NotesWindow : Window
         Write();
     }
 
+    private static bool OverEditor(DragEventArgs e)
+    {
+        for (var d = e.OriginalSource as DependencyObject; d != null; d = d is Visual ? VisualTreeHelper.GetParent(d) : LogicalTreeHelper.GetParent(d))
+            if (d is NoteEditor) return true;
+        return false;
+    }
+
+    /// <summary>The bar's picture button.</summary>
+    private void PickImages()
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog { Multiselect = true, Filter = $"{Loc.T("notes.image.filter")}|*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp;*.tif;*.tiff" };
+        if (dlg.ShowDialog(this) == true) AddImages(dlg.FileNames.Where(NotePictures.IsPicture).ToList());
+    }
+
+    private void AddImages(List<string> files)
+    {
+        if (_file?.IsMarkdown == false) OfferMd(() => _editor?.AddFiles(files));
+        else _editor?.AddFiles(files);
+    }
+
+    /// <summary>A .txt can't hold a picture: the bar offers to make it a .md and put it in.</summary>
+    private void OfferMd(Action then) => ShowBar(Loc.T("notes.image.plain"), (Loc.T("notes.tomd"), () =>
+    {
+        ConvertToMd();
+        if (_file?.IsMarkdown == true) then();
+    }));
+
     private void SaveAs()
     {
         if (_file == null || _editor == null) return;
@@ -563,6 +597,11 @@ public sealed partial class NotesWindow : Window
         try
         {
             var copy = _file.SaveAs(dlg.FileName, _editor.Text);
+            if (_file.IsMarkdown)
+            {
+                try { NotePictures.CopyUsed(_editor.Text, Path.GetDirectoryName(_file.Path)!, Path.GetDirectoryName(copy.Path)!); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { App.Log(ex); } // (the note is saved; the picture shows as not found)
+            }
             if (!IsNote) NoteDrafts.Delete(_file.Path); // (what wasn't saved there is in the new file now)
             _dirty = false;
             _saveTimer.Stop();
@@ -789,7 +828,7 @@ public sealed partial class NotesWindow : Window
         var mods = Keyboard.Modifiers;
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
         bool ctrl = mods == ModifierKeys.Control, ctrlShift = mods == (ModifierKeys.Control | ModifierKeys.Shift);
-        if (key == Key.Escape && mods == ModifierKeys.None && ClaudeOpen) { e.Handled = true; CloseClaude(); return; }
+        if (key == Key.Escape && mods == ModifierKeys.None && ClaudeOpen && !NotePeek.IsOpen) { e.Handled = true; CloseClaude(); return; }
         Action? act = (ctrl, ctrlShift, key) switch
         {
             (true, _, Key.J) => ShowClaudeMenu,
@@ -1035,6 +1074,7 @@ public sealed partial class NotesWindow : Window
     internal FrameworkElement TestRoot => _root;
     internal int TestFits;
     internal void TestContentInWindow() { _content!.RootVisual = null; ShowWindow(_content.Handle, 0); _content = null; _root.Width = _root.Height = double.NaN; _root.HorizontalAlignment = HorizontalAlignment.Stretch; _root.VerticalAlignment = VerticalAlignment.Stretch; Content = _root; }
+    internal void TestShow(int cmd) => ShowWindow(_hwnd, cmd);
     [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr h, int cmd);
     internal IntPtr TestContentHwnd => _content?.Handle ?? IntPtr.Zero;
     internal void SendBehind() => SetWindowPos(new System.Windows.Interop.WindowInteropHelper(this).Handle, (IntPtr)1, 0, 0, 0, 0, 0x13);
@@ -1050,6 +1090,8 @@ public sealed partial class NotesWindow : Window
     internal void TestSave() => Save();
     internal void TestPin() => TogglePin();
     internal void TestCheckDisk() => CheckDisk();
+    internal void TestFlush() => Flush();
+    internal void TestAddImages(List<string> files) => AddImages(files);
     internal void TestBarButton(int i) => ((Border)_barButtons.Children[i]).RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = MouseLeftButtonUpEvent });
     internal void TestFind(string q, string? with)
     {

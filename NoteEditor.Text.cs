@@ -131,10 +131,11 @@ public sealed partial class NoteEditor
         return np;
     }
 
+    /// <summary>The lines the selection touches; not the pictures (a title or a list mark means nothing on them).</summary>
     private List<Paragraph> SelectedLines()
     {
         var sel = _rich!.Selection;
-        return Lines.Where(p => p.ContentEnd.CompareTo(sel.Start) >= 0 && p.ContentStart.CompareTo(sel.End) <= 0).ToList();
+        return Lines.Where(p => p.ContentEnd.CompareTo(sel.Start) >= 0 && p.ContentStart.CompareTo(sel.End) <= 0 && Pictures(p) == null).ToList();
     }
 
     // ---------------------------------------------------------------- struck, clear formatting
@@ -234,7 +235,7 @@ public sealed partial class NoteEditor
 
     private void SetLink(Paragraph p, int from, int to, string url)
     {
-        if (p.Parent == null) return;
+        if (p.Parent == null || Pictures(p) != null) return;
         var l = Read(p);
         if (l.Kind == LineKind.Raw) return;
         if (from == to)
@@ -369,7 +370,7 @@ public sealed partial class NoteEditor
     {
         if (_rich == null || !_rich.Selection.IsEmpty) return false;
         var caret = _rich.CaretPosition;
-        if (caret.Paragraph is not { } p) return false;
+        if (caret.Paragraph is not { } p || Pictures(p) != null) return false;
         var tag = p.Tag as LineTag ?? new LineTag(); // (a line WPF made itself, as after deleting everything, has no tag: it's plain text)
         if (tag.Kind == LineKind.Raw) return false;
         var now = MarkdownLite.IsList(tag.Kind) && !Marked(p) ? LineKind.Text : tag.Kind;

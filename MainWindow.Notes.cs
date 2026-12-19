@@ -218,6 +218,7 @@ public partial class MainWindow
     /// <summary>Leaving the tab (or the island closing): the note saved and the keyboard given back.</summary>
     private void LeaveNotes()
     {
+        NotePeek.Drop(_notesTab);
         FlushNote();
         if (_noteEditor?.IsKeyboardFocusWithin == true || _noteTitle.IsKeyboardFocused)
         {
@@ -250,7 +251,11 @@ public partial class MainWindow
         foreach (var part in _noteParts) NotesMotion.Enter(part, dir, 14);
         _noteFile = file;
         _noteDirty = _noteFailed = false;
-        var ed = new NoteEditor(file.IsMarkdown, NotesColor, 12.5) { IsEnabled = !file.ReadOnly };
+        var ed = new NoteEditor(file.IsMarkdown, NotesColor, 12.5) { IsEnabled = !file.ReadOnly, SmallPictures = true, Folder = Path.GetDirectoryName(file.Path)! };
+        NotePeek.Drop(_notesTab);
+        ed.PictureOpened += (from, shown, picture) => NotePeek.Open(_notesTab, from, shown, picture, 14);
+        ed.PictureInPlain += () => _noteStatus.Text = Loc.T("notes.image.plain");
+        ed.PictureFailed += () => _noteStatus.Text = Loc.T("notes.image.failed");
         ed.Text = file.Text;
         ed.Changed += () =>
         {

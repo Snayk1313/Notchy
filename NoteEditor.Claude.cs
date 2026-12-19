@@ -63,6 +63,11 @@ public sealed partial class NoteEditor
                 rich.Selection.Select(sel.End, sel.End);
                 return;
             }
+            // a picture among the lines that go, which the answer left out, stays (at its end)
+            if (replace)
+                for (Block? b = first, stop = last?.NextBlock; b != null && b != stop; b = b.NextBlock)
+                    if (Pictures(b as Paragraph) is { } row && row.Items.Where(i => !lines.Any(l => l.Images.Any(x => x.Url == i.Url))).ToList() is { Count: > 0 } left)
+                        lines.Add(new MdLine { Kind = LineKind.Image, Images = left });
             Block? anchor = replace ? first?.PreviousBlock : last;
             if (replace && first != null)
             {

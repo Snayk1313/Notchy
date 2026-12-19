@@ -4,11 +4,22 @@ using System.Text.RegularExpressions;
 
 namespace Notchy;
 
-public enum LineKind { Text, H1, H2, H3, Bullet, Check, Raw, Numbered }
+public enum LineKind { Text, H1, H2, H3, Bullet, Check, Raw, Numbered, Image }
 
 public readonly record struct MdSpan(string Text, bool Bold, bool Italic, bool Strike = false, string? Url = null)
 {
     public bool SameLook(MdSpan o) => Bold == o.Bold && Italic == o.Italic && Strike == o.Strike && Url == o.Url;
+}
+
+/// <summary>A picture: <c>![Alt](Url)</c>; Alt may end in its width, as Obsidian writes it ("praia|300").</summary>
+public readonly record struct MdImage(string Alt, string Url)
+{
+    public int? Width => Alt.LastIndexOf('|') is >= 0 and var i && int.TryParse(Alt[(i + 1)..], out int w) && w > 0 ? w : null;
+    public MdImage Sized(int? w)
+    {
+        string name = Width == null ? Alt : Alt[..Alt.LastIndexOf('|')];
+        return this with { Alt = w is { } n ? $"{name}|{n}" : name };
+    }
 }
 
 /// <summary>One line of a note, as Notchy Notas shows it.</summary>
@@ -25,6 +36,8 @@ public sealed class MdLine
     /// <summary>A numbered line's number.</summary>
     public int Number { get; set; } = 1;
     public List<MdSpan> Spans { get; set; } = new();
+    /// <summary>Image: the line's pictures, side by side when there's more than one.</summary>
+    public List<MdImage> Images { get; set; } = new();
     /// <summary>Raw lines: frontmatter and code blocks, drawn dimmer.</summary>
     public bool Dim { get; set; }
     /// <summary>Raw: the line exactly as in the file.</summary>
@@ -42,6 +55,8 @@ public static class MarkdownLite
     private static readonly Regex Check = new(@"^([ \t]*)([-*+]) \[([ xX])\] (.*)$", RegexOptions.Compiled);
     private static readonly Regex Bullet = new(@"^([ \t]*)([-*+]) (.*)$", RegexOptions.Compiled);
     private static readonly Regex Numbered = new(@"^([ \t]*)(\d{1,9})([.)]) (.*)$", RegexOptions.Compiled);
+    private static readonly Regex Pictures = new(@"^!\[([^\]\n]*)\]\(([^()\s]+)\)(?: !\[([^\]\n]*)\]\(([^()\s]+)\))*$", RegexOptions.Compiled);
+    private static readonly Regex Picture = new(@"!\[([^\]\n]*)\]\(([^()\s]+)\)", RegexOptions.Compiled);
     private static readonly Regex Inline = new(
         @"\[([^\]\n]+)\]\(([^()\s]+)\)|\*\*\*(?=\S)(.+?)(?<=\S)\*\*\*|\*\*(?=\S)(.+?)(?<=\S)\*\*|~~(?=\S)(.+?)(?<=\S)~~|\*(?=[^\s*])([^*]+?)(?<=[^\s*])\*", RegexOptions.Compiled);
 
@@ -82,7 +97,9 @@ public static class MarkdownLite
     {
         MdLine md;
         Match m;
-        if ((m = Heading.Match(line)).Success)
+        if (line.StartsWith("![") && Pictures.IsMatch(line) && ImagesIn(line) is { Count: > 0 } pics)
+            md = new MdLine { Kind = LineKind.Image, Images = pics };
+        else if ((m = Heading.Match(line)).Success)
             md = new MdLine { Kind = m.Groups[1].Length switch { 1 => LineKind.H1, 2 => LineKind.H2, _ => LineKind.H3 }, Spans = Spans(m.Groups[2].Value) };
         else if ((m = Check.Match(line)).Success)
             md = new MdLine { Kind = LineKind.Check, Indent = m.Groups[1].Value, Marker = m.Groups[2].Value[0], Checked = m.Groups[3].Value != " ", Tick = m.Groups[3].Value == "X" ? 'X' : 'x', Spans = Spans(m.Groups[4].Value) };
@@ -94,6 +111,14 @@ public static class MarkdownLite
             md = new MdLine { Kind = LineKind.Text, Spans = Spans(line) };
         // the promise: what isn't written back identical is shown (and kept) exactly as typed
         return Emit(md) == line ? md : RawLine(line);
+    }
+
+    /// <summary>The line's pictures; none when one of them is on the internet (never fetched) or isn't a picture file: the line stays text.</summary>
+    public static List<MdImage> ImagesIn(string line)
+    {
+        var list = new List<MdImage>();
+        foreach (Match m in Picture.Matches(line)) list.Add(new MdImage(m.Groups[1].Value, m.Groups[2].Value));
+        return list.TrueForAll(i => !i.Url.Contains(':') && NotePictures.IsPicture(i.Url)) ? list : new();
     }
 
     public static List<MdSpan> Spans(string s)
@@ -124,6 +149,7 @@ public static class MarkdownLite
     public static string Emit(MdLine l) => l.Kind switch
     {
         LineKind.Raw => l.RawText,
+        LineKind.Image => string.Join(' ', l.Images.ConvertAll(i => $"![{i.Alt}]({i.Url})")),
         LineKind.H1 => "# " + EmitSpans(l.Spans),
         LineKind.H2 => "## " + EmitSpans(l.Spans),
         LineKind.H3 => "### " + EmitSpans(l.Spans),
