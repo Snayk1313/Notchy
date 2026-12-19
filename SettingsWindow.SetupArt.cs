@@ -215,7 +215,7 @@ public sealed partial class SettingsWindow
             Width = 26, Height = 26, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0),
             Fill = new LinearGradientBrush(Color.FromRgb(0x25, 0xD3, 0x66), Color.FromRgb(0x12, 0x8C, 0x7E), 45)
         };
-        var name = new TextBlock { Text = "Maria", FontSize = 10.5, FontWeight = FontWeights.Bold, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(47, 10, 0, 0) };
+        var name = new TextBlock { Text = "Lucas", FontSize = 10.5, FontWeight = FontWeights.Bold, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(47, 10, 0, 0) };
         var line = new Border { Width = 104, Height = 5, CornerRadius = new CornerRadius(2.5), Background = ArtWhite(0x80), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(47, 30, 0, 0) };
         var time = new TextBlock { Text = Loc.T("notif.now"), FontSize = 8.5, Foreground = ArtWhite(0x77), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 11, 13, 0) };
         var card = new Grid { Opacity = 0 };

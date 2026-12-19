@@ -445,7 +445,7 @@ public partial class MainWindow
                 box.RadiusX = box.RadiusY = 18;
                 var photo = new Ellipse { Width = 26, Height = 26, Fill = new LinearGradientBrush(Color.FromRgb(0x25, 0xD3, 0x66), Color.FromRgb(0x12, 0x8C, 0x7E), 45) };
                 Canvas.SetLeft(photo, 14); Canvas.SetTop(photo, 30); c.Children.Add(photo);
-                Label("Maria", 48, 27, Brushes.White, 10.5, bold: true);
+                Label("Lucas", 48, 27, Brushes.White, 10.5, bold: true);
                 var text = Pill(48, 47, 74, 5, new SolidColorBrush(Color.FromArgb(0x80, 255, 255, 255)));
                 var drop = new TranslateTransform();
                 var parts = new List<UIElement>();

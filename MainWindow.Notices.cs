@@ -703,7 +703,8 @@ public partial class MainWindow
     private bool NoticeGone(FrameworkElement e) => _noticeGone.TryGetValue(e, out _);
 
     /// <summary>A stack's conversation, how to close it at once, and how to give it its messages as they are now (false: build it again).</summary>
-    private sealed record NoticeStackCloser(string Key, Action Close, Func<List<Notice>, bool> Update);
+    /// <param name="Bubbles">A messaging conversation's bubbles (<see cref="NoticeChatCard"/>).</param>
+    private sealed record NoticeStackCloser(string Key, Action Close, Func<List<Notice>, bool> Update, Panel? Bubbles = null);
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<FrameworkElement, NoticeStackCloser> _noticeStackClosers = new();
 
     /// <summary>The bell opens Notificações with every stack closed (an open one is long to lay out): the kept page's, in place.</summary>
@@ -806,17 +807,24 @@ public partial class MainWindow
             var before = ListGlide.Snap(_subPage);
             var sv = FindScroller(_subPage);
             double scrolled = sv?.VerticalOffset ?? 0;
+            var reading = ReadingChat(sv);
             if (PatchNoticesPage(kept))
             {
                 FitSubPage();
-                if (sv != null && scrolled > 0)
+                if (sv != null && (scrolled > 0 || reading != null))
                 {
                     // the list stays where it was scrolled to (as when it was drawn again)
                     _subPage.UpdateLayout();
                     sv.ScrollToVerticalOffset(scrolled);
+                    if (reading is { } was)
+                    {
+                        sv.UpdateLayout();
+                        KeepReading(sv, was);
+                    }
                     sv.UpdateLayout(); // (before the glide reads where everything is now)
                 }
-                ListGlide.Play(_subPage, before, Dur(300));
+                if (reading != null) FadeThoseItPassed(_subPage, before, reading.Value.card);
+                ListGlide.Play(_subPage, before, Dur(300), newInPlace: reading != null);
                 return;
             }
         }
@@ -884,7 +892,7 @@ public partial class MainWindow
             foreach (var chat in g.GroupBy(n => n.Title))
             {
                 bool seen = onScreen && y < MaxSubHeight;
-                if (!_noticeFolded.Contains(g.Key)) y += chat.Count() > 1 ? 56 : 42;
+                if (!_noticeFolded.Contains(g.Key)) y += chat.Count() > 1 && !IsChatApp(g.Key) ? 56 : 42;
                 var key = (g.Key, chat.Key);
                 now.Add(key);
                 var shown = chat.ToList();
@@ -1147,6 +1155,12 @@ public partial class MainWindow
         var msgs = withHere.Where(n => n != here).ToList();
         bool hasHere = here != null && withHere.Contains(here);
         string stackKey = app + "\n" + title;
+        if (msgs.Count > 1 && IsChatApp(app))
+        {
+            parts.Add(ListGlide.Key(Timed(2, () => NoticeChatCard(msgs)), "stack:" + app + "|" + title));
+            if (hasHere) parts.Add(NoticeUndoHere(here!));
+            return parts;
+        }
         if (msgs.Count > 1)
         {
             // all of its messages (with only the newest few, clearing one brought the next in its place: it looked as if it hadn't gone);
@@ -1190,7 +1204,7 @@ public partial class MainWindow
     /// <summary>How many notification lines Notificações builds before it shows (more than the island fits); the rest come right after.</summary>
     private const int NoticeRowsAtOnce = 8;
 
-    // ---- the same conversation: a stack
+    // ---- the same title again: a stack (a messaging app's conversation is one card: MainWindow.NoticeChat.cs)
 
     private const double StackPeek = 7, StackGap = 4;
     private const int NoticeStackMax = 30; // (a conversation's cards in its stack: all of them, short of a flood)
@@ -1236,7 +1250,7 @@ public partial class MainWindow
             row.Margin = new Thickness(0);
             // back with "Desfazer", the stack open: this card on its own (closed, the stack plays it as one: below)
             if (IsOpen() && _noticeRestoring.Contains(n)) PlayRestored(row, row, n.Accent, Brushes.Transparent);
-            // opened, "Maria · 3" heads the cards: each one is just its message (a card with none keeps its title)
+            // opened, "Lucas · 3" heads the cards: each one is just its message (a card with none keeps its title)
             if (n.Body.Length > 0) titles.Add(TitleOf(row));
             var card = new Border { Child = row, CornerRadius = new CornerRadius(13), Background = White(0x10) };
             // the holder keeps the card's place in the stack; the card inside is what a swipe moves
@@ -1691,12 +1705,12 @@ public partial class MainWindow
 
     /// <summary>
     /// Clears these notifications: their lines slide away one after the other (unless a swipe already took them), then
-    /// "Desfazer" stays for a few seconds: at the top, or (<paramref name="here"/>: one swiped away) as a thin line where
+    /// "Desfazer" stays for a few seconds: at the top, or (<paramref name="here"/>: one, or a conversation, swiped away) as a thin line where
     /// it was, so the list stays as you were looking at it. A new clear makes the one before final.
     /// </summary>
     private async void ClearNotices(List<Notice> gone, string text, List<FrameworkElement>? slide, bool here = false)
     {
-        _noticeClearedHere = here && gone.Count == 1 ? gone[0] : null;
+        _noticeClearedHere = here ? gone[0] : null; // (a conversation: its newest one holds its place)
         foreach (var s in slide ?? new List<FrameworkElement>()) _noticeGone.AddOrUpdate(s, true);
         if (slide is { Count: > 0 })
         {
@@ -1723,7 +1737,7 @@ public partial class MainWindow
         RefreshNoticesPage();
     }
 
-    /// <summary>The one notification just swiped away whose "Desfazer" shows where it was (null: at the top, or none).</summary>
+    /// <summary>The notification just swiped away (a conversation's newest) whose "Desfazer" shows where it was (null: at the top, or none).</summary>
     private Notice? _noticeClearedHere;
 
     /// <summary>Puts back what was just cleared (from either "Desfazer").</summary>
@@ -1800,13 +1814,14 @@ public partial class MainWindow
         double secondsLeft = Math.Clamp((_noticeUndoUntil - DateTime.UtcNow).TotalSeconds, 0, NoticeUndoSeconds);
         scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(secondsLeft / NoticeUndoSeconds, 0, TimeSpan.FromSeconds(secondsLeft)));
         grid.Children.Add(back);
-        grid.Children.Add(new TextBlock { Text = Loc.T("notif.cleared.one"), FontSize = 11.5, Foreground = White(0xBB), Margin = new Thickness(12, 0, 8, 0),
+        grid.Children.Add(new TextBlock { Text = _noticeClearedText, FontSize = 11.5, Foreground = White(0xBB), Margin = new Thickness(12, 0, 8, 0),
             VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
         var undo = ListPill("", Loc.T("dl.undo"), false, UndoNoticeClear);
         undo.Margin = new Thickness(0, 0, 5, 0);
         Grid.SetColumn(undo, 1);
         grid.Children.Add(undo);
-        grid.Tag = new GlideKey(n); // (its notification's own key: back with "Desfazer", the line grows into it)
+        // (its notification's own key, or its conversation's: back with "Desfazer", the line grows into it)
+        grid.Tag = new GlideKey(_noticeCleared is { Count: > 1 } ? "stack:" + n.App + "|" + n.Title : n);
         return grid;
     }
 
@@ -1965,6 +1980,9 @@ public partial class MainWindow
 
     private async void OpenNoticeApp(Notice n)
     {
+#if DEBUG
+        _noticeOpenedForTest = n;
+#endif
         string appId = n.AppId;
         if (appId.Length == 0) return;
         if (appId == CalendarAppId)
@@ -2013,6 +2031,21 @@ public partial class MainWindow
     private const double NoticeTextSwapMs = 110; // (closing: how long the extra lines take to fade out)
 
     private Border NoticeRow(Notice n) => NoticeRow(n, out _);
+
+    /// <summary>"Copiar", which says "Copiado" for a moment.</summary>
+    private Border NoticeCopyPill(string text)
+    {
+        Border copy = null!;
+        copy = ListPill(Glyph(0xE8C8), Loc.T("chat.copy"), false, async () =>
+        {
+            try { Clipboard.SetText(text); } catch { return; }
+            var label = (TextBlock)((StackPanel)copy.Child).Children[1];
+            label.Text = Loc.T("chat.copied");
+            await Task.Delay(1500);
+            label.Text = Loc.T("chat.copy");
+        });
+        return copy;
+    }
 
     /// <summary>"agora", "10:42" today, "ontem 18:20", "seg. 09:10" this week, "28/11 09:10" before that: a time alone never means another day.</summary>
     private static string NoticeWhen(DateTime t)
@@ -2081,15 +2114,7 @@ public partial class MainWindow
         // opened: what to do with it, under the text
         var acts = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(40, 8, 0, 2), Visibility = Visibility.Collapsed };
         acts.Children.Add(ListPill(Glyph(0xE8A7), Loc.F("notif.open", n.App), false, () => OpenNoticeApp(n)));
-        Border copy = null!;
-        copy = ListPill(Glyph(0xE8C8), Loc.T("chat.copy"), false, async () =>
-        {
-            try { Clipboard.SetText(n.Body.Length > 0 ? n.Title + Environment.NewLine + n.Body : n.Title); } catch { return; }
-            var label = (TextBlock)((StackPanel)copy.Child).Children[1];
-            label.Text = Loc.T("chat.copied");
-            await Task.Delay(1500);
-            label.Text = Loc.T("chat.copy");
-        });
+        var copy = NoticeCopyPill(n.Body.Length > 0 ? n.Title + Environment.NewLine + n.Body : n.Title);
         copy.Margin = new Thickness(6, 0, 0, 0);
         acts.Children.Add(copy);
         Grid.SetRow(acts, 1);

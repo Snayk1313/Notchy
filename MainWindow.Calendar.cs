@@ -477,7 +477,7 @@ public partial class MainWindow
         page.Children.Add(grid);
         var tests = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(4, 0, 0, 6) };
         tests.Children.Add(new TextBlock { Text = "Só na versão de testes:", FontSize = 10.5, Foreground = White(0x66), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) });
-        var bday = new CalEvent { Name = "Aniversário da Ana", Date = DateTime.Today, Type = CalType.Birthday, BornYear = DateTime.Today.Year - 30 };
+        var bday = new CalEvent { Name = "Aniversário do Bruno", Date = DateTime.Today, Type = CalType.Birthday, BornYear = DateTime.Today.Year - 30 };
         var meet = new CalEvent { Name = "Reunião do projeto", Date = DateTime.Today, HasTime = true, Hour = DateTime.Now.AddMinutes(15).Hour, Minute = DateTime.Now.AddMinutes(15).Minute, Type = CalType.Work };
         var testAviso = ListPill("", "Testar aviso", false, () => OnCalFired(new CalFired(meet, DateTime.Today, false)));
         var testFesta = ListPill("", "Testar festinha", false, () => OnCalFired(new CalFired(bday, DateTime.Today, true)));
@@ -1625,7 +1625,7 @@ public partial class MainWindow
         _calNextTick = DateTime.MaxValue;
         _calendar.DontSave = true;
         var meet = new CalEvent { Name = "Reunião do projeto", Date = today, HasTime = true, Hour = 23, Minute = 30, Repeat = CalRepeat.Weekly, Type = CalType.Work };
-        var bday = new CalEvent { Name = "Aniversário da Ana", Date = today.AddDays(3), Repeat = CalRepeat.Yearly, Type = CalType.Birthday, BornYear = today.Year - 30 };
+        var bday = new CalEvent { Name = "Aniversário do Bruno", Date = today.AddDays(3), Repeat = CalRepeat.Yearly, Type = CalType.Birthday, BornYear = today.Year - 30 };
         _calendar.Events = new List<CalEvent>
         {
             meet, bday,
@@ -1690,7 +1690,7 @@ public partial class MainWindow
         OpenSubPage(Loc.T("notif.title"), () =>
         {
             var list = new StackPanel();
-            foreach (var (type, text, sub) in new[] { (CalType.Birthday, "Ana faz 30 anos", ""), (CalType.Work, "Reunião do projeto", "em 15 min"), (CalType.Bills, "Pagar internet", "amanhã"), (CalType.Personal, "Dentista", "hoje às 16:00") })
+            foreach (var (type, text, sub) in new[] { (CalType.Birthday, "Bruno faz 30 anos", ""), (CalType.Work, "Reunião do projeto", "em 15 min"), (CalType.Bills, "Pagar internet", "amanhã"), (CalType.Personal, "Dentista", "hoje às 16:00") })
                 list.Children.Add(NoticeRow(new Notice(0, Loc.T("cal.title"), CalendarAppId, text, sub, DateTime.Now, null, false) { CalendarType = type }));
             return list;
         });

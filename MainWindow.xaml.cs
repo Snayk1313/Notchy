@@ -2562,7 +2562,7 @@ public partial class MainWindow : Window
         System.IO.Directory.CreateDirectory(folder);
         await Task.Delay(2500);
         // the notifications' tests alone (quick): straight to them, without the tour of every tab and setting before
-        bool noticeTests = new[] { "NOTCHY_CHEVRONTEST", "NOTCHY_UNDOHERETEST", "NOTCHY_EMOJIMUSICTEST", "NOTCHY_BELLTEST", "NOTCHY_EMOJIPERFTEST", "NOTCHY_NOTIFCLEARTEST", "NOTCHY_TELEGRAMOPENTEST", "NOTCHY_TELEGRAMTWICETEST", "NOTCHY_BELLPERFTEST", "NOTCHY_STACKOPENTEST", "NOTCHY_BELLFRAMESTEST", "NOTCHY_BELLBURSTTEST" }
+        bool noticeTests = new[] { "NOTCHY_CHEVRONTEST", "NOTCHY_UNDOHERETEST", "NOTCHY_EMOJIMUSICTEST", "NOTCHY_BELLTEST", "NOTCHY_EMOJIPERFTEST", "NOTCHY_NOTIFCLEARTEST", "NOTCHY_TELEGRAMOPENTEST", "NOTCHY_TELEGRAMTWICETEST", "NOTCHY_BELLPERFTEST", "NOTCHY_STACKOPENTEST", "NOTCHY_BELLFRAMESTEST", "NOTCHY_BELLBURSTTEST", "NOTCHY_CHATCARDTEST" }
             .Any(v => Environment.GetEnvironmentVariable(v) == "1");
         string? settingsOnly = null; // (set further down; declared here so the jump below skips no declaration)
         if (noticeTests)
@@ -2676,7 +2676,7 @@ public partial class MainWindow : Window
                 UpdateState();
                 if (open) SelectTab(name == "aberta_notas" ? Tab.Notes : Tab.Home, false);
                 await Task.Delay(2500);
-                OnNotice(new Notice(id++, "WhatsApp", "", "Mãe", "Já chegou em casa? Me avisa quando chegar, to te esperando aqui", DateTime.Now, null, false));
+                OnNotice(new Notice(id++, "WhatsApp", "", "Rafael", "Já chegou no trabalho? Me avisa quando chegar, o pessoal já está aqui", DateTime.Now, null, false));
                 foreach (int ms in new[] { 400, 1200, 3000 })
                 {
                     await Task.Delay(ms == 400 ? 400 : ms == 1200 ? 800 : 1800);
@@ -3089,7 +3089,7 @@ public partial class MainWindow : Window
                     UpdateState();
                     await Task.Delay(2500);
                     string tag = $"{place}-{(music ? "musica" : "parada")}";
-                    OnNotice(new Notice(id++, "WhatsApp", "", "Mãe", "Já chegou em casa? Me avisa quando chegar", DateTime.Now, null, false) { Accent = Color.FromRgb(0x25, 0xD3, 0x66) });
+                    OnNotice(new Notice(id++, "WhatsApp", "", "Rafael", "Já chegou no trabalho? Me avisa quando chegar", DateTime.Now, null, false) { Accent = Color.FromRgb(0x25, 0xD3, 0x66) });
                     foreach (int ms in new[] { 350, 900, 2600 })
                     {
                         await Task.Delay(ms == 350 ? 350 : ms == 900 ? 550 : 1700);
@@ -3259,7 +3259,7 @@ public partial class MainWindow : Window
                 await Watch("música+download", 900);
                 _claude.FakeWorking(true); UpdateState(); await Watch("música+download+claude", 900);
                 ShowVolumeLevel(0.5, false); _volumeOsdUntil = DateTime.UtcNow.AddSeconds(1.5); UpdateState(); await Watch("volume", 1800);
-                OnNotice(new Notice(920001, "WhatsApp", "", "Mãe", "Oi", DateTime.Now, null, false)); await Watch("aviso", 700); EndNotice();
+                OnNotice(new Notice(920001, "WhatsApp", "", "Rafael", "Oi", DateTime.Now, null, false)); await Watch("aviso", 700); EndNotice();
                 _forcedState = IslandState.Expanded; UpdateState(); await Watch("abrindo", 700);
                 _forcedState = null; UpdateState(); await Watch("fechando", 700);
                 _claude.FakeWorking(false); _media.Fake("", "", false); _transfers.Fake = null; PollTransfers(); UpdateState();
@@ -3342,7 +3342,7 @@ public partial class MainWindow : Window
                 _hoverActive = _hoverRequested = true;
                 UpdateState();
                 await Task.Delay(1200);
-                var n = new Notice(1, "Teste", NotificationService.TrayAppPrefix + "notchy-teste", "Mãe", "Oi", DateTime.Now, null, false);
+                var n = new Notice(1, "Teste", NotificationService.TrayAppPrefix + "notchy-teste", "Rafael", "Oi", DateTime.Now, null, false);
                 OpenNoticeApp(n);
                 if (old) _ignoreHoverUntil = DateTime.MinValue; // (as before: nothing kept it closed)
                 await Task.Delay(150);
@@ -4319,7 +4319,7 @@ public partial class MainWindow : Window
                 ShowShotNotice(pic, Loc.T("cap.copied"), null, CaptureAction.Copy);
                 await Grab("1_chega", 120);
                 await Grab("2_card", 700);
-                _noticeQueue.Enqueue(new Notice(7, "WhatsApp", "", "Mãe", "Já chegou em casa?", DateTime.Now, null, false) { Accent = Color.FromRgb(0x25, 0xD3, 0x66) });
+                _noticeQueue.Enqueue(new Notice(7, "WhatsApp", "", "Rafael", "Já chegou no trabalho?", DateTime.Now, null, false) { Accent = Color.FromRgb(0x25, 0xD3, 0x66) });
                 UpdateNoticeCount();
                 await Grab("3_fila", 300);
                 _hoverActive = true;
@@ -5476,11 +5476,11 @@ public partial class MainWindow : Window
             await Task.Delay(800);
             OpenSubPage(Loc.T("notif.title"), NoticesPage);
             await Task.Delay(800);
-            OnNotice(new Notice(910101, "WhatsApp", "", "Mãe", "Já chegou em casa?", DateTime.Now, null, false));
+            OnNotice(new Notice(910101, "WhatsApp", "", "Rafael", "Já chegou no trabalho?", DateTime.Now, null, false));
             await ShotAsync(folder, "notif_lista_aberta", 1200);
             CloseSubPage(animate: false);
             await Task.Delay(600);
-            OnNotice(new Notice(910102, "WhatsApp", "", "Mãe", "Me liga quando puder", DateTime.Now, null, false));
+            OnNotice(new Notice(910102, "WhatsApp", "", "Rafael", "Me liga quando puder", DateTime.Now, null, false));
             await ShotAsync(folder, "notif_inicio", 1200);
             Application.Current.Shutdown();
             return;
@@ -5606,7 +5606,7 @@ public partial class MainWindow : Window
                 PollTransfers();
                 UpdateState();
                 await Task.Delay(2500);
-                OnNotice(new Notice(910001, "WhatsApp", "", "Mãe", "Já chegou em casa?", DateTime.Now, null, false));
+                OnNotice(new Notice(910001, "WhatsApp", "", "Rafael", "Já chegou no trabalho?", DateTime.Now, null, false));
                 await Task.Delay(1200);
                 double x = place == IslandPlace.Left ? wa.Left : wa.Right - 460;
                 var grab = new System.Drawing.Rectangle((int)(x * dpiS.DpiScaleX), (int)((wa.Top + wa.Height * SideCenterAt - 230) * dpiS.DpiScaleY), (int)(460 * dpiS.DpiScaleX), (int)(460 * dpiS.DpiScaleY));
@@ -5676,7 +5676,7 @@ public partial class MainWindow : Window
                 UpdateState();
                 await Task.Delay(2200);
                 log.AppendLine($"--- {name}: antes {State()}");
-                OnNotice(Make("Mãe", "Já chegou em casa? Me avisa quando chegar"));
+                OnNotice(Make("Rafael", "Já chegou no trabalho? Me avisa quando chegar"));
                 await Film(name, 2600, 160);
                 await Reset();
             }
@@ -5699,7 +5699,7 @@ public partial class MainWindow : Window
             UpdateState();
             await Task.Delay(2200);
             log.AppendLine($"--- n7_abre_fecha: antes {State()}");
-            OnNotice(Make("Ana", "chego em 10 min!"));
+            OnNotice(Make("Bruno", "chego em 10 min!"));
             await Film("n7a_aviso", 700, 100);
             _forcedState = IslandState.Expanded;
             UpdateState();
@@ -5726,7 +5726,7 @@ public partial class MainWindow : Window
             _media.Fake("Waking up", "Teste", true);
             UpdateState();
             await Task.Delay(2200);
-            OnNotice(Make("Mãe", "Já chegou?"));
+            OnNotice(Make("Rafael", "Já chegou?"));
             await Task.Delay(500);
             ShowVolumeLevel(0.5, false);
             _volumeOsdUntil = DateTime.UtcNow.AddSeconds(1.2);
@@ -5840,14 +5840,14 @@ public partial class MainWindow : Window
             UpdateState();
             await Film("c_close_", 900);
             await Task.Delay(500);
-            OnNotice(new Notice(999999, "WhatsApp", "", "Mãe", "Já chegou em casa? Me avisa quando chegar ❤️", DateTime.Now, null, false));
+            OnNotice(new Notice(999999, "WhatsApp", "", "Rafael", "Já chegou no trabalho? Me avisa quando chegar 🎉", DateTime.Now, null, false));
             await Film("d_notice_", 1600);
             EndNotice();
             await Film("e_notice_gone_", 1200);
             _forcedState = IslandState.Expanded;
             UpdateState();
             await Task.Delay(700);
-            OnNotice(new Notice(999998, "WhatsApp", "", "Ana", "chego em 10 min!", DateTime.Now, null, false));
+            OnNotice(new Notice(999998, "WhatsApp", "", "Bruno", "chego em 10 min!", DateTime.Now, null, false));
             await Film("f_open_notice_", 1200);
             _forcedState = null;
             UpdateState();
@@ -6359,7 +6359,7 @@ public partial class MainWindow : Window
             SelectTab(Tab.Clip, false);
             await ShotAsync(folder, "p_clip", 900);
             SelectTab(Tab.Home, false);
-            OnNotice(new Notice(999961, "WhatsApp", "", "Maria", "Já chegou?", DateTime.Now, null, false) { Accent = Color.FromRgb(0x25, 0xD3, 0x66) });
+            OnNotice(new Notice(999961, "WhatsApp", "", "Carlos", "Já chegou?", DateTime.Now, null, false) { Accent = Color.FromRgb(0x25, 0xD3, 0x66) });
             await Task.Delay(300);
             EndNotice();
             OpenSubPage(Loc.T("notif.title"), NoticesPage);
@@ -7554,7 +7554,7 @@ public partial class MainWindow : Window
             await Case("timer", () => tm = _clock.Start(5 * 60, "☕ Café"), () => _clock.Remove(tm!));
             await Case("tocando", () => { tm = _clock.Start(5 * 60, "☕ Café"); OnClockTimerFinished(tm); }, () => { StopRing(); _clock.Remove(tm!); });
             S.NotifyFullscreen = true;
-            await Case("notificacao", () => OnNotice(new Notice(999981, "WhatsApp", "", "Maria", "Já chegou?", DateTime.Now, null, false) { Accent = Color.FromRgb(0x25, 0xD3, 0x66) }), () => { });
+            await Case("notificacao", () => OnNotice(new Notice(999981, "WhatsApp", "", "Carlos", "Já chegou?", DateTime.Now, null, false) { Accent = Color.FromRgb(0x25, 0xD3, 0x66) }), () => { });
 
             // a timer going off while already in full screen, with the option on and off
             bool ringWas = S.RingFullscreen;
@@ -7589,7 +7589,7 @@ public partial class MainWindow : Window
                 string n = dismiss ? "cartao_dispensado" : "cartao_expirou";
                 SetFullscreen(true);
                 await Task.Delay(400);
-                OnNotice(new Notice(dismiss ? 999971u : 999972u, "WhatsApp", "", "Maria", "Bora?", DateTime.Now, null, false) { Accent = Color.FromRgb(0x25, 0xD3, 0x66) });
+                OnNotice(new Notice(dismiss ? 999971u : 999972u, "WhatsApp", "", "Carlos", "Bora?", DateTime.Now, null, false) { Accent = Color.FromRgb(0x25, 0xD3, 0x66) });
                 await ShotAsync(folder, $"fs_{n}_1_cartao", 700);
                 Log($"{n} cartao");
                 _hoverRequested = _hoverActive = true;
@@ -7691,6 +7691,15 @@ public partial class MainWindow : Window
         }
         // "Desfazer" where the one swiped away was, the list staying where it was scrolled (quick): one cleared down the
         // list, then several one after another fast, undo, the time running out; then inside an opened stack
+#if DEBUG
+        // a conversation's card, its bubbles (MainWindow.NoticeChatTest.cs)
+        if (Environment.GetEnvironmentVariable("NOTCHY_CHATCARDTEST") == "1")
+        {
+            await ChatCardTestAsync(folder);
+            Application.Current.Shutdown();
+            return;
+        }
+#endif
         if (Environment.GetEnvironmentVariable("NOTCHY_UNDOHERETEST") == "1")
         {
             string ulog = System.IO.Path.Combine(folder, "undohere.txt");
@@ -7784,8 +7793,8 @@ public partial class MainWindow : Window
             // inside an opened stack: several of its cards fast
             _notices.History.Clear();
             for (uint i = 0; i < 8; i++)
-                _notices.AddLocal(new Notice(200 + i, "Telegram", "", "NERD OFERTAS", $"oferta {i}", now.AddMinutes(-30 + i), null, false) { Accent = tg });
-            _noticeOpenStacks.Add("Telegram\nNERD OFERTAS");
+                _notices.AddLocal(new Notice(200 + i, "Ofertas", "", "NERD OFERTAS", $"oferta {i}", now.AddMinutes(-30 + i), null, false) { Accent = tg });
+            _noticeOpenStacks.Add("Ofertas\nNERD OFERTAS");
             RefreshSubPage(NoticesPage);
             await Task.Delay(700);
             int Cards() => Enumerable.Range(0, 8).Count(i => TestFind<TextBlock>(_subPage, t => ShownText(t) == $"oferta {i}") != null);
@@ -7810,7 +7819,7 @@ public partial class MainWindow : Window
                 await Task.Delay(80);
             }
             await ShotAsync(folder, "uh_5_stack", 600);
-            ULog($"3 da pilha, rápido: {Cards()} cartões, {State()}, pilha ainda aberta {_noticeOpenStacks.Contains("Telegram\nNERD OFERTAS")}");
+            ULog($"3 da pilha, rápido: {Cards()} cartões, {State()}, pilha ainda aberta {_noticeOpenStacks.Contains("Ofertas\nNERD OFERTAS")}");
             _noticeOpenStacks.Clear();
 
             // all cleared and back with "Desfazer": a closed stack of 13 and 10 alone (23: more than any limit) — what glows?
@@ -7819,7 +7828,7 @@ public partial class MainWindow : Window
             for (uint i = 0; i < 10; i++)
                 _notices.AddLocal(new Notice(300 + i, "WhatsApp", "", $"Contato {i}", $"oi {i}", now.AddMinutes(-90 + i), null, false) { Accent = wa });
             for (uint i = 0; i < 13; i++)
-                _notices.AddLocal(new Notice(400 + i, "Telegram", "", "NERD OFERTAS", $"promo {i}", now.AddMinutes(-50 + i), null, false) { Accent = tg });
+                _notices.AddLocal(new Notice(400 + i, "Ofertas", "", "NERD OFERTAS", $"promo {i}", now.AddMinutes(-50 + i), null, false) { Accent = tg });
             RefreshSubPage(NoticesPage);
             await Task.Delay(600);
             var everything = _notices.History.Where(n => n.App != "x").ToList();
@@ -8040,7 +8049,7 @@ public partial class MainWindow : Window
             for (uint i = 0; i < 9; i++)
                 _notices.AddLocal(new Notice(i + 1, "WhatsApp", "", $"Pessoa {i}", $"Uma mensagem comum número {i}", now.AddMinutes(-90 + i), null, false));
             for (uint i = 0; i < 23; i++)
-                _notices.AddLocal(new Notice(100 + i, "Telegram", "", "NERD OFERTAS 🤓 Super Ofertas e Cupons",
+                _notices.AddLocal(new Notice(100 + i, "Ofertas", "", "NERD OFERTAS 🤓 Super Ofertas e Cupons",
                     $"➡️Foto, 🔥 Cupons Magalu 🏷️ R$ 100 OFF em R$ {1000 + i * 37} 🚨 corre que acaba 😱 número {i}", now.AddMinutes(-40 + i), null, false));
             _forcedState = IslandState.Expanded;
             UpdateState();
@@ -8048,11 +8057,10 @@ public partial class MainWindow : Window
             await Task.Delay(1200);
             OpenSubPage(Loc.T("notif.title"), NoticesPageForBell);
             await Task.Delay(1500);
-            var wrap = (StackPanel)_noticesKept!.Chats[("Telegram", "NERD OFERTAS 🤓 Super Ofertas e Cupons")].parts[0];
             for (int round = 1; round <= 3; round++)
             {
                 var clock = System.Diagnostics.Stopwatch.StartNew();
-                wrap.Children[1].RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = UIElement.PreviewMouseLeftButtonUpEvent });
+                TestToggleChat("Ofertas", "NERD OFERTAS 🤓 Super Ofertas e Cupons");
                 double click = clock.Elapsed.TotalMilliseconds;
                 await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Input);
                 System.IO.File.AppendAllText(slog, $"{round}ª vez: clique {click:0} ms, até a tela {clock.Elapsed.TotalMilliseconds:0} ms, aberta {_noticeOpenStacks.Count == 1}\n");
@@ -8279,8 +8287,7 @@ public partial class MainWindow : Window
             await Step("app aberto de novo", () => Click(_noticesKept!.Groups["Telegram"].head, UIElement.MouseLeftButtonUpEvent));
             await Step("pilha aberta, o sino fecha", () =>
             {
-                var wrap = (StackPanel)_noticesKept!.Chats[("Telegram", "NERD OFERTAS 🤓")].parts[0];
-                Click(wrap.Children[1], UIElement.PreviewMouseLeftButtonUpEvent);
+                TestToggleChat("Telegram", "NERD OFERTAS 🤓");
             });
             await Step("app silenciado", () => S.NotifyMuted.Add("WhatsApp")); // (never saved: a test)
             await Step("app de volta", () => S.NotifyMuted.Remove("WhatsApp"));
@@ -8337,8 +8344,7 @@ public partial class MainWindow : Window
             });
             await Open("mensagem nova numa pilha aberta", async () =>
             {
-                var wrap = (StackPanel)_noticesKept!.Chats[("Telegram", "NERD OFERTAS 🤓")].parts[0];
-                Click(wrap.Children[1], UIElement.PreviewMouseLeftButtonUpEvent);
+                TestToggleChat("Telegram", "NERD OFERTAS 🤓");
                 await Task.Delay(600);
                 _notices.AddLocal(New("Telegram", "NERD OFERTAS 🤓", "chegou com a pilha aberta 🔥"));
             });
@@ -8428,12 +8434,12 @@ public partial class MainWindow : Window
             var dc = Color.FromRgb(0x58, 0x65, 0xF2);
             var gm = Color.FromRgb(0xEA, 0x43, 0x35);
             int yesterday = (int)(now - DateTime.Today.AddDays(-1).AddHours(18).AddMinutes(20)).TotalMinutes; // (its time must say "ontem")
-            foreach (var n in new[] { Fake(1, "Gmail", "Fatura de novembro", "Sua fatura está disponível", yesterday, gm), Fake(2, "Discord", "Ana", "te mandei o link", 43, dc),
+            foreach (var n in new[] { Fake(1, "Gmail", "Fatura de novembro", "Sua fatura está disponível", yesterday, gm), Fake(2, "Discord", "Bruno", "te mandei o link", 43, dc),
                          Fake(3, "WhatsApp", "João 🔥", "Bora amanhã? 😂🎉", 34, wa),Fake(4, "Discord", "#geral", "Lucas: alguém online pra jogar mais tarde? tô montando o time e falta gente pra fechar", 19, dc),
-                         Fake(5, "WhatsApp", "NERD OFERTAS 🤓 Super Ofertas e Cupons", "📷 Foto, 🚨 Cupom Mercado Livre em Selecionados 🏷️ aproveite antes que acabe", 12, wa), Fake(7, "WhatsApp", "Maria", "tá aí?", 6, wa),
-                         Fake(8, "WhatsApp", "Maria", "e acabou o coisa não é", 3, wa), Fake(6, "WhatsApp", "Maria", "Já chegou em casa?", 1, wa) }.Prepend(
+                         Fake(5, "WhatsApp", "NERD OFERTAS 🤓 Super Ofertas e Cupons", "📷 Foto, 🚨 Cupom Mercado Livre em Selecionados 🏷️ aproveite antes que acabe", 12, wa), Fake(7, "WhatsApp", "Carlos", "tá aí?", 6, wa),
+                         Fake(8, "WhatsApp", "Carlos", "e acabou o coisa não é", 3, wa), Fake(6, "WhatsApp", "Carlos", "Já chegou no trabalho?", 1, wa) }.Prepend(
                          // (more than the three a closed stack builds: the rest come when it opens; older, so added first)
-                         Fake(11, "WhatsApp", "Maria", "me liga depois", 38, wa)).Prepend(Fake(10, "WhatsApp", "Maria", "tudo bem?", 39, wa)).Prepend(Fake(9, "WhatsApp", "Maria", "oi", 40, wa)))
+                         Fake(11, "WhatsApp", "Carlos", "me liga depois", 38, wa)).Prepend(Fake(10, "WhatsApp", "Carlos", "tudo bem?", 39, wa)).Prepend(Fake(9, "WhatsApp", "Carlos", "oi", 40, wa)))
                 _notices.AddLocal(n);
             _forcedState = IslandState.Expanded;
             UpdateState();
@@ -8444,15 +8450,14 @@ public partial class MainWindow : Window
             var (plainMs, emojiMs) = EmojiCost();
             NLog($"200 linhas: texto comum {plainMs:0.0} ms, com emojis coloridos {emojiMs:0.0} ms");
 
-            // the three from Maria: a stack, opened and gathered again
-            var front = TestFind<TextBlock>(Island, t => ShownText(t) == "Já chegou em casa?");
-            front?.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = Mouse.PreviewMouseUpEvent }); // (the real mouse goes this way: each element turns it into its PreviewMouseLeftButtonUp)
+            // Carlos's: one card, opened and closed again
+            TestToggleChat("WhatsApp", "Carlos");
             await ShotAsync(folder, "nc_s1_opening", 150);
             await ShotAsync(folder, "nc_s2_open", 400);
-            NLog($"pilha aberta: {_noticeOpenStacks.Count == 1}, cartões da Maria na tela: {new[] { "oi", "tudo bem?", "me liga depois", "tá aí?", "e acabou o coisa não é", "Já chegou em casa?" }.Count(b => TestFind<TextBlock>(_subPage, t => ShownText(t) == b) != null)} de 6");
+            NLog($"conversa aberta: {_noticeOpenStacks.Count == 1}, balões do Carlos na tela: {new[] { "oi", "tudo bem?", "me liga depois", "tá aí?", "e acabou o coisa não é", "Já chegou no trabalho?" }.Count(b => TestFind<TextBlock>(_subPage, t => ShownText(t) == b) != null)} de 5 (a mais antiga, no Ver mais)");
             var sv = TestFind<ScrollViewer>(_subPage, _ => true);
             NLog($"rolagem: {(sv == null ? "nenhuma" : $"pode rolar {sv.ScrollableHeight:0} px, visível {sv.ViewportHeight:0} de {sv.ExtentHeight:0}")}");
-            TestClick(TestFind<TextBlock>(Island, t => t.Text == Loc.T("notif.less")));
+            TestToggleChat("WhatsApp", "Carlos");
             await ShotAsync(folder, "nc_s3_closing", 150);
             await ShotAsync(folder, "nc_s4_closed", 400);
             await ShotAsync(folder, "nc_s5_settled", 400); // (must be just like before it was opened: nc_1_page)
@@ -8542,7 +8547,7 @@ public partial class MainWindow : Window
             await ShotAsync(folder, "nc_7_undone", 500);
             NLog($"desfeito: {_notices.History.Count} ({string.Join(", ", _notices.History.Select(n => n.Title))})");
 
-            ClearNotices(new List<Notice> { _notices.History.First(n => n.Title == "Ana") }, Loc.T("notif.cleared.one"), null);
+            ClearNotices(new List<Notice> { _notices.History.First(n => n.Title == "Bruno") }, Loc.T("notif.cleared.one"), null);
             await ShotAsync(folder, "nc_8_one", 400);
             NLog($"uma limpa: {_notices.History.Count}");
             await ShotAsync(folder, "nc_9_undo_gone", (int)(NoticeUndoSeconds * 1000) + 300);
@@ -8582,7 +8587,7 @@ public partial class MainWindow : Window
 
             // the notification that comes down on the island, with more text than fits: pulled down, it shows all of it; up, one line again
             await Task.Delay(800);
-            _noticeQueue.Enqueue(new Notice(90, "WhatsApp", "", "Maria ❤️", "Mandei as fotos do almoço de domingo 📸🍝, quem quiser baixar antes que o link expire é só abrir hoje ainda, depois some 😅", DateTime.Now, null, false) { Accent = wa });
+            _noticeQueue.Enqueue(new Notice(90, "WhatsApp", "", "Carlos 🎉", "Mandei as fotos do almoço de domingo 📸🍝, quem quiser baixar antes que o link expire é só abrir hoje ainda, depois some 😅", DateTime.Now, null, false) { Accent = wa });
             ShowNextNotice();
             await ShotAsync(folder, "nc_p1_card", 900);
             var (pullTitle, pullBody) = _noticeInPill ? (_pillTitle, _pillText) : (_noticeTitle, _noticeBody);
@@ -9375,7 +9380,7 @@ public partial class MainWindow : Window
                 $"history={_notices.History.Count} apps={string.Join(",", System.Linq.Enumerable.Distinct(System.Linq.Enumerable.Select(_notices.History, n => n.App)))} whatsapp={(wa != null)} photo={(photo != null)}");
             _forcedState = null;
             _hoverActive = _clickOpened = false;
-            var demo = new Notice(999999, "WhatsApp", wa?.AppId ?? "", "Mãe", "Já chegou em casa? Me avisa quando chegar ❤️", DateTime.Now, photo ?? wa?.Avatar, photo != null);
+            var demo = new Notice(999999, "WhatsApp", wa?.AppId ?? "", "Rafael", "Já chegou no trabalho? Me avisa quando chegar 🎉", DateTime.Now, photo ?? wa?.Avatar, photo != null);
             OnNotice(demo);
             await Task.Delay(500);
             await Shot("13_notice");
@@ -9610,7 +9615,7 @@ public partial class MainWindow : Window
             await Task.Delay(1500);
             bool was = S.NotifyQuiet;
             _notices.History.Clear();
-            _notices.History.Add(new Notice(990101, "WhatsApp", "", "Ana", "Chego em 10 minutos, pode descer", DateTime.Now, null, true));
+            _notices.History.Add(new Notice(990101, "WhatsApp", "", "Bruno", "Chego em 10 minutos, pode descer", DateTime.Now, null, true));
             _forcedState = IslandState.Expanded;
             UpdateState();
             SelectTab(Tab.Home, false);
@@ -9631,7 +9636,7 @@ public partial class MainWindow : Window
             await Task.Delay(700);
             bool wasEnabled = S.NotifyEnabled;
             S.NotifyEnabled = true;
-            OnNotice(new Notice(990102, "WhatsApp", "", "Ana", "Tô saindo", DateTime.Now, null, true));
+            OnNotice(new Notice(990102, "WhatsApp", "", "Bruno", "Tô saindo", DateTime.Now, null, true));
             await Task.Delay(900);
             System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "quiet.txt"), $"shown while quiet: {_noticeShown != null}, queued: {_noticeQueue.Count}");
             await Shot("23_quiet_arrived");
@@ -9647,8 +9652,8 @@ public partial class MainWindow : Window
             {
                 new Notice(990001, "Segurança do Windows", "", "Itens ignorados durante a verificação", "A verificação do Microsoft Defender Antivírus ignorou um item devido a configurações de exclusão ou de verificação de rede.", now, null, false),
                 new Notice(990002, "Segurança do Windows", "", "Resultados da verificação do Microsoft Defender", "O Microsoft Defender Antivírus verificou seu dispositivo. Nenhuma ameaça foi encontrada.", now.AddSeconds(-5), null, false),
-                new Notice(990003, "WhatsApp", "", "Ana", "Oi! Chego aí umas 19h, mas antes passo no mercado. Precisa de alguma coisa? Pensei em levar pão, queijo e aquele suco de uva que você gosta.", now.AddMinutes(-2), null, true),
-                new Notice(990004, "WhatsApp", "", "Ana", "Tô saindo", now.AddMinutes(-3), null, true),
+                new Notice(990003, "WhatsApp", "", "Bruno", "Oi! Chego aí umas 19h, mas antes passo no mercado. Precisa de alguma coisa? Pensei em levar pão, queijo e aquele suco de uva que você gosta.", now.AddMinutes(-2), null, true),
+                new Notice(990004, "WhatsApp", "", "Bruno", "Tô saindo", now.AddMinutes(-3), null, true),
                 new Notice(990005, "Discord", "", "João", "Bora jogar?", now.AddMinutes(-4), null, true),
             });
             static IEnumerable<T> FindVisuals<T>(DependencyObject o) where T : DependencyObject
@@ -9700,7 +9705,7 @@ public partial class MainWindow : Window
             track.Append($"clique no texto: altura={defender.ActualHeight:0.0} (fica fechada e vai para o app)" + Environment.NewLine);
             await Shot("15_closed");
             System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "expand.txt"), track.ToString());
-            _noticeOpenStacks.Add("WhatsApp" + "\n" + "Ana"); // (the stack, opened)
+            _noticeOpenStacks.Add("WhatsApp" + "\n" + "Bruno"); // (the stack, opened)
             RefreshSubPage(NoticesPage);
             await Task.Delay(600);
             Click(FindVisuals<TextBlock>(RowOf(FindVisuals<TextBlock>(_subPage).First(t => t.Text.StartsWith("Oi! Chego")).Text)).First(), MouseUpEvent);
@@ -9743,7 +9748,7 @@ public partial class MainWindow : Window
             UpdateState();
             SelectTab(Tab.Home, false);
             await Task.Delay(700);
-            OnNotice(new Notice(999991, "WhatsApp", "", "Maria", "Já chegou em casa?", DateTime.Now, null, false) { Accent = Color.FromRgb(0x25, 0xD3, 0x66) });
+            OnNotice(new Notice(999991, "WhatsApp", "", "Carlos", "Já chegou no trabalho?", DateTime.Now, null, false) { Accent = Color.FromRgb(0x25, 0xD3, 0x66) });
             OnNotice(new Notice(999992, "Discord", "", "João", "Bora jogar?", DateTime.Now, null, false) { Accent = Color.FromRgb(0x58, 0x65, 0xF2) });
             await Task.Delay(800);
             await Shot("14_pill");
@@ -9758,7 +9763,7 @@ public partial class MainWindow : Window
             await Task.Delay(900);
             await Shot("14_next");
             // the mouse was on the card when it was dismissed: the island must not open
-            OnNotice(new Notice(999994, "WhatsApp", "", "Maria", "Oi", DateTime.Now, null, false) { Accent = Color.FromRgb(0x25, 0xD3, 0x66) });
+            OnNotice(new Notice(999994, "WhatsApp", "", "Carlos", "Oi", DateTime.Now, null, false) { Accent = Color.FromRgb(0x25, 0xD3, 0x66) });
             await Task.Delay(500);
             await Shot("14_line");
             _hoverActive = _hoverRequested = true;
@@ -9769,7 +9774,7 @@ public partial class MainWindow : Window
             _forcedState = IslandState.Expanded;
             UpdateState();
             await Task.Delay(600);
-            OnNotice(new Notice(999993, "WhatsApp", "", "Maria", "Oi", DateTime.Now, null, false) { Accent = Color.FromRgb(0x25, 0xD3, 0x66) });
+            OnNotice(new Notice(999993, "WhatsApp", "", "Carlos", "Oi", DateTime.Now, null, false) { Accent = Color.FromRgb(0x25, 0xD3, 0x66) });
             await Task.Delay(500);
             DismissNotice();
             _forcedState = null;
@@ -9781,7 +9786,7 @@ public partial class MainWindow : Window
             UpdateState();
             await Task.Delay(800);
             string musicBefore = $"{_state} {_compactMode} tocando={_media.IsPlaying}";
-            OnNotice(new Notice(999995, "WhatsApp", "", "Maria", "Com música", DateTime.Now, null, false) { Accent = Color.FromRgb(0x25, 0xD3, 0x66) });
+            OnNotice(new Notice(999995, "WhatsApp", "", "Carlos", "Com música", DateTime.Now, null, false) { Accent = Color.FromRgb(0x25, 0xD3, 0x66) });
             await Task.Delay(700);
             await Shot("14_music");
             string musicDuring = $"{_state} {_compactMode} napilula={_noticeInPill}";
@@ -9789,7 +9794,7 @@ public partial class MainWindow : Window
             await Task.Delay(500);
             string musicAfter = $"{_state} {_compactMode} segura={_holdOpenAfterPill}";
             // the activity ends with the pill on screen: up it goes, as the card
-            OnNotice(new Notice(999996, "WhatsApp", "", "Maria", "Acabou", DateTime.Now, null, false) { Accent = Color.FromRgb(0x25, 0xD3, 0x66) });
+            OnNotice(new Notice(999996, "WhatsApp", "", "Carlos", "Acabou", DateTime.Now, null, false) { Accent = Color.FromRgb(0x25, 0xD3, 0x66) });
             await Task.Delay(400);
             string endBefore = $"{_state} {_compactMode} napilula={_noticeInPill}";
             _testIslandNotBusy = true;

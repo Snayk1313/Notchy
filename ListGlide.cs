@@ -45,8 +45,8 @@ public static class ListGlide
         return false;
     }
 
-    /// <summary>After the redraw. <paramref name="ms"/> 0 = no animation.</summary>
-    public static void Play(FrameworkElement root, Dictionary<GlideKey, (double y, double h)> before, double ms)
+    /// <summary>After the redraw. <paramref name="ms"/> 0 = no animation. <paramref name="newInPlace"/>: what's new fades in where it stays, even inside something that glides.</summary>
+    public static void Play(FrameworkElement root, Dictionary<GlideKey, (double y, double h)> before, double ms, bool newInPlace = false)
     {
         if (before.Count == 0 || ms <= 0) return;
         root.UpdateLayout();
@@ -64,7 +64,8 @@ public static class ListGlide
             if (n.was is not { } was)
             {
                 if (now.Any(o => o.was == null && Inside(n.el, o.el))) continue; // (inside something new: comes with it)
-                Shift(n.el).BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(-6, 0, d) { EasingFunction = ease });
+                double carried = newInPlace ? moved.Where(m => Inside(n.el, m.Key)).Sum(m => m.Value) : 0;
+                Shift(n.el).BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(-6 - carried, 0, d) { EasingFunction = ease });
                 n.el.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(ms * 0.8)));
                 continue;
             }

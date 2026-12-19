@@ -276,7 +276,7 @@ public partial class MainWindow
     }
 
     /// <summary>The row lights up softly under the mouse and goes out the same way (instead of from one frame to the next).</summary>
-    private void SoftHover(Border row, byte alpha = 0x0E, Func<bool>? when = null)
+    private void SoftHover(Border row, byte alpha = 0x0E, Func<bool>? when = null, byte rest = 0)
     {
         void To(byte a, double ms)
         {
@@ -287,7 +287,7 @@ public partial class MainWindow
             brush.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(Color.FromArgb(a, 255, 255, 255), TimeSpan.FromMilliseconds(Dur(ms))));
         }
         row.MouseEnter += (_, _) => To(alpha, 110);
-        row.MouseLeave += (_, _) => To(0, 200);
+        row.MouseLeave += (_, _) => To(rest, 200);
     }
 
     /// <summary>A pill gives a little under the click and springs back.</summary>
