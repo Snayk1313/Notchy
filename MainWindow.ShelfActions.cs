@@ -122,6 +122,7 @@ public partial class MainWindow
         if (paths.Count == 1 && Path.GetExtension(paths[0]).Equals(".zip", StringComparison.OrdinalIgnoreCase) && File.Exists(paths[0]))
             list.Add(new("extract", GlyphExtract, Loc.T("sa.extract"), null));
         if (exist) list.Add(new("zip", GlyphZip, Loc.T("sa.zip"), null));
+        if (withMore) list.Add(new("note", "\uE70B", Loc.T("notes.keep.in"), null));
         bool rename = paths.Count == 1 && exist;
         if (rename && !withMore) list.Add(new("rename", GlyphRename, Loc.T("sa.rename"), null));
         // (the bottom row has no room for renaming next to a picture's actions: it goes under its ••• there)
@@ -131,6 +132,7 @@ public partial class MainWindow
             list.Add(new("path", GlyphCopyPath, Loc.T("sa.path"), null));
             list.Add(new("folder", GlyphFolder, Loc.T("sa.folder"), null));
             list.Add(new("remove", GlyphRemove, Loc.T("sa.remove"), null));
+            list.Add(new("note", "\uE70B", Loc.T("notes.keep.in"), null));
         }
         return list;
     }
@@ -209,6 +211,7 @@ public partial class MainWindow
                 item = MenuItemOf(a, () =>
                 {
                     if (a.Choices != null) Choices(a, grid, item);
+                    else if (a.Key == "note") OpenShelfNotes(paths);
                     else RunShelfAct(paths, a.Key, null);
                 });
                 grid.Children.Add(item);
@@ -310,9 +313,9 @@ public partial class MainWindow
     private Border MenuItemOf(ShelfAct a, Action go)
     {
         var row = new StackPanel { Orientation = Orientation.Horizontal };
-        row.Children.Add(new TextBlock { Text = a.Glyph, FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 12.5, Width = 18, Foreground = new SolidColorBrush(ShelfColor), VerticalAlignment = VerticalAlignment.Center });
+        row.Children.Add(new TextBlock { Text = a.Glyph, FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 12.5, Width = 18, Foreground = new SolidColorBrush(a.Key == "note" ? NotesColor : ShelfColor), VerticalAlignment = VerticalAlignment.Center });
         row.Children.Add(new TextBlock { Text = a.Label, FontSize = 12.5, Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
-        if (a.Choices != null) row.Children.Add(new TextBlock { Text = "›", FontSize = 13.5, Opacity = 0.5, Margin = new Thickness(6, -1, 0, 0), VerticalAlignment = VerticalAlignment.Center });
+        if (a.Choices != null || a.Key == "note") row.Children.Add(new TextBlock { Text = "›", FontSize = 13.5, Opacity = 0.5, Margin = new Thickness(6, -1, 0, 0), VerticalAlignment = VerticalAlignment.Center });
         TextElement.SetForeground(row, Brushes.White);
         // its key, on the right (the keys work with the mouse on the shelf: MainWindow.ShelfKeys)
         string? key = a.Key switch { "rename" => "F2", "remove" => "Del", _ => null };
@@ -328,7 +331,7 @@ public partial class MainWindow
             dock.Children.Add(row);
             content = dock;
         }
-        var item = new Border { Child = content, Padding = new Thickness(9, 6, 9, 6), CornerRadius = new CornerRadius(8), Background = Brushes.Transparent, Cursor = Cursors.Hand };
+        var item = new Border { Child = content, Padding = new Thickness(9, 4.8, 9, 4.8), CornerRadius = new CornerRadius(8), Background = Brushes.Transparent, Cursor = Cursors.Hand };
         item.MouseEnter += (_, _) => item.Background = new SolidColorBrush(Color.FromArgb(0x16, 255, 255, 255));
         item.MouseLeave += (_, _) => item.Background = Brushes.Transparent;
         item.MouseLeftButtonUp += (_, e) =>
@@ -419,9 +422,10 @@ public partial class MainWindow
             foreach (var a in ShelfActsFor(marked, withMore: true))
             {
                 Border chip = null!;
-                bool small = a.Key == "more"; // (on a side too: the row has no "Pronto" now, the names fit)
+                bool small = a.Key is "more" or "note"; // (on a side too: the row has no "Pronto" now, the names fit)
                 chip = ChipOf(small ? "" : a.Label, () =>
                 {
+                    if (a.Key == "note") { OpenShelfNotes(marked, chip); return; }
                     if (a.Choices == null) { RunShelfAct(marked, a.Key, null); return; }
                     OpenShelfTray(chip, a.Choices.Select(c => (c, (Action)(() =>
                         RunShelfAct(marked, a.Key == "more" ? (c == Loc.T("sa.path") ? "path" : c == Loc.T("sa.rename") ? "rename" : c == Loc.T("sa.remove") ? "remove" : "folder") : a.Key, a.Key == "more" ? null : c)))).ToList());
@@ -477,9 +481,10 @@ public partial class MainWindow
 
     // ---- the result line ------------------------------------------------------------------------------------------------
 
-    private void ShowShelfNote(string text, Action? undo, bool error = false)
+    private void ShowShelfNote(string text, Action? undo, bool error = false, string? button = null)
     {
         _shelfUndo = undo;
+        _shelfNoteUndo.Text = button ?? Loc.T("sa.undo");
         _shelfNoteText.Text = (error ? "" : "✓ ") + text;
         _shelfNoteText.ToolTip = text;
         _shelfNoteText.Foreground = new SolidColorBrush(error ? Color.FromRgb(0xFF, 0xA8, 0xA8) : ShelfColor);

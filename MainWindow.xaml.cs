@@ -147,6 +147,13 @@ public partial class MainWindow : Window
             // The ••• menu grabs the mouse, which looks like "left the island". Ignore that while it's
             // open; when it closes, menu.Closed checks where the cursor really is.
             if (_menu.IsOpen || _devicesMenuOpen?.IsOpen == true || _outMenuOpen?.IsOpen == true) return;
+            // a shelf file on its way to the Notas icon, and the notes it opens: the drag hides the mouse from the island, which would close
+            if (!_hoverRequested && (ShelfDragging || _shelfMenu != null) && CursorOverIsland())
+            {
+                _hoverTimer.Interval = TimeSpan.FromMilliseconds(120);
+                _hoverTimer.Start();
+                return;
+            }
             if (!_hoverRequested && CursorInKeepOpenArea())
             {
                 // a tab switch made the island smaller under a still mouse: wait until it really moves away
@@ -853,6 +860,7 @@ public partial class MainWindow : Window
         AddNav(Tab.Clip, "\uE77F");
         AddNav(Tab.Notes, "\uE70B");
         AddNav(Tab.Downloads, "\uE896");
+        InitNotesDrop();
     }
 
     private void AddNav(Tab tab, string glyph, bool symbol = false)
@@ -2706,6 +2714,12 @@ public partial class MainWindow : Window
         if (Environment.GetEnvironmentVariable("NOTCHY_NOTESKEEPTEST") == "1")
         {
             await NotesKeepTestAsync(folder);
+            Application.Current.Shutdown();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("NOTCHY_NOTESSHELFTEST") == "1")
+        {
+            await NotesShelfTestAsync(folder);
             Application.Current.Shutdown();
             return;
         }

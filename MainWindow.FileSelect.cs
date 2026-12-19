@@ -215,6 +215,8 @@ public partial class MainWindow
         if (files.Length == 0) return;
 
         _draggingOut = true;
+        bool shelf = ShelfDragging;
+        if (shelf) LightNotesDrop(true);
         DragGhost? ghost = null;
         GiveFeedbackEventHandler follow = (_, _) => ghost?.FollowCursor();
         try
@@ -237,6 +239,7 @@ public partial class MainWindow
             source.GiveFeedback -= follow;
             ghost?.Close();
             _draggingOut = false;
+            if (shelf) LightNotesDrop(false);
         }
         after();
     }
