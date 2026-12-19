@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -71,7 +72,7 @@ internal static class NotesMenu
         var mark = new TextBlock { Text = icon, Width = 24, FontSize = icon.Length == 1 && icon[0] >= 0xE000 ? 12 : 12.5, Foreground = on ? lit : Soft, VerticalAlignment = VerticalAlignment.Center };
         if (icon.Length == 1 && icon[0] >= 0xE000) mark.SetResourceReference(TextBlock.FontFamilyProperty, "IconFont");
         else mark.FontWeight = FontWeights.SemiBold;
-        var name = new TextBlock { Text = text, FontSize = 12.5, Foreground = on ? Pink : Ink, FontWeight = on ? FontWeights.SemiBold : FontWeights.Normal, VerticalAlignment = VerticalAlignment.Center };
+        var name = new TextBlock { Text = text, FontSize = 12.5, Foreground = on ? Pink : Ink, FontWeight = on ? FontWeights.SemiBold : FontWeights.Normal, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
         var row = new DockPanel { LastChildFill = true };
         DockPanel.SetDock(mark, Dock.Left);
         row.Children.Add(mark);
@@ -97,6 +98,17 @@ internal static class NotesMenu
         };
         item.MouseLeftButtonUp += (_, e) => { e.Handled = true; click(); };
         return item;
+    }
+
+    /// <summary>"Guardar em uma nota": a new note, or the end of one of the last three (a picture only goes in a Markdown one).</summary>
+    public static StackPanel Keep(bool picture, Action<string?> pick)
+    {
+        var menu = new StackPanel { Width = 210 };
+        menu.Children.Add(Item("\uE710", Loc.T("notes.new"), null, () => pick(null)));
+        var last = NotesStore.List().Where(n => !picture || n.Path.EndsWith(".md", StringComparison.OrdinalIgnoreCase)).Take(3).ToList();
+        if (last.Count > 0) menu.Children.Add(new TextBlock { Text = Loc.T("notes.keep.end"), FontSize = 10.5, Foreground = Faint, Margin = new Thickness(10, 4, 0, 2) });
+        foreach (var n in last) menu.Children.Add(Item("\uE70B", n.Title, null, () => pick(n.Path)));
+        return menu;
     }
 
     public static Border Line() => new() { Height = 1, Margin = new Thickness(6, 4, 6, 4), Background = Frozen(Color.FromArgb(0x1F, 255, 255, 255)) };

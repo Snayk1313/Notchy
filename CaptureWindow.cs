@@ -16,7 +16,7 @@ using System.Windows.Shapes;
 
 namespace Notchy;
 
-public enum CaptureAction { Copy, Save, Ocr, Pin }
+public enum CaptureAction { Copy, Save, Ocr, Pin, Note }
 
 /// <summary>
 /// The screen capture: freezes the screen and dims it; you drag an area (or click a window, which lights up
@@ -49,6 +49,7 @@ public sealed partial class CaptureWindow : Window
         ["pin"] = "M10,2.5 L13.5,6 L11,7 L9,9 L9.5,12 L3.5,6 L6.5,6.5 L8.5,4.5 Z M5.5,10.5 L2.5,13.5",
         ["save"] = "M8,2.5 V10.5 M4.5,7 L8,10.5 L11.5,7 M2.5,13.5 H13.5",
         ["copy"] = "M7,5.5 H12 A1.5,1.5 0 0 1 13.5,7 V12 A1.5,1.5 0 0 1 12,13.5 H7 A1.5,1.5 0 0 1 5.5,12 V7 A1.5,1.5 0 0 1 7,5.5 Z M10.5,5.5 V3.5 A1,1 0 0 0 9.5,2.5 H3.5 A1,1 0 0 0 2.5,3.5 V9.5 A1,1 0 0 0 3.5,10.5 H5.5",
+        ["note"] = "M9.5,13.5 H4 A1.5,1.5 0 0 1 2.5,12 V4 A1.5,1.5 0 0 1 4,2.5 H12 A1.5,1.5 0 0 1 13.5,4 V9.5 Z V11 A1.5,1.5 0 0 1 11,9.5 H13.5",
         ["close"] = "M4,4 L12,12 M12,4 L4,12"
     };
 
@@ -74,6 +75,9 @@ public sealed partial class CaptureWindow : Window
         Effect = new DropShadowEffect { BlurRadius = 3, ShadowDepth = 0, Opacity = 1 } };
     private readonly List<Rectangle> _handles = new();
     private Border _bar = null!, _barInner = null!, _pop = null!, _dot = null!;
+    private Border? _notePop;                // "Guardar em uma nota": which one
+    /// <summary>The note chosen for the picture (null: a new one), when it's done with <see cref="CaptureAction.Note"/>.</summary>
+    public string? NoteTo { get; private set; }
     private readonly Dictionary<Tool, Border> _toolButtons = new();
     private BarSlider _thick = null!;
 
@@ -571,7 +575,7 @@ public sealed partial class CaptureWindow : Window
         {
             e.Handled = true;
             if (_typing != null) CommitText();
-            else if (_pop.Visibility == Visibility.Visible) ClosePop();
+            else if (_pop.Visibility == Visibility.Visible || _notePop != null) ClosePop();
             else Cancel();
             return;
         }
@@ -731,6 +735,10 @@ public sealed partial class CaptureWindow : Window
         _row.Children.Add(IconButton("ocr", Loc.T("cap.ocr"), () => _ = Finish(CaptureAction.Ocr)));
         _row.Children.Add(IconButton("pin", Loc.T("cap.pin"), () => _ = Finish(CaptureAction.Pin)));
         _row.Children.Add(IconButton("save", Loc.T("cap.save"), () => _ = Finish(CaptureAction.Save)));
+        Border note = null!;
+        note = IconButton("note", Loc.T("notes.keep.in"), () => OpenNotePop(note));
+        ((Path)((Grid)note.Child).Children[0]).Stroke = NotesMenu.AccentBrush;
+        _row.Children.Add(note);
         var copyIcon = new Path { Data = Geometry.Parse(Icons["copy"]), Stroke = Brushes.Black, StrokeThickness = 1.7, StrokeLineJoin = PenLineJoin.Round, Width = 16, Height = 16, Stretch = Stretch.None,
             RenderTransform = new ScaleTransform(0.9, 0.9, 8, 8) };
         var copyRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
@@ -1143,8 +1151,29 @@ public sealed partial class CaptureWindow : Window
         _eyesLook.Y += (ly - _eyesLook.Y) * k;
     }
 
+    /// <summary>The notes drop from their button; the one picked takes the picture.</summary>
+    private void OpenNotePop(Border button)
+    {
+        bool was = _notePop != null;
+        ClosePop();
+        if (was) return;
+        CommitText();
+        _notePop = NotesMenu.Panel(NotesMenu.Keep(picture: true, path => { NoteTo = path; _ = Finish(CaptureAction.Note); }));
+        _notePop.Margin = new Thickness(0);
+        _notePop.MouseLeftButtonDown += (_, e) => e.Handled = true;
+        _stage.Children.Add(_notePop);
+        _notePop.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        var size = _notePop.DesiredSize;
+        var mon = MonitorOf(_barRect);
+        Canvas.SetLeft(_notePop, Math.Clamp(button.TranslatePoint(new Point(16, 0), _stage).X - size.Width / 2, mon.Left + 8, mon.Right - size.Width - 8));
+        Canvas.SetTop(_notePop, _barRect.Bottom + 10 + size.Height < mon.Bottom ? _barRect.Bottom + 10 : _barRect.Top - TabH - 10 - size.Height);
+        _tip.Opacity = 0;
+        NotesMenu.Arrive(_notePop);
+    }
+
     private void OpenPop()
     {
+        ClosePop();
         CommitText();
         _pop.Visibility = Visibility.Visible;
         _pop.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
@@ -1164,7 +1193,12 @@ public sealed partial class CaptureWindow : Window
         s.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.9, 1, time) { EasingFunction = ease });
     }
 
-    private void ClosePop() => _pop.Visibility = Visibility.Collapsed;
+    private void ClosePop()
+    {
+        _pop.Visibility = Visibility.Collapsed;
+        _stage.Children.Remove(_notePop);
+        _notePop = null;
+    }
 
     // =====================================================================================
     // the picture, and its trip to the island
@@ -1396,6 +1430,7 @@ public sealed partial class CaptureWindow : Window
         ((Ellipse)_dot.Child).Fill = Ink;
     }
     public void TestPop(bool open) { if (open) OpenPop(); else ClosePop(); }
+    public Border? TestNotes() { OpenNotePop((Border)_row.Children[^3]); return _notePop; }
     public Task TestFinish(CaptureAction a) => Finish(a);
     public void TestCancel() => Cancel();
     private Action<double>? _flyAt;

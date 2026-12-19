@@ -49,7 +49,7 @@ public partial class MainWindow
     // opened by the shortcut: the keyboard drives it (↑↓ choose, Enter pastes into the app that was in front, Esc closes)
     private TextBox _clipBox = null!;
     private TextBlock _clipKeysHint = null!;
-    private readonly List<(ClipItem item, Border row, Border pin)> _clipRows = new();
+    private readonly List<(ClipItem item, Border row, Border pin, Border note)> _clipRows = new();
     private readonly Dictionary<Border, Action<bool>> _clipRowKeys = new(); // the chosen row's line below: its keys (on) or its own text again
     private int _clipSel = -1;
     private bool _clipKeys;
@@ -173,6 +173,7 @@ public partial class MainWindow
     private void DrawClip()
     {
         _clipOver.Children.Clear();
+        CloseClipMenu();
 
         // ⏸ in the search box: lit while paused; the shortcut written beside it (when it works)
         var pauseGlyph = (TextBlock)_clipPause.Child;
@@ -502,14 +503,27 @@ public partial class MainWindow
             _clip.TogglePin(x);
         };
 
+        // keep in a note: on hover, before the pin
+        var note = new Border
+        {
+            Width = 24, Height = 24, CornerRadius = new CornerRadius(12), Cursor = Cursors.Hand, VerticalAlignment = VerticalAlignment.Center, Background = Brushes.Transparent,
+            Opacity = 0, ToolTip = Loc.T("notes.keep.in"),
+            Child = new TextBlock { Text = "\uE70B", FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 11, Foreground = Br(NotesColor), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
+        };
+        note.MouseEnter += (_, _) => note.Background = new SolidColorBrush(Color.FromArgb(0x30, NotesColor.R, NotesColor.G, NotesColor.B));
+        note.MouseLeave += (_, _) => note.Background = Brushes.Transparent;
+
         var grid = new Grid();
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition());
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         Grid.SetColumn(texts, 1);
-        Grid.SetColumn(pin, 2);
+        Grid.SetColumn(note, 2);
+        Grid.SetColumn(pin, 3);
         grid.Children.Add(ClipThumb(x));
         grid.Children.Add(texts);
+        grid.Children.Add(note);
         grid.Children.Add(pin);
         var row = new Border { Child = grid, Padding = new Thickness(6, 3, 6, 3), Margin = new Thickness(0, 0, 0, 2), CornerRadius = new CornerRadius(12),
             Background = Brushes.Transparent, Cursor = Cursors.Hand,
@@ -518,11 +532,18 @@ public partial class MainWindow
             ToolTip = x.Kind is ClipKind.Text && x.Text.Length > 60
                 ? new TextBlock { Text = x.Text[..Math.Min(400, x.Text.Length)], MaxWidth = 360, TextWrapping = TextWrapping.Wrap, Foreground = Brushes.White }
                 : null };
-        _clipRows.Add((x, row, pin));
+        _clipRows.Add((x, row, pin, note));
         row.Tag = new GlideKey(x);
         bool Selected() => _clipSel >= 0 && _clipSel < _clipRows.Count && _clipRows[_clipSel].row == row;
         // on hover the line below says what the row does (only over its own text: a "Copiado" or an error stays)
         string normal = sub.Text, hint = "";
+        note.MouseLeftButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            SoundService.Play(Sfx.Click);
+            _clipOver.Children.Clear();
+            OpenClipNotes(x, row, note, sub, normal);
+        };
         // chosen with the keys (opened by the shortcut): the line below says which keys act on it
         _clipRowKeys[row] = on =>
         {
@@ -548,6 +569,7 @@ public partial class MainWindow
             }
             if (!Selected()) row.Background = White(0x0E);
             if (!x.Pinned) pin.Opacity = 1;
+            note.Opacity = 1;
             if (x.Kind == ClipKind.Image) ShowClipPicture(x, row);
         };
         row.MouseLeave += (_, _) =>
@@ -557,8 +579,12 @@ public partial class MainWindow
                 sub.Text = normal;
                 sub.Foreground = White(0x80);
             }
-            row.Background = Selected() ? White(0x1C) : Brushes.Transparent;
-            if (!x.Pinned && !Selected()) pin.Opacity = 0;
+            if (_clipMenuRow != row) // (its notes menu is open: it stays lit)
+            {
+                row.Background = Selected() ? White(0x1C) : Brushes.Transparent;
+                if (!x.Pinned && !Selected()) pin.Opacity = 0;
+                if (!Selected()) note.Opacity = 0;
+            }
             _clipOver.Children.Clear();
         };
         row.MouseLeftButtonUp += async (_, e) =>
@@ -608,9 +634,9 @@ public partial class MainWindow
         var at = row.TranslatePoint(new Point(0, 0), _clipOver);
         double top = at.Y + row.ActualHeight / 2 - h / 2;
         top = Math.Clamp(top, 0, Math.Max(0, ClipTab.ActualHeight - h));
-        // to the left of the row's pin (always shown on the row chosen with the keys)
+        // to the left of the row's buttons (always shown on the row chosen with the keys)
         double rowRight = row.TranslatePoint(new Point(row.ActualWidth, 0), _clipOver).X;
-        Canvas.SetLeft(big, Math.Max(0, rowRight - 40 - w));
+        Canvas.SetLeft(big, Math.Max(0, rowRight - 64 - w));
         Canvas.SetTop(big, top);
         _clipOver.Children.Add(big);
         var d = TimeSpan.FromMilliseconds(Dur(180));
@@ -793,6 +819,11 @@ public partial class MainWindow
 
     private void ClipKey(object sender, KeyEventArgs e)
     {
+        if (_clipMenu != null)
+        {
+            CloseClipMenu();
+            if (e.Key == Key.Escape) { e.Handled = true; return; }
+        }
         bool ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
         ClipItem? sel = _clipSel >= 0 && _clipSel < _clipRows.Count ? _clipRows[_clipSel].item : null;
         switch (e.Key)
@@ -839,10 +870,11 @@ public partial class MainWindow
         if (_clipKeys) _clipOver.Children.Clear(); // (the picture of the row chosen before)
         for (int i = 0; i < _clipRows.Count; i++)
         {
-            var (item, row, pin) = _clipRows[i];
+            var (item, row, pin, note) = _clipRows[i];
             bool on = i == _clipSel;
             row.Background = on ? White(0x1C) : Brushes.Transparent;
             pin.Opacity = on || item.Pinned ? 1 : 0;
+            note.Opacity = on ? 1 : 0;
             if (_clipRowKeys.TryGetValue(row, out var keys)) keys(on && _clipKeys);
             if (on && scroll) row.BringIntoView(new Rect(0, -6, row.ActualWidth, row.ActualHeight + 12));
             // chosen with the keys, a picture shows big as on hover (once the list has scrolled to it)

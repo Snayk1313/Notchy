@@ -760,7 +760,7 @@ public sealed partial class NotesWindow : Window
     // ---------------------------------------------------------------- changed outside, drafts
 
     /// <summary>The window comes forward: the file changed by someone else is read again (or, with changes here, you choose).</summary>
-    private void CheckDisk()
+    internal void CheckDisk()
     {
         if (_file == null || !File.Exists(_file.Path) || !_file.ChangedOnDisk()) { RenderList(); return; }
         if (!_dirty) { OpenFile(_file.Path, keepCreated: true); return; }

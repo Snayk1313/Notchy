@@ -134,6 +134,14 @@ public sealed partial class NotesWindow
 
     internal string? OpenPath => _file?.Path;
 
+    /// <summary>Something is about to be added to <paramref name="path"/>: if it's the open note, it's saved now; false when it couldn't be.</summary>
+    internal bool SaveNow(string path)
+    {
+        if (_file == null || !NotesStore.SamePath(_file.Path, path)) return true;
+        Flush();
+        return !_dirty;
+    }
+
     /// <summary>What's open is saved before the notes change folder; false when it couldn't be (nothing must change then).</summary>
     internal bool LeaveForFolder()
     {

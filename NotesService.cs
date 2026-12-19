@@ -259,6 +259,9 @@ public static class NotesStore
 
     public const string NewTitle = "Nova nota";
 
+    public static bool SamePath(string a, string b) =>
+        string.Equals(System.IO.Path.GetFullPath(a), System.IO.Path.GetFullPath(b), StringComparison.OrdinalIgnoreCase);
+
     /// <summary>The notes, newest first. shortcut: only the folder's top level, not subfolders; go deeper if people use them.</summary>
     public static List<NoteEntry> List(string? folder = null)
     {

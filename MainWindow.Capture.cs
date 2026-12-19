@@ -29,13 +29,15 @@ public partial class MainWindow
     private CaptureWindow? _capture;          // the last one (kept hidden after a capture, for Editar)
     private bool _capturing;
     private StackPanel _shotButtons = null!;
-    private Border _shotCopy = null!, _shotSave = null!;
+    private Border _shotCopy = null!, _shotSave = null!, _shotEdit = null!, _shotOpen = null!;
 
     /// <summary>A screenshot's card: where the picture is (saved, or a copy in the temp folder) and what was already done with it.</summary>
     private sealed class ShotCard
     {
         public string? File;
         public CaptureAction? Done;
+        /// <summary>The note it was kept in.</summary>
+        public string? Note;
     }
 
     /// <summary>The screenshot card on screen now, if that's what the notification card shows.</summary>
@@ -212,6 +214,9 @@ public partial class MainWindow
             case CaptureAction.Save:
                 ShowShotNotice(picture, Loc.T("cap.saved"), file ?? TempFile(picture), CaptureAction.Save);
                 return;
+            case CaptureAction.Note:
+                KeepShot(picture, _capture?.NoteTo);
+                return;
             case CaptureAction.Ocr:
                 _ = ReadPictureText(picture);
                 return;
@@ -293,7 +298,7 @@ public partial class MainWindow
         });
         _shotButtons.Children.Add(_shotCopy);
         _shotButtons.Children.Add(_shotSave);
-        _shotButtons.Children.Add(ShotButton("M2.5,13.5 L3.5,10 L10.5,3 L13,5.5 L6,12.5 Z", Loc.T("cap.edit"), () =>
+        _shotButtons.Children.Add(_shotEdit = ShotButton("M2.5,13.5 L3.5,10 L10.5,3 L13,5.5 L6,12.5 Z", Loc.T("cap.edit"), () =>
         {
             if (_capture == null) return;
             DismissNotice();
@@ -301,6 +306,15 @@ public partial class MainWindow
             Opacity = 0;
             _capture.Reopen();
         }));
+        _shotOpen = ShotButton("M0,0", Loc.T("notes.openwin"), () =>
+        {
+            if (ShotShown is { } shot) OpenShot(shot);
+            DismissNotice();
+        });
+        _shotOpen.Width = double.NaN;
+        _shotOpen.Padding = new Thickness(13, 0, 13, 0);
+        _shotOpen.Child = new TextBlock { Text = Loc.T("notes.kept.open"), FontSize = 11.5, FontWeight = FontWeights.SemiBold, Foreground = NotesMenu.Pink, VerticalAlignment = VerticalAlignment.Center };
+        _shotButtons.Children.Add(_shotOpen);
         Grid.SetColumn(_shotButtons, 2);
         _pillRow.Children.Add(_shotButtons);
     }
@@ -326,13 +340,13 @@ public partial class MainWindow
     }
 
     /// <param name="done">What was already done (its button doesn't show); null: no buttons (the text was read).</param>
-    private void ShowShotNotice(BitmapSource picture, string caption, string? file, CaptureAction? done)
+    private void ShowShotNotice(BitmapSource picture, string caption, string? file, CaptureAction? done, string? note = null)
     {
         Happy(); // the island's eyes ^ ^ (the card has none: one pair of eyes on screen)
         var n = new Notice(0, Loc.T("cap.card"), "", caption, $"{picture.PixelWidth} × {picture.PixelHeight}", DateTime.Now, picture, false)
         {
-            Accent = ShotIce,
-            Local = new ShotCard { File = file, Done = done }
+            Accent = note != null ? NotesColor : ShotIce,
+            Local = new ShotCard { File = file, Done = done, Note = note }
         };
         _noticeQueue.Enqueue(n); // (in line with the notifications, in the order they came)
         if (_noticeShown == null) ShowNextNotice();
@@ -343,8 +357,11 @@ public partial class MainWindow
     private void ShowShotCard(Notice n, ShotCard shot)
     {
         _shotButtons.Visibility = shot.Done == null ? Visibility.Collapsed : Visibility.Visible;
-        _shotCopy.Visibility = shot.Done == CaptureAction.Copy ? Visibility.Collapsed : Visibility.Visible;
-        _shotSave.Visibility = shot.Done == CaptureAction.Save ? Visibility.Collapsed : Visibility.Visible;
+        bool kept = shot.Note != null; // (in a note: only "Abrir")
+        _shotCopy.Visibility = kept || shot.Done == CaptureAction.Copy ? Visibility.Collapsed : Visibility.Visible;
+        _shotSave.Visibility = kept || shot.Done == CaptureAction.Save ? Visibility.Collapsed : Visibility.Visible;
+        _shotEdit.Visibility = kept ? Visibility.Collapsed : Visibility.Visible;
+        _shotOpen.Visibility = kept ? Visibility.Visible : Visibility.Collapsed;
         ShowNoticePill(n);
         var grow = new ScaleTransform(0.3, 0.3);
         _pillAvatar.RenderTransformOrigin = new Point(0.5, 0.5);
@@ -354,9 +371,10 @@ public partial class MainWindow
         grow.BeginAnimation(ScaleTransform.ScaleYProperty, pop);
     }
 
-    /// <summary>A click on the card: the picture, in the default viewer.</summary>
-    private static void OpenShot(ShotCard shot)
+    /// <summary>A click on the card: the picture, in the default viewer (kept in a note: the note).</summary>
+    private void OpenShot(ShotCard shot)
     {
+        if (shot.Note != null) { OpenInNotesWindow(new[] { shot.Note }); return; }
         if (shot.File == null) return;
         try { Process.Start(new ProcessStartInfo(shot.File) { UseShellExecute = true }); } catch (Exception ex) { App.Log(ex); }
     }
