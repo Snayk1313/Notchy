@@ -2703,6 +2703,12 @@ public partial class MainWindow : Window
             Application.Current.Shutdown();
             return;
         }
+        if (Environment.GetEnvironmentVariable("NOTCHY_NOTESCFGTEST") == "1")
+        {
+            await NotesSettingsTestAsync(folder);
+            Application.Current.Shutdown();
+            return;
+        }
         if (Environment.GetEnvironmentVariable("NOTCHY_TYPINGTEST") == "1")
         {
             await TypingTestAsync(folder);
@@ -10069,7 +10075,7 @@ public partial class MainWindow : Window
             using var fs = System.IO.File.Create(System.IO.Path.Combine(folder, "6_settings_" + name + ".png"));
             enc.Save(fs);
         }
-        foreach (var page in !string.IsNullOrEmpty(settingsOnly) ? settingsOnly.Split(',') : new[] { "general", "look", "notif", "sounds", "music", "calendar", "clock", "focus", "files", "clip", "claude", "chat", "about" })
+        foreach (var page in !string.IsNullOrEmpty(settingsOnly) ? settingsOnly.Split(',') : new[] { "general", "look", "notif", "sounds", "music", "calendar", "clock", "focus", "files", "clip", "notes", "claude", "chat", "about" })
         {
             sw.ShowPage(page);
             await Task.Delay(700);

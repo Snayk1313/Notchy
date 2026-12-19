@@ -66,8 +66,9 @@ public sealed partial class NotesWindow : Window
     private NoteEditor? _editor;
     private Grid? _page;
     private NoteFile? _file;
-    private bool _dirty, _failed, _wrap = true;
-    private double _zoom = 1;
+    private bool _dirty, _failed, _wrap = S.NotesWrap;
+    private double _zoom = S.NotesZoom;
+    internal static readonly double[] Zooms = { 0.9, 1, 1.1, 1.2, 1.4 };
     /// <summary>A note "Nova nota" made here: left empty, it's removed when you go to another one.</summary>
     private string? _created;
 
@@ -164,7 +165,8 @@ public sealed partial class NotesWindow : Window
         var max = Caption("", () => WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized);
         max.Child = _maxGlyph;
         var min = Caption("", () => WindowState = WindowState.Minimized);
-        foreach (var b in new[] { close, max, min }) { DockPanel.SetDock(b, Dock.Right); bar.Children.Add(b); }
+        _gear = GearButton();
+        foreach (var b in new[] { close, max, min, _gear }) { DockPanel.SetDock(b, Dock.Right); bar.Children.Add(b); }
         // a rounded pill (not the caption buttons' full-height square: the window's corners are round)
         var sideBtn = new Border
         {
@@ -256,7 +258,8 @@ public sealed partial class NotesWindow : Window
 
         // tools: formatting (notes) or word wrap (.txt) on the left; open, pin, recycle bin on the right
         var tools = new DockPanel { Margin = new Thickness(10, 8, 10, 8) };
-        page.Children.Add(new Border { BorderBrush = Line, BorderThickness = new Thickness(0, 0, 0, 1), Child = tools });
+        var toolBar = new Border { BorderBrush = Line, BorderThickness = new Thickness(0, 0, 0, 1), Child = tools };
+        page.Children.Add(toolBar);
         _deleteBtn = Btn("", null, Loc.T("notes.delete"), DeleteNote);
         _pinText = new TextBlock { FontSize = 11.5, Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
         _pinBtn = Btn("", null, "", TogglePin);
@@ -285,11 +288,10 @@ public sealed partial class NotesWindow : Window
         _format.Children.Add(Btn("\uEB9F", null, Loc.T("notes.image"), PickImages));
         _format.Children.Add(Btn("", null, Loc.T("notes.clearfmt"), () => _editor?.ClearFormat()));
         tools.Children.Add(_format);
-        _wrapBtn = Btn("", Loc.T("notes.wrap"), "", () => { _wrap = !_wrap; if (_editor != null) _editor.Wrap = _wrap; Act(_wrapBtn!, _wrap); });
-        Act(_wrapBtn, true);
-        tools.Children.Add(_wrapBtn);
+        _wrapBtn = Btn("", Loc.T("notes.wrap"), "", () => SetWrap(!_wrap));
+        Act(_wrapBtn, _wrap);
         _mdBtn = MdButton();
-        tools.Children.Add(_mdBtn);
+        SetupMore(toolBar, tools);
         tools.Children.Add(new Border()); // (the last child fills: keeps the buttons on the left)
 
         // find / replace (Ctrl+F / Ctrl+H)
@@ -371,16 +373,17 @@ public sealed partial class NotesWindow : Window
         _zoomText = FootText();
         _zoomText.Cursor = Cursors.Hand;
         SetTip(_zoomText, "Ctrl+0");
-        _zoomText.MouseLeftButtonUp += (_, _) => Zoom(1);
+        _zoomText.MouseLeftButtonUp += (_, _) => Zoom(S.NotesZoom);
         _scaleText = FootText();
         _scaleText.Cursor = Cursors.Hand;
         SetTip(_scaleText, Loc.T("notes.scale.tip"));
         _scaleText.MouseLeftButtonUp += (_, e) => { e.Handled = true; ShowScales(); };
-        foot.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Children = { _words, _chars, _lnCol, _tasks, _enc, _zoomText, _scaleText } });
+        foot.Children.Add(new WrapPanel { Height = 15, ClipToBounds = true, Children = { _words, _chars, _lnCol, _tasks, _enc, _zoomText, _scaleText } }); // (one line: what has no room wraps out of sight, whole)
 
         _saveTimer.Tick += (_, _) => Flush();
         _barTimer.Tick += (_, _) => { if (!_bar.IsMouseOver) HideBar(); }; // (the mouse on it, perhaps about to click: next time round)
         _countTimer.Tick += (_, _) => { _countTimer.Stop(); UpdateCounts(); };
+        SetupSettings(page);
         SetupTips(grid);
         _root.PreviewKeyDown += OnKey;
         _root.PreviewTextInput += (_, e) => _keyText = e.Text;
@@ -421,8 +424,7 @@ public sealed partial class NotesWindow : Window
 
     // ---------------------------------------------------------------- open / save
 
-    private static bool InFolder(string path) =>
-        string.Equals(Path.GetDirectoryName(Path.GetFullPath(path))?.TrimEnd('\\'), Path.GetFullPath(NotesStore.Folder).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
+    private static bool InFolder(string path) => NotesStore.Has(path);
 
     private bool IsNote => _file != null && InFolder(_file.Path);
 
@@ -445,7 +447,7 @@ public sealed partial class NotesWindow : Window
             S.NotesRecent.RemoveAll(p => Same(p, path));
             path = null;
         }
-        path ??= S.NotesPinned.FirstOrDefault(File.Exists) ?? NotesStore.List().FirstOrDefault()?.Path;
+        path ??= S.NotesPinned.FirstOrDefault(p => File.Exists(p) && InFolder(p)) ?? NotesStore.List().FirstOrDefault()?.Path;
         NoteFile file;
         try { file = path != null ? NoteFile.Load(path) : NewEmpty(); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -828,7 +830,14 @@ public sealed partial class NotesWindow : Window
         _findInfo.Text = n == 0 ? Loc.T("notes.notfound") : Loc.F("notes.replaced", n);
     }
 
-    private void Zoom(double z)
+    internal void SetWrap(bool on)
+    {
+        _wrap = on;
+        if (_editor != null) _editor.Wrap = on;
+        Act(_wrapBtn, on);
+    }
+
+    internal void Zoom(double z)
     {
         _zoom = Math.Round(Math.Clamp(z, 0.6, 2.5), 1);
         if (_editor != null) _editor.LayoutTransform = new ScaleTransform(_zoom, _zoom); // shortcut: scales the scroll bar too; size the fonts instead if that bothers
@@ -857,7 +866,7 @@ public sealed partial class NotesWindow : Window
             (true, _, Key.H) => () => ShowFind(true),
             (true, _, Key.OemPlus or Key.Add) => () => Zoom(_zoom + 0.1),
             (true, _, Key.OemMinus or Key.Subtract) => () => Zoom(_zoom - 0.1),
-            (true, _, Key.D0 or Key.NumPad0) => () => Zoom(1),
+            (true, _, Key.D0 or Key.NumPad0) => () => Zoom(S.NotesZoom),
             (true, _, Key.Oem5 or Key.OemBackslash) => () => SetSideAway(!_sideAway),
             (_, true, Key.OemPlus or Key.Add) => () => StepScale(1),
             (_, true, Key.OemMinus or Key.Subtract) => () => StepScale(-1),
@@ -879,6 +888,7 @@ public sealed partial class NotesWindow : Window
         _pinText.Text = Loc.T(pinned ? "notes.pinned" : "notes.pin");
         SetTip(_pinBtn, Loc.T(pinned ? "notes.unpin" : "notes.pin"));
         Act(_pinBtn, pinned);
+        FitToolsSoon(); // ("Fixar" / "Fixada", and what this file has)
         var parts = new List<string>();
         if (!IsNote) parts.Add(Path.GetDirectoryName(_file.Path) ?? "");
         else if (File.Exists(_file.Path))
@@ -1164,11 +1174,16 @@ public sealed partial class NotesWindow : Window
         _sidePanel.Margin = new Thickness(on ? 6 : 0, 0, 0, on ? 6 : 0);
     }
 
-    /// <summary>The window's scale (Configurações → Arquivos, the footer's "100%", Ctrl+Shift+= / −), kept in the settings.</summary>
+    /// <summary>The window's scale (Configurações → Notas, the footer's "100%", Ctrl+Shift+= / −), kept in the settings.</summary>
     public void SetScale(double s, bool animate = true)
     {
         s = Scales.OrderBy(x => Math.Abs(x - s)).First();
-        if (S.NotesScale != s) { S.NotesScale = s; Commit(); }
+        if (S.NotesScale != s)
+        {
+            S.NotesScale = s;
+            Commit();
+            FillSettings(); // (the panel's own selector sets it before coming here)
+        }
         var t = _grid.LayoutTransform as ScaleTransform ?? new ScaleTransform(1, 1);
         _grid.LayoutTransform = t;
         var span = TimeSpan.FromMilliseconds(animate ? 260 : 0);
@@ -1193,7 +1208,7 @@ public sealed partial class NotesWindow : Window
         var panel = NotesMenu.Panel(col);
         var pop = new System.Windows.Controls.Primitives.Popup
         {
-            PlacementTarget = button, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom, VerticalOffset = -2, HorizontalOffset = -12,
+            PlacementTarget = button.IsVisible ? button : _moreBtn, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom, VerticalOffset = -2, HorizontalOffset = -12,
             AllowsTransparency = true, StaysOpen = false, Child = panel,
         };
         var now = _editor?.Formats().Kind;

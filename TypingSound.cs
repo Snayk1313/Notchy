@@ -34,9 +34,16 @@ public static class TypingSound
         box.GotKeyboardFocus += (_, _) => { if (On && !box.IsReadOnly) Ready(); };
         box.AddHandler(Keyboard.PreviewKeyDownEvent, new KeyEventHandler((_, e) =>
         {
-            if (On && !box.IsReadOnly && KindOf(e.Key, Keyboard.Modifiers) is { } kind) Play(kind, e.IsRepeat);
+            if (On && !box.IsReadOnly && KindOf(e.Key, Keyboard.Modifiers) is { } kind)
+            {
+                Play(kind, e.IsRepeat);
+                Typed?.Invoke(box);
+            }
         }), handledEventsToo: true);
     }
+
+    /// <summary>A key sounded in this box.</summary>
+    public static event Action<TextBoxBase>? Typed;
 
     private static bool On => AppSettings.Current is { SoundsEnabled: true, NotesTyping: true, NotesTypingVolume: > 0 };
 

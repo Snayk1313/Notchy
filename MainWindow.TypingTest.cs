@@ -107,7 +107,7 @@ public partial class MainWindow
         var set = new SettingsWindow { Left = -4000, Top = 100, ShowActivated = false, WindowStartupLocation = WindowStartupLocation.Manual };
         set.Show();
         set.Left = -4000;
-        set.ShowPage("files");
+        set.ShowPage("notes");
         await Task.Delay(1500);
         var root = (FrameworkElement)set.Content;
         var bmp = new System.Windows.Media.Imaging.RenderTargetBitmap((int)root.ActualWidth, (int)root.ActualHeight, 96, 96, PixelFormats.Pbgra32);

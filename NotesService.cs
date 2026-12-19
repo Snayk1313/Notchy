@@ -178,18 +178,72 @@ public sealed record NoteEntry(string Path, string Title, DateTime Modified, str
 public static class NotesStore
 {
     /// <summary>The notes folder (tests point it elsewhere: the user's notes are never touched by them).</summary>
-    public static string Folder { get; set; } =
-        System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "Notchy Notas");
+    public static string Folder
+    {
+        get => _folder ?? (AppSettings.Current.NotesFolder is { Length: > 0 } chosen ? chosen
+            : System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "Notchy Notas"));
+        set => _folder = value;
+    }
+    private static string? _folder;
+
+    /// <summary>Another folder, chosen in the settings.</summary>
+    internal static void Choose(string folder)
+    {
+        AppSettings.Current.NotesFolder = folder;
+        if (_folder != null) _folder = folder; // (a test's)
+    }
+
+    public static bool SameFolder(string a, string b) =>
+        string.Equals(System.IO.Path.GetFullPath(a).TrimEnd('\\'), System.IO.Path.GetFullPath(b).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Whether the file is one of the notes (right in the notes folder).</summary>
+    public static bool Has(string path) => System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(path)) is { } dir && SameFolder(dir, Folder);
+
+    /// <summary>
+    /// Moves the notes of <paramref name="from"/> and their pictures to <paramref name="to"/>: where each one went. Null, with nothing moved, when another
+    /// picture there already has the name of one (the notes would show the wrong one). The pictures go first and the old ones are deleted last, only when
+    /// every note is across and no subfolder could have notes that use them.
+    /// shortcut: on the UI thread; move it to the background if folders with many big pictures make it wait.
+    /// </summary>
+    internal static Dictionary<string, string>? Bring(string from, string to)
+    {
+        string attached = System.IO.Path.Combine(from, NotePictures.FolderName);
+        var pics = Directory.GetFiles(from).Where(NotePictures.IsPicture).Concat(Directory.Exists(attached) ? Directory.GetFiles(attached) : Array.Empty<string>())
+            .Select(p => (Old: p, New: System.IO.Path.Combine(to, System.IO.Path.GetRelativePath(from, p)))).ToList();
+        static bool Equal(string a, string b) => new FileInfo(a).Length == new FileInfo(b).Length && File.ReadAllBytes(a).AsSpan().SequenceEqual(File.ReadAllBytes(b));
+        var missing = pics.Where(p => !File.Exists(p.New)).ToList();
+        if (pics.Except(missing).Any(p => !Equal(p.Old, p.New))) return null;
+        foreach (var p in missing)
+        {
+            Directory.CreateDirectory(System.IO.Path.GetDirectoryName(p.New)!);
+            string tmp = p.New + ".notchy-tmp"; // (a copy cut short never passes for the picture)
+            File.Copy(p.Old, tmp, overwrite: true);
+            File.Move(tmp, p.New);
+        }
+        var moved = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        bool all = true;
+        foreach (var note in Directory.GetFiles(from).Where(IsNote))
+        {
+            string path = FreeName(to, System.IO.Path.GetFileNameWithoutExtension(note), System.IO.Path.GetExtension(note));
+            try { File.Move(note, path); moved[note] = path; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { App.Log(ex); all = false; }
+        }
+        if (all && Directory.GetDirectories(from).All(d => SameFolder(d, attached)))
+            foreach (var p in pics)
+                try { File.Delete(p.Old); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { App.Log(ex); }
+        return moved;
+    }
 
     public const string NewTitle = "Nova nota";
 
     /// <summary>The notes, newest first. shortcut: only the folder's top level, not subfolders; go deeper if people use them.</summary>
-    public static List<NoteEntry> List()
+    public static List<NoteEntry> List(string? folder = null)
     {
+        folder ??= Folder;
         var list = new List<NoteEntry>();
-        if (!Directory.Exists(Folder)) return list;
+        if (!Directory.Exists(folder)) return list;
         IEnumerable<string> files;
-        try { files = Directory.EnumerateFiles(Folder).Where(IsNote).ToList(); }
+        try { files = Directory.EnumerateFiles(folder).Where(IsNote).ToList(); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { App.Log(ex); return list; }
         foreach (var p in files)
         {

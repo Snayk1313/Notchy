@@ -134,6 +134,13 @@ public sealed class AppSettings
     /// <summary>Notchy Notas: a soft tap for every key typed in a note or its title, with its own volume.</summary>
     public bool NotesTyping { get; set; } = true;
     public int NotesTypingVolume { get; set; } = 40;  // 0..100
+    /// <summary>The notes window already said, once, where the typing sound is turned down or off.</summary>
+    public bool NotesTypingTold { get; set; }
+    /// <summary>The size of the notes window's text when it opens (Ctrl+0 comes back to it) and whether a .txt starts with word wrap.</summary>
+    public double NotesZoom { get; set; } = 1;
+    public bool NotesWrap { get; set; } = true;
+    /// <summary>Where the notes are kept ("" = Documentos\Notchy Notas).</summary>
+    public string NotesFolder { get; set; } = "";
     public bool ClipPaused { get; set; }
     public int ClipMaxItems { get; set; } = 200;
     public int ClipMaxDays { get; set; } = 30;

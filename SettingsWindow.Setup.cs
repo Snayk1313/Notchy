@@ -816,7 +816,7 @@ public sealed partial class SettingsWindow
         var grid = new Grid();
         grid.Children.Add(thumb);
         grid.Children.Add(panel);
-        var host = new Border { Background = Dim(0x0E), CornerRadius = new CornerRadius(10), Padding = new Thickness(2), Child = grid };
+        var host = new Border { Background = Dim(0x0E), CornerRadius = new CornerRadius(10), Padding = new Thickness(2), Child = grid, Tag = NotesMenu.Quiet };
         var items = new List<(T value, Border item, SolidColorBrush text)>();
         var selected = current;
 

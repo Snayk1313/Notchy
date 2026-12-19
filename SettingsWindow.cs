@@ -43,6 +43,7 @@ public sealed partial class SettingsWindow : Window
         new("focus", "", false, Color.FromRgb(0xB7, 0x9C, 0xFF)),
         new("files", "", false, Color.FromRgb(0x5E, 0xD6, 0x7D)),
         new("clip", "\uE77F", false, Color.FromRgb(0x8F, 0xB8, 0xFF)),
+        new("notes", "\uE70B", false, Color.FromRgb(0xF0, 0x8C, 0xFF)),
         new("claude", "✻", true, Color.FromRgb(0xE8, 0x82, 0x5F)),
         new("chat", "", false, Color.FromRgb(0xFF, 0xAA, 0x4C)),
         new("about", "", false, Color.FromRgb(0x9A, 0xA3, 0xB5)),
@@ -542,6 +543,7 @@ public sealed partial class SettingsWindow : Window
         "clock" => ClockPage(),
         "clip" => ClipPage(),
         "files" => FilesPage(),
+        "notes" => NotesPage(),
         "sounds" => SoundsPage(),
         "about" => AboutPage(),
         _ => GeneralPage()
@@ -1300,14 +1302,6 @@ public sealed partial class SettingsWindow : Window
         var main = Section(p);
         Row(main, Loc.T("s.fi.xfer"), Loc.T("s.fi.xfer.d"), Toggle(S.TransferProgress, v => S.TransferProgress = v));
         Row(main, Loc.T("s.fi.shelf"), Loc.T("s.fi.shelf.d"), Toggle(S.ShelfEnabled, v => S.ShelfEnabled = v));
-        Row(main, Loc.T("s.fi.notes"), Loc.T("s.fi.notes.d"), ActionButton(Loc.T("s.fi.notes.b"), NotesSend.OpenDefaultApps));
-        ShortcutRow(main, NotesShortcut());
-        Row(main, Loc.T("s.no.scale"), Loc.T("s.no.scale.d"),
-            Segmented(NotesWindow.Scales.Select(s => (s, $"{s * 100:0}%")), S.NotesScale, v => { S.NotesScale = v; NotesWindow.Current?.SetScale(v); }));
-        Row(main, Loc.T("s.no.spell"), Loc.T("s.no.spell.d"), Toggle(S.NotesSpell, v => { S.NotesSpell = v; NotesWindow.Current?.ApplySpell(); }));
-        Row(main, Loc.T("s.no.auto"), Loc.T("s.no.auto.d"), Toggle(S.NotesAutocorrect, v => S.NotesAutocorrect = v));
-        Row(main, Loc.T("s.no.typing"), Loc.T("s.no.typing.d"), Toggle(S.NotesTyping, v => S.NotesTyping = v));
-        Row(main, Loc.T("s.no.typingvol"), Loc.T("s.no.typingvol.d"), Slider(S.NotesTypingVolume, 0, 100, v => S.NotesTypingVolume = v, "%", () => TypingSound.Play(TypeKey.Letter)));
 
         var cap = Section(p, Loc.T("s.sec.capture"));
         ShortcutRow(cap, CaptureShortcut());

@@ -19,7 +19,7 @@ internal static class NotesMenu
     private static Brush Frozen(Color c) { var b = new SolidColorBrush(c); b.Freeze(); return b; }
 
     /// <summary>The panel: <paramref name="plain"/> is the right-click menu's neutral edge, otherwise the fuchsia one.</summary>
-    public static Border Panel(UIElement child, bool plain = false, Color? edge = null) => new()
+    public static Border Panel(UIElement child, bool plain = false, Color? edge = null) => Clicks(new Border
     {
         Background = Frozen(plain ? Color.FromArgb(0xF2, 0x1A, 0x1A, 0x1E) : Color.FromArgb(0xF0, 0x1C, 0x1A, 0x22)),
         BorderBrush = Frozen(plain ? Color.FromArgb(0x2A, 255, 255, 255) : Color.FromArgb(0x40, (edge ?? Accent).R, (edge ?? Accent).G, (edge ?? Accent).B)),
@@ -27,7 +27,38 @@ internal static class NotesMenu
         Child = child, Margin = new Thickness(12, 6, 12, 16), // (room for the shadow inside the popup)
         Effect = new DropShadowEffect { BlurRadius = 22, ShadowDepth = 5, Direction = 270, Opacity = 0.45, Color = Colors.Black },
         RenderTransformOrigin = new Point(0, 0),
-    };
+    });
+
+    /// <summary>The Tag of what Clicks leaves alone: the note's own page, and controls that already sound.</summary>
+    public const string Quiet = "quiet";
+#if DEBUG
+    internal static Action? TestClick;
+#endif
+
+    /// <summary>A click on what can be clicked in <paramref name="area"/> (the hand cursor, a button, the title bar's) sounds like the rest of Notchy; on nothing, or where text is written, it doesn't. (On the preview: before the click's
+    /// own work, which may open a dialog and wait.)</summary>
+    public static T Clicks<T>(T area) where T : UIElement
+    {
+        area.PreviewMouseUp += (_, e) =>
+        {
+            if (e.ChangedButton != System.Windows.Input.MouseButton.Left) return;
+            bool button = false;
+            for (var d = e.OriginalSource as DependencyObject; d != null; d = d is Visual ? VisualTreeHelper.GetParent(d) : LogicalTreeHelper.GetParent(d))
+            {
+                if (d is System.Windows.Controls.Primitives.TextBoxBase or System.Windows.Controls.Primitives.ScrollBar or Switch or BarSlider
+                    or FrameworkElement { Tag: Quiet } || d is FrameworkElement f && f.Cursor == System.Windows.Input.Cursors.IBeam) return;
+                button |= d is System.Windows.Controls.Primitives.ButtonBase || d is FrameworkElement { Cursor: { } c } && c == System.Windows.Input.Cursors.Hand
+                    || d is UIElement u && System.Windows.Shell.WindowChrome.GetIsHitTestVisibleInChrome(u);
+                if (d == area) break;
+            }
+            if (!button) return;
+#if DEBUG
+            TestClick?.Invoke();
+#endif
+            SoundService.Play(Sfx.Click);
+        };
+        return area;
+    }
 
     /// <summary>
     /// A row: icon (a Segoe glyph, or text such as "1."), name, keys on the right; <paramref name="on"/>: the one in use;

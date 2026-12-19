@@ -71,9 +71,9 @@ public partial class SettingsWindow
         var inner = new StackPanel { Orientation = Orientation.Horizontal };
         inner.Children.Add(dot);
         inner.Children.Add(keys);
-        var field = new FieldBox(new Border { Padding = new Thickness(9, 0, 9, 0), Child = inner }, _accent) { MinWidth = 170, Height = 32 };
+        var field = new FieldBox(new Border { Padding = new Thickness(9, 0, 9, 0), Child = inner }, _accent) { MinWidth = Narrow ? 264 : 170, Height = 32 };
         Button record = null!, remove = null!;
-        var controls = new StackPanel { Orientation = Orientation.Horizontal };
+        var controls = new WrapPanel(); // (in a narrow panel the buttons go under the field)
         controls.Children.Add(field);
         TextBlock desc = null!;
         Color accent = _accent, bad = Color.FromRgb(0xFF, 0x8A, 0x7A);
@@ -200,12 +200,15 @@ public partial class SettingsWindow
             spec.Apply("");
             Idle();
         }, danger: true);
-        record.Margin = new Thickness(8, 0, 0, 0);
+        record.Margin = new Thickness(Narrow ? 0 : 8, Narrow ? 8 : 0, 0, 0);
+        if (Narrow) remove.Margin = new Thickness(6, 8, 0, 0);
         controls.Children.Add(record);
         controls.Children.Add(remove);
         desc = Row(sec, spec.Label, " ", controls, below: stacked);
         Idle();
-        Deactivated += (_, _) => { if (recHook != null) Finish(null); };
-        Closed += (_, _) => Stop();
+        var window = _host ?? this;
+        void Away(object? sender, EventArgs e) { if (recHook != null) Finish(null); }
+        window.Deactivated += Away;
+        Closed += (_, _) => { Away(null, EventArgs.Empty); window.Deactivated -= Away; };
     }
 }

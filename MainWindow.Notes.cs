@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Windows;
@@ -216,6 +217,53 @@ public partial class MainWindow
         else RenderNotesList();
     }
 
+    /// <summary>
+    /// The notes are kept in <paramref name="folder"/> from now on; with <paramref name="bringFrom"/>, the ones there are moved to it. What's open is
+    /// saved first and opened again after. Returns what went wrong, for the settings to say (null: nothing).
+    /// </summary>
+    internal string? UseNotesFolder(string folder, string? bringFrom = null)
+    {
+        FlushNote();
+        var window = NotesWindow.Current;
+        if (_noteDirty || window?.LeaveForFolder() == false) return Loc.T("s.no.folder.unsaved");
+        string before = NotesStore.Folder;
+        string? inIsland = _noteFile?.Path, inWindow = window?.OpenPath, problem = null;
+        var moved = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            // (one that can't be written would lose the next note)
+            Directory.CreateDirectory(folder);
+            string probe = Path.Combine(folder, Guid.NewGuid().ToString("N") + ".tmp");
+            File.WriteAllBytes(probe, Array.Empty<byte>());
+            File.Delete(probe);
+            if (bringFrom != null)
+            {
+                int had = NotesStore.List(bringFrom).Count;
+                if (NotesStore.Bring(bringFrom, folder) is not { } done) problem = Loc.T("s.no.folder.clash");
+                else
+                {
+                    moved = done;
+                    if (done.Count < had) problem = Loc.F("s.no.folder.some", had - done.Count);
+                }
+            }
+            NotesStore.Choose(folder);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            App.Log(ex);
+            problem = Loc.T("s.no.folder.failed");
+        }
+        S.NotesPinned = S.NotesPinned.Select(p => moved.GetValueOrDefault(p, p)).ToList();
+        S.NotesRecent = S.NotesRecent.Select(p => moved.GetValueOrDefault(p, p)).ToList();
+        CommitNotesSettings();
+        // a note left in the old folder gives its place to one of the new; a file from elsewhere stays open
+        string? After(string path) => moved.TryGetValue(path, out var to) ? to
+            : Path.GetDirectoryName(path) is { } dir && NotesStore.SameFolder(dir, before) && !NotesStore.SameFolder(before, NotesStore.Folder) ? null : path;
+        if (inIsland != null) OpenNote(After(inIsland));
+        if (inWindow != null) window!.OpenFile(After(inWindow));
+        return problem;
+    }
+
     /// <summary>Leaving the tab (or the island closing): the note saved and the keyboard given back.</summary>
     private void LeaveNotes()
     {
@@ -236,7 +284,7 @@ public partial class MainWindow
         if (path == null)
         {
             var all = NotesStore.List();
-            path = S.NotesPinned.FirstOrDefault(File.Exists) ?? all.FirstOrDefault()?.Path;
+            path = S.NotesPinned.FirstOrDefault(p => File.Exists(p) && NotesStore.Has(p)) ?? all.FirstOrDefault()?.Path;
         }
         NoteFile file;
         try { file = path != null && File.Exists(path) ? NoteFile.Load(path) : NoteFile.Empty(NotesStore.FreeName(NotesStore.Folder, Loc.T("notes.new"), ".md")); }
