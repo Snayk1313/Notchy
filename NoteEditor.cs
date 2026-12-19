@@ -92,7 +92,9 @@ public sealed partial class NoteEditor : Border
         };
         VirtualizingPanel.SetIsVirtualizing(_view, true);
         VirtualizingPanel.SetVirtualizationMode(_view, VirtualizationMode.Recycling);
+        VirtualizingPanel.SetScrollUnit(_view, ScrollUnit.Pixel); // (line by line, the wheel couldn't glide)
         ScrollViewer.SetHorizontalScrollBarVisibility(_view, ScrollBarVisibility.Auto);
+        ScrollPolish.Glow(_view);
         _view.CommandBindings.Add(new CommandBinding(ApplicationCommands.Copy, (_, _) => { if (SelectedText.Length > 0) Clipboard.SetText(SelectedText); }));
         _view.SelectionChanged += (_, _) => CaretMoved?.Invoke();
         PreviewKeyDown += OnTextKey;
@@ -111,7 +113,7 @@ public sealed partial class NoteEditor : Border
             {
                 Background = Clear, BorderThickness = new Thickness(0), Foreground = Ink, CaretBrush = caret,
                 SelectionBrush = selection, FontSize = fontSize, AcceptsTab = true, IsDocumentEnabled = true,
-                Padding = new Thickness(0), VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                Padding = new Thickness(0, 0, BarRoom, 0), VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 IsInactiveSelectionHighlightEnabled = true, // (Ctrl+K: the words that become the link stay marked while the address is typed)
             };
             _rich.SetResourceReference(Control.FontFamilyProperty, "UiFont");
@@ -166,7 +168,7 @@ public sealed partial class NoteEditor : Border
             {
                 Background = Clear, BorderThickness = new Thickness(0), Foreground = Ink, CaretBrush = caret,
                 SelectionBrush = selection, FontSize = fontSize, AcceptsReturn = true, AcceptsTab = true,
-                TextWrapping = TextWrapping.Wrap, Padding = new Thickness(0),
+                TextWrapping = TextWrapping.Wrap, Padding = new Thickness(0, 0, BarRoom, 0),
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             };
             _plain.SetResourceReference(Control.FontFamilyProperty, "UiFont");
@@ -187,12 +189,20 @@ public sealed partial class NoteEditor : Border
         }
         var box = (System.Windows.Controls.Primitives.TextBoxBase?)_rich ?? _plain!;
         box.Language = System.Windows.Markup.XmlLanguage.GetLanguage(Loc.Language == "en" ? "en-US" : "pt-BR");
+        ScrollPolish.Glow(box);
         box.ContextMenu = new ContextMenu();
         box.ContextMenuOpening += OnMenu;
         SpellLater();
         PreviewKeyDown += OnTextKey;
         AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, _) => { if (_markQuery.Length > 0) DrawMarks(); }));
     }
+
+    /// <summary>Kept free at the text's right for the scroll bar, shown or not.</summary>
+    private const double BarRoom = 10;
+
+#if DEBUG
+    internal Control TestBox => (Control?)_rich ?? (Control?)_plain ?? _view!;
+#endif
 
     private bool _typed, _inputSeen;
     internal NoteCaret? Caret { get; private set; }

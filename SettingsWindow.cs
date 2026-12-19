@@ -140,6 +140,7 @@ public sealed partial class SettingsWindow : Window
         var itemsScroll = new GlideScrollViewer { Content = sideLayers, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, FocusVisualStyle = null,
             Margin = new Thickness(-SideGlowRoom, -SideGlowRoom, -SideGlowRoom, 0) };
         ScrollPolish.Fade(itemsScroll, horizontal: false);
+        ScrollPolish.Glow(itemsScroll);
         Grid.SetRow(itemsScroll, 2);
         sideGrid.Children.Add(itemsScroll);
         var version = new TextBlock { Text = "Notchy " + Updater.CurrentVersion, FontSize = 10.5, Foreground = Dim(0x44), Margin = new Thickness(10, 8, 0, 0) };
@@ -166,10 +167,11 @@ public sealed partial class SettingsWindow : Window
         _scroll.Margin = new Thickness(0, ScrollTop, 0, 0);
         _pageHost.Margin = new Thickness(34, 40 - ScrollTop, 34, 30);
         ScrollPolish.Fade(_scroll, horizontal: false); // (fades at the top once scrolled, and at the bottom while there's more)
+        ScrollPolish.Glow(_scroll);
         _scroll.Loaded += (_, _) =>
         {
             // ...and the scroll bar starts under the band too
-            if (_scroll.Template?.FindName("PART_VerticalScrollBar", _scroll) is FrameworkElement bar) bar.Margin = new Thickness(0, 40 - ScrollTop, 0, 0);
+            if (_scroll.Template?.FindName("PART_VerticalScrollBar", _scroll) is FrameworkElement bar) bar.Margin = new Thickness(-10, 40 - ScrollTop, 0, 0);
         };
         content.Children.Add(_scroll);
         if (setup)

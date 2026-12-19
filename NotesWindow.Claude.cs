@@ -101,7 +101,10 @@ public sealed partial class NotesWindow
             else if (e.Key == Key.Escape) { e.Handled = true; CloseClaude(); }
         };
         _cardActs = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 10, 0, 0) };
-        var scroll = new ScrollViewer { Content = _cardOut, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 260, Focusable = false };
+        _cardOut.Margin = new Thickness(0, 0, 10, 0);
+        var scroll = new GlideScrollViewer { Content = _cardOut, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 260, Focusable = false, Margin = new Thickness(0, 0, -10, 0) };
+        ScrollPolish.Fade(scroll, horizontal: false);
+        ScrollPolish.Glow(scroll);
         var inside = new StackPanel { Children = { head, _cardAsk, scroll, _cardActs } };
         _card = new Border
         {

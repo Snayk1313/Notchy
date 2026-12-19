@@ -143,6 +143,7 @@ public partial class MainWindow : Window
         _hoverTimer.Tick += (_, _) =>
         {
             _hoverTimer.Stop();
+            if (Mouse.Captured is System.Windows.Controls.Primitives.Thumb { TemplatedParent: System.Windows.Controls.Primitives.ScrollBar }) { _hoverTimer.Start(); return; } // (a list's bar being dragged: stay open until it's let go)
             // The ••• menu grabs the mouse, which looks like "left the island". Ignore that while it's
             // open; when it closes, menu.Closed checks where the cursor really is.
             if (_menu.IsOpen || _devicesMenuOpen?.IsOpen == true || _outMenuOpen?.IsOpen == true) return;
@@ -2739,6 +2740,18 @@ public partial class MainWindow : Window
         if (Environment.GetEnvironmentVariable("NOTCHY_NOTESWINTEST") == "1")
         {
             await NotesWindowTestAsync(folder);
+            Application.Current.Shutdown();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("NOTCHY_BARSTEST") == "1")
+        {
+            await BarsTestAsync(folder);
+            Application.Current.Shutdown();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("NOTCHY_NOTESSCROLLTEST") == "1")
+        {
+            await NotesScrollTestAsync(folder);
             Application.Current.Shutdown();
             return;
         }

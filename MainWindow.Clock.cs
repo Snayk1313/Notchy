@@ -871,7 +871,8 @@ public partial class MainWindow
     private Grid _alarmScrollHost = null!;
     private ScrollViewer _alarmScroll = null!;
     private StackPanel _alarmRow = null!;
-    private Border _alarmBar = null!, _alarmThumb = null!;
+    private Border _alarmBar = null!, _alarmThumb = null!, _alarmGrip = null!;
+    private bool _alarmByBar;
     private LinearGradientBrush _alarmMask = null!;
     private double _alarmTarget, _alarmFadeL, _alarmFadeR, _alarmCardW = 118;
     private bool _alarmHover, _alarmDragPending, _alarmDragging;
@@ -901,12 +902,12 @@ public partial class MainWindow
 
         _alarmThumb = new Border { Height = 3, CornerRadius = new CornerRadius(1.5), Background = Br(TimerColor), HorizontalAlignment = HorizontalAlignment.Left,
             Effect = new DropShadowEffect { Color = TimerColor, BlurRadius = 6, ShadowDepth = 0, Opacity = 0.8 } };
-        _alarmBar = new Border { Height = 3, CornerRadius = new CornerRadius(1.5), Background = White(0x14), VerticalAlignment = VerticalAlignment.Bottom,
-            Margin = new Thickness(0, 0, AlarmGap, -5), Opacity = 0, IsHitTestVisible = false, Child = _alarmThumb };
+        _alarmBar = new Border { Height = 3, CornerRadius = new CornerRadius(1.5), Background = White(0x14), Opacity = 0, Child = _alarmThumb };
+        _alarmGrip = new Border { Height = 11, Background = Brushes.Transparent, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, AlarmGap, -9), Child = _alarmBar }; // (3 px are too few to grab)
 
         _alarmScrollHost = new Grid { Background = Brushes.Transparent };
         _alarmScrollHost.Children.Add(_alarmScroll);
-        _alarmScrollHost.Children.Add(_alarmBar);
+        _alarmScrollHost.Children.Add(_alarmGrip);
         _alarmScrollHost.MouseEnter += (_, _) => SetAlarmHover(true);
         _alarmScrollHost.MouseLeave += (_, _) => SetAlarmHover(false);
 
@@ -925,10 +926,22 @@ public partial class MainWindow
             _alarmDragPending = true;
             _alarmDragX = e.GetPosition(_alarmScrollHost).X;
             _alarmDragFrom = _alarmScroll.HorizontalOffset;
+            _alarmByBar = _alarmGrip.IsMouseOver;
+            if (!_alarmByBar) return;
+            // held by the bar: it follows the mouse (a click beside the thumb brings it under the mouse first)
+            e.Handled = true;
+            double x = e.GetPosition(_alarmBar).X, left = _alarmThumb.Margin.Left, w = _alarmThumb.ActualWidth;
+            if (x < left || x > left + w) _alarmDragFrom = _alarmTarget = Math.Clamp((x - w / 2) / AlarmBarRoom, 0, 1) * AlarmMaxOffset;
+            _alarmScrollHost.CaptureMouse();
         };
         _alarmScrollHost.PreviewMouseMove += (_, e) =>
         {
             if (!_alarmDragPending) return;
+            if (_alarmByBar && e.LeftButton == MouseButtonState.Pressed)
+            {
+                AlarmBarTo(e.GetPosition(_alarmScrollHost).X - _alarmDragX, _alarmDragFrom);
+                return;
+            }
             if (e.LeftButton != MouseButtonState.Pressed)
             {
                 _alarmDragPending = _alarmDragging = false;
@@ -947,12 +960,25 @@ public partial class MainWindow
         _alarmScrollHost.PreviewMouseLeftButtonUp += (_, e) =>
         {
             _alarmDragPending = false;
+            if (_alarmByBar)
+            {
+                _alarmByBar = false;
+                _alarmScrollHost.ReleaseMouseCapture();
+                e.Handled = true;
+                return;
+            }
             if (!_alarmDragging) return;
             _alarmDragging = false;
             _alarmScrollHost.ReleaseMouseCapture();
             e.Handled = true;
         };
     }
+
+    /// <summary>How far the bar's thumb can go.</summary>
+    private double AlarmBarRoom => Math.Max(1, _alarmBar.ActualWidth - _alarmThumb.ActualWidth);
+
+    /// <summary>The bar's thumb pulled <paramref name="dx"/> from where the row was at <paramref name="from"/>.</summary>
+    private void AlarmBarTo(double dx, double from) => _alarmTarget = Math.Clamp(from + dx * AlarmMaxOffset / AlarmBarRoom, 0, AlarmMaxOffset);
 
     private void SetAlarmHover(bool on)
     {

@@ -60,6 +60,7 @@ public sealed partial class NotesWindow : Window
     public static readonly double[] Scales = { 0.9, 1, 1.15, 1.3, 1.5 };
     private readonly TextBlock _pinText;
     private readonly DispatcherTimer _saveTimer = new() { Interval = TimeSpan.FromMilliseconds(700) };
+    private readonly DispatcherTimer _barTimer = new() { Interval = TimeSpan.FromSeconds(8) };
     private readonly DispatcherTimer _countTimer = new() { Interval = TimeSpan.FromMilliseconds(400) };
 
     private NoteEditor? _editor;
@@ -238,7 +239,11 @@ public sealed partial class NotesWindow : Window
             Background = W(0x16), BorderBrush = Line, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12),
             VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false, Visibility = Visibility.Collapsed,
         };
-        side.Children.Add(new ScrollViewer { Content = new Grid { Children = { _sel, _list } }, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false });
+        // (the bar stands in the panel's own margin, beside the notes)
+        var listScroll = new GlideScrollViewer { Content = new Grid { Margin = new Thickness(0, 0, 10, 0), Children = { _sel, _list } }, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false, Margin = new Thickness(0, 0, -10, 0) };
+        ScrollPolish.Fade(listScroll, horizontal: false);
+        ScrollPolish.Glow(listScroll);
+        side.Children.Add(listScroll);
 
         // ---- right: the open note
         var doc = _doc = new Border { Margin = new Thickness(0, 0, 12, 12), Background = Veil, BorderBrush = Line, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(16) };
@@ -373,6 +378,7 @@ public sealed partial class NotesWindow : Window
         foot.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Children = { _words, _chars, _lnCol, _tasks, _enc, _zoomText, _scaleText } });
 
         _saveTimer.Tick += (_, _) => Flush();
+        _barTimer.Tick += (_, _) => { if (!_bar.IsMouseOver) HideBar(); }; // (the mouse on it, perhaps about to click: next time round)
         _countTimer.Tick += (_, _) => { _countTimer.Stop(); UpdateCounts(); };
         SetupTips(grid);
         _root.PreviewKeyDown += OnKey;
@@ -460,7 +466,7 @@ public sealed partial class NotesWindow : Window
         NotePeek.Drop(_grid);
         ed.PictureOpened += (from, shown, picture) => NotePeek.Open(_grid, from, shown, picture, 12);
         ed.PictureInPlain += () => OfferMd(() => _editor?.PastePicture());
-        ed.PictureFailed += () => ShowBar(Loc.T("notes.image.failed"));
+        ed.PictureFailed += () => { ShowBar(Loc.T("notes.image.failed")); _barTimer.Start(); };
         ed.LayoutTransform = new ScaleTransform(_zoom, _zoom);
         ed.Text = file.Text;
         HideBar();
@@ -578,11 +584,15 @@ public sealed partial class NotesWindow : Window
     }
 
     /// <summary>A .txt can't hold a picture: the bar offers to make it a .md and put it in.</summary>
-    private void OfferMd(Action then) => ShowBar(Loc.T("notes.image.plain"), (Loc.T("notes.tomd"), () =>
+    private void OfferMd(Action then)
     {
-        ConvertToMd();
-        if (_file?.IsMarkdown == true) then();
-    }));
+        ShowBar(Loc.T("notes.image.plain"), (Loc.T("notes.tomd"), () =>
+        {
+            ConvertToMd();
+            if (_file?.IsMarkdown == true) then();
+        }));
+        _barTimer.Start();
+    }
 
     private void SaveAs()
     {
@@ -740,15 +750,21 @@ public sealed partial class NotesWindow : Window
         OpenFile(_file.Path);
     }
 
+    /// <summary>The line over the note. It stays until it's answered or the note changes; news that can just go by itself starts <see cref="_barTimer"/> after it.</summary>
     private void ShowBar(string text, params (string label, Action act)[] buttons)
     {
+        _barTimer.Stop();
         _barText.Text = text;
         _barButtons.Children.Clear();
         foreach (var (label, act) in buttons) _barButtons.Children.Add(Btn("", label, "", act));
         Reveal(_bar, true);
     }
 
-    private void HideBar() => Reveal(_bar, false);
+    private void HideBar()
+    {
+        _barTimer.Stop();
+        Reveal(_bar, false);
+    }
 
     /// <summary>A bar opens downwards pushing the text (200 ms), or closes back up.</summary>
     private static void Reveal(FrameworkElement bar, bool show)
@@ -1054,6 +1070,7 @@ public sealed partial class NotesWindow : Window
 #if DEBUG
     // ---------------------------------------------------------------- snapshot tests (MainWindow.NotesTest.cs)
     internal NoteEditor? TestEditor => _editor;
+    internal GlideScrollViewer TestListScroll => (GlideScrollViewer)((FrameworkElement)_list.Parent).Parent;
     internal string TestLit => string.Join(",", new[] { ("B", _boldBtn), ("I", _italicBtn), ("S", _strikeBtn), ("H", _headBtn), ("L", _listBtn), ("T", _checkBtn), ("K", _linkBtn) }.Where(b => b.Item2?.Tag is true).Select(b => b.Item1));
     internal string TestFooter => $"{_words.Text} | {_chars.Text} | {_lnCol.Text} | {_tasks.Text} | {_zoomText.Text}";
     internal NoteFile? TestFile => _file;
@@ -1062,6 +1079,7 @@ public sealed partial class NotesWindow : Window
     internal string TestStatus => _status.Text;
     internal string TestFoot => $"{_words.Text} | {_tasks.Text} | {_enc.Text} | {_zoomText.Text}";
     internal string TestMeta => _meta.Text;
+    internal TimeSpan TestBarStays { set => _barTimer.Interval = value; }
     internal string? TestBar => _bar.IsVisible && _bar.Tag is not "closing" ? _barText.Text : null;
     internal Border TestSel => _sel;
     internal FrameworkElement TestBody => _body;
@@ -1302,6 +1320,7 @@ public sealed partial class NotesWindow : Window
             Moved(md, old);
             OpenFile(old);
         }));
+        _barTimer.Start();
     }
 
     /// <summary>A file renamed here: the recent and pinned lists follow it, a draft kept for the old name goes.</summary>

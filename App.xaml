@@ -1,6 +1,7 @@
 <Application x:Class="Notchy.App"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:sys="clr-namespace:System;assembly=System.Runtime"
              ShutdownMode="OnExplicitShutdown">
     <Application.Resources>
         <FontFamily x:Key="IconFont">Segoe Fluent Icons, Segoe MDL2 Assets</FontFamily>
@@ -360,36 +361,74 @@
             </Setter>
         </Style>
 
-        <!-- Slim dark scrollbar -->
-        <Style x:Key="ScrollThumb" TargetType="Thumb">
+        <!-- The island's thin glowing bar (ScrollPolish.Glow): standing, it lies over the content's edge and takes no room -->
+        <Style x:Key="GlowScrollBar" TargetType="ScrollBar">
+            <Setter Property="OverridesDefaultStyle" Value="True" />
+            <Setter Property="Width" Value="10" />
+            <Setter Property="MinWidth" Value="10" />
+            <Setter Property="Margin" Value="-10,0,0,0" />
+            <Setter Property="Opacity" Value="0" />
+            <Setter Property="Cursor" Value="Arrow" />
+            <Setter Property="ContextMenu" Value="{x:Null}" />
             <Setter Property="Template">
                 <Setter.Value>
-                    <ControlTemplate TargetType="Thumb">
-                        <Border x:Name="t" CornerRadius="3" Background="#33FFFFFF" />
+                    <ControlTemplate TargetType="ScrollBar">
+                        <Grid Background="Transparent">
+                            <Border x:Name="line" Width="3" CornerRadius="1.5" Background="#14FFFFFF" Margin="0,2" />
+                            <Track x:Name="PART_Track" IsDirectionReversed="True" Margin="0,2">
+                                <Track.Resources>
+                                    <!-- (the thumb is never shorter than half of these) -->
+                                    <sys:Double x:Key="{x:Static SystemParameters.VerticalScrollBarButtonHeightKey}">48</sys:Double>
+                                    <sys:Double x:Key="{x:Static SystemParameters.HorizontalScrollBarButtonWidthKey}">48</sys:Double>
+                                </Track.Resources>
+                                <Track.Thumb>
+                                    <Thumb x:Name="thumb">
+                                        <Thumb.Template>
+                                            <ControlTemplate TargetType="Thumb">
+                                                <Grid Background="Transparent">
+                                                    <Border x:Name="t" Width="3" CornerRadius="1.5" Background="#CCFFFFFF">
+                                                        <Border.Effect>
+                                                            <DropShadowEffect Color="White" BlurRadius="6" ShadowDepth="0" Opacity="0.5" />
+                                                        </Border.Effect>
+                                                    </Border>
+                                                </Grid>
+                                                <ControlTemplate.Triggers>
+                                                    <DataTrigger Binding="{Binding Orientation, RelativeSource={RelativeSource AncestorType=ScrollBar}}" Value="Horizontal">
+                                                        <Setter TargetName="t" Property="Width" Value="NaN" />
+                                                        <Setter TargetName="t" Property="Height" Value="3" />
+                                                    </DataTrigger>
+                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                        <Setter TargetName="t" Property="Background" Value="White" />
+                                                    </Trigger>
+                                                    <Trigger Property="IsDragging" Value="True">
+                                                        <Setter TargetName="t" Property="Background" Value="White" />
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </Thumb.Template>
+                                    </Thumb>
+                                </Track.Thumb>
+                            </Track>
+                        </Grid>
                         <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="t" Property="Background" Value="#55FFFFFF" />
+                            <Trigger Property="Orientation" Value="Horizontal">
+                                <Setter TargetName="PART_Track" Property="IsDirectionReversed" Value="False" />
+                                <Setter TargetName="PART_Track" Property="Margin" Value="2,0" />
+                                <Setter TargetName="line" Property="Width" Value="NaN" />
+                                <Setter TargetName="line" Property="Height" Value="3" />
+                                <Setter TargetName="line" Property="Margin" Value="2,0" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
-        </Style>
-        <Style TargetType="ScrollBar">
-            <Setter Property="OverridesDefaultStyle" Value="True" />
-            <Setter Property="Width" Value="10" />
-            <Setter Property="MinWidth" Value="10" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="ScrollBar">
-                        <Track x:Name="PART_Track" IsDirectionReversed="True" Margin="2,4">
-                            <Track.Thumb>
-                                <Thumb Style="{StaticResource ScrollThumb}" />
-                            </Track.Thumb>
-                        </Track>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
+            <Style.Triggers>
+                <Trigger Property="Orientation" Value="Horizontal">
+                    <Setter Property="Width" Value="NaN" />
+                    <Setter Property="Height" Value="10" />
+                    <Setter Property="Margin" Value="0" />
+                </Trigger>
+            </Style.Triggers>
         </Style>
 
         <Style TargetType="ToolTip">

@@ -1833,6 +1833,150 @@ public partial class MainWindow
         w.Close();
     }
 
+    /// <summary>The notes' scrolling (NOTCHY_NOTESSCROLLTEST, quick): the wheel glides, the glowing bar shows, can be dragged and clicked.</summary>
+    private async Task NotesScrollTestAsync(string folder)
+    {
+        NotesWindow.TestQuiet = true;
+        string log = Path.Combine(folder, "notasrolagem.txt");
+        File.WriteAllText(log, "");
+        void Check(string what, bool ok, string got = "") => File.AppendAllText(log, $"{(ok ? "ok  " : "ERRO")} {what}: {got}" + Environment.NewLine);
+        _notesDontCommit = true;
+        NotesWindow.DontCommit = true;
+        string dir = Path.Combine(folder, "notas");
+        if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        Directory.CreateDirectory(dir);
+        NotesStore.Folder = dir;
+        NoteDrafts.Folder = Path.Combine(folder, "rascunhos");
+        Directory.CreateDirectory(NoteDrafts.Folder);
+        S.NotesPinned = new(); S.NotesRecent = new(); S.NotesWindow = "";
+        string lines = string.Join("\n", Enumerable.Range(1, 200).Select(i => i % 9 == 0 ? $"- [ ] tarefa **{i}**" : $"linha {i} com um texto comum, comprido o bastante para ocupar mais de uma linha na janela das notas, até a borda da direita"));
+        string md = Path.Combine(dir, "Longa.md"), txt = Path.Combine(dir, "Longa.txt"), huge = Path.Combine(dir, "Enorme.txt");
+        File.WriteAllText(md, lines);
+        File.WriteAllText(txt, lines);
+        File.WriteAllText(huge, string.Join("\n", Enumerable.Range(1, 30000).Select(i => $"{i} registro de um arquivo enorme, só para leitura, com muitas linhas")));
+        for (int i = 0; i < 40; i++) File.WriteAllText(Path.Combine(dir, $"Nota {i:00}.md"), "texto " + i);
+        await Task.Delay(1000);
+        Opacity = 0; // (someone is using the PC)
+
+        async Task Roll(string what, Control box)
+        {
+            await Task.Delay(400);
+            var sv = box as ScrollViewer ?? FindScroller(box)!;
+            sv.ScrollToVerticalOffset(0);
+            await Task.Delay(1600);
+            var bar = (System.Windows.Controls.Primitives.ScrollBar)sv.Template.FindName("PART_VerticalScrollBar", sv);
+            double resting = bar.Opacity;
+            var at = new System.Collections.Generic.List<(double T, double Y)>();
+            EventHandler frame = (_, e) =>
+            {
+                double t = ((RenderingEventArgs)e).RenderingTime.TotalMilliseconds;
+                if (at.Count == 0 || t > at[^1].T) at.Add((t, sv.VerticalOffset)); else at[^1] = (t, sv.VerticalOffset);
+            };
+            void Wheel(int delta)
+            {
+                // (someone using the PC with Ctrl down: the window takes the notch as zoom)
+                if (System.Windows.Input.Keyboard.Modifiers != 0) File.AppendAllText(log, "     tecla apertada por quem usa o PC: um erro aqui não vale" + Environment.NewLine);
+                // as Windows sends it: the tunnel, then (nobody took it) the bubble
+                var on = (UIElement)sv.Content is { } c && box is ScrollViewer ? c : sv;
+                var e = new System.Windows.Input.MouseWheelEventArgs(System.Windows.Input.Mouse.PrimaryDevice, 0, delta) { RoutedEvent = PreviewMouseWheelEvent };
+                on.RaiseEvent(e);
+                if (!e.Handled) on.RaiseEvent(new System.Windows.Input.MouseWheelEventArgs(System.Windows.Input.Mouse.PrimaryDevice, 0, delta) { RoutedEvent = MouseWheelEvent });
+            }
+            CompositionTarget.Rendering += frame;
+            for (int i = 0; i < 12; i++) { Wheel(-120); await Task.Delay(60); }
+            double shown = bar.Opacity;
+            var moving = at.Zip(at.Skip(1), (a, b) => (Ms: b.T - a.T, Px: b.Y - a.Y)).Skip(4).ToArray();
+            await Task.Delay(800);
+            CompositionTarget.Rendering -= frame;
+            double still = moving.Count(g => g.Px < 0.01) * 100.0 / moving.Length, end = Math.Min(sv.ScrollableHeight, 12 * 48);
+            Check(what + ": a roda desliza", still < 12 && Math.Abs(sv.VerticalOffset - end) < 2, $"{moving.Length} quadros, {still:0}% parados, maior passo {moving.Max(g => g.Px):0.0} px, quadro médio {moving.Average(g => g.Ms):0.0} ms, pior {moving.Max(g => g.Ms):0} ms, parou em {sv.VerticalOffset:0} de {end:0}");
+            Check(what + ": a barra aparece ao rolar", resting < 0.05 && shown > 0.5, $"{resting:0.00} -> {shown:0.00}");
+            double before = sv.VerticalOffset;
+            Wheel(-30);
+            await Task.Delay(700);
+            Check(what + ": toque pequeno anda pouco", Math.Abs(sv.VerticalOffset - Math.Min(sv.ScrollableHeight, before + 12)) < 1.5, $"{sv.VerticalOffset - before:0.0} px");
+            var thumb = bar.Track.Thumb;
+            before = sv.VerticalOffset;
+            thumb.RaiseEvent(new System.Windows.Controls.Primitives.DragDeltaEventArgs(0, -20));
+            await Task.Delay(200);
+            Check(what + ": arrastar a barra rola", sv.VerticalOffset < before - 5 || before < 5, $"{before:0} -> {sv.VerticalOffset:0}");
+            Check(what + ": barra inteira e clicável", bar.ActualWidth == 10 && thumb.ActualHeight >= 23 && bar.InputHitTest(new Point(5, bar.ActualHeight - 6)) != null, $"{bar.ActualWidth:0}x{bar.ActualHeight:0}, marcador {thumb.ActualHeight:0}");
+            bar.RaiseEvent(new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice, 0, System.Windows.Input.MouseButton.Left) { RoutedEvent = PreviewMouseLeftButtonDownEvent });
+            await Task.Delay(1300);
+            Check(what + ": clicar no trilho leva para lá", bar.Track.Thumb.IsMouseOver || sv.VerticalOffset is 0 || Math.Abs(sv.VerticalOffset - sv.ScrollableHeight) < Math.Max(2, sv.ScrollableHeight / 1000), $"{sv.VerticalOffset:0} de {sv.ScrollableHeight:0}"); // (the mouse is away from here: one end or the other)
+            sv.ScrollToVerticalOffset(sv.ScrollableHeight / 2);
+            await Task.Delay(400);
+        }
+
+        async Task Pace(string what, ScrollViewer sv)
+        {
+            var t = new System.Collections.Generic.List<double>();
+            sv.ScrollToVerticalOffset(0);
+            await Task.Delay(500);
+            EventHandler f = (_, e) => { double n = ((RenderingEventArgs)e).RenderingTime.TotalMilliseconds; if (t.Count == 0 || n > t[^1]) { t.Add(n); sv.ScrollToVerticalOffset(sv.VerticalOffset + 4); } };
+            CompositionTarget.Rendering += f;
+            await Task.Delay(1500);
+            CompositionTarget.Rendering -= f;
+            File.AppendAllText(log, $"     {what}: {(t[^1] - t[0]) / (t.Count - 1):0.0} ms por quadro" + Environment.NewLine);
+        }
+
+        var w = NotesWindow.Open(md);
+        w.Left = -4000; w.Top = 100; w.Width = 900; w.Height = 600;
+        await Task.Delay(1300);
+        void Shot(string name)
+        {
+            var root = w.TestRoot;
+            int pw = (int)root.ActualWidth, ph = (int)root.ActualHeight;
+            var dv = new DrawingVisual();
+            using (var dc = dv.RenderOpen())
+            {
+                dc.DrawRectangle(new SolidColorBrush(Color.FromRgb(0x1E, 0x18, 0x2C)), null, new Rect(0, 0, pw, ph));
+                dc.DrawRectangle(new VisualBrush(root), null, new Rect(0, 0, pw, ph));
+            }
+            var bmp = new System.Windows.Media.Imaging.RenderTargetBitmap(pw * 2, ph * 2, 192, 192, PixelFormats.Pbgra32);
+            bmp.Render(dv);
+            var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
+            enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bmp));
+            using var f = File.Create(Path.Combine(folder, name + ".png"));
+            enc.Save(f);
+        }
+        await Roll("janela .md", w.TestEditor!.Rich!);
+        await Roll("janela lista", w.TestListScroll);
+        Shot("nr2_lista");
+        await Task.Delay(1500);
+        var mask = (LinearGradientBrush)((UIElement)w.TestListScroll.Template.FindName("PART_ScrollContentPresenter", w.TestListScroll)).OpacityMask;
+        Check("lista esmaece em cima e embaixo", mask.GradientStops[0].Color.A == 0 && mask.GradientStops[3].Color.A == 0, $"{w.TestListScroll.VerticalOffset:0} de {w.TestListScroll.ScrollableHeight:0}: {string.Join(" ", mask.GradientStops.Select(g => $"{g.Color.A}@{g.Offset:0.00}"))}");
+        w.OpenFile(txt);
+        await Task.Delay(700);
+        // (the first seconds of a long note are heavier: Windows' spell checker is still reading it, bar or no bar)
+        await Pace(".txt recém-aberto", FindScroller(w.TestEditor!.TestBox)!);
+        await Pace(".txt", FindScroller(w.TestEditor!.TestBox)!);
+        await Roll("janela .txt", w.TestEditor!.TestBox);
+        w.TestEditor!.Wrap = false;
+        await Task.Delay(300);
+        w.TestEditor!.TestBox.RaiseEvent(new System.Windows.Input.MouseEventArgs(System.Windows.Input.Mouse.PrimaryDevice, 0) { RoutedEvent = MouseEnterEvent });
+        await Task.Delay(400);
+        Shot("nr3_txt_sem_quebra");
+        w.OpenFile(huge);
+        await Task.Delay(900);
+        await Roll("janela arquivo enorme", w.TestEditor!.TestBox);
+        Shot("nr4_enorme");
+        w.Close();
+
+        _forcedState = IslandState.Expanded;
+        UpdateState();
+        await Task.Delay(900);
+        SelectTab(Tab.Notes, false);
+        OpenNote(md);
+        await Task.Delay(700);
+        var text = FindScroller(_noteEditor!.Rich!)!;
+        await Pace("ilha texto, recém-aberta", text);
+        await Pace("ilha texto", text);
+        await Pace("ilha lista (de novo)", FindScroller(_notesTab)!);
+        await Roll("ilha texto", _noteEditor!.Rich!);
+        await ShotAsync(folder, "nr5_ilha", 100);
+    }
+
     /// <summary>
     /// Pictures in the notes (NOTCHY_NOTESIMAGETEST, quick, ~20 s): the file's lines, paste, side by side, the divider, sizes,
     /// moving, Enter/Backspace/typing around one, Ctrl+Z, a missing one, a .txt, "Salvar como", seen big, the island's row.
@@ -2278,6 +2422,28 @@ public partial class MainWindow
         w.TestBarButton(0);
         await Task.Delay(800);
         Check("vira .md com a imagem", w.TestEditor!.Text == "um texto\n![](Anexos/serra.jpg)\n" || w.TestEditor!.Text.StartsWith("um texto\n![](Anexos/serra"), w.TestEditor!.Text);
+        // (the news goes by itself; a question that came in its place waits for its answer)
+        w.TestBarStays = TimeSpan.FromSeconds(1);
+        w.TestFlush();
+        File.WriteAllText(txt, "outro texto");
+        w.OpenFile(txt);
+        await Task.Delay(400);
+        w.TestConvert();
+        await Task.Delay(400);
+        string? news = w.TestBar;
+        await Task.Delay(1400);
+        Check("aviso da conversão sai sozinho", news == Loc.T("notes.tomd.done") && w.TestBar == null, $"{news} -> {w.TestBar ?? "nada"}");
+        string away = Path.Combine(other, "Fora.txt"); // (not a note: nothing saves it by itself)
+        File.WriteAllText(away, "terceiro");
+        w.OpenFile(away);
+        await Task.Delay(400);
+        w.TestConvert();
+        await Task.Delay(300);
+        w.TestEditor!.Rich!.AppendText(" mexi aqui");
+        File.WriteAllText(w.TestFile!.Path, "mudou por fora, bem diferente");
+        w.TestCheckDisk();
+        await Task.Delay(1800);
+        Check("pergunta no lugar dele fica", w.TestBar == Loc.T("notes.changed"), w.TestBar ?? "nada");
         w.TestFlush();
         NotePictures.CopyUsed("![](Anexos/serra.jpg)\n![](../fora/praia.png)\n![](Anexos/nada.png)", dir, other);
         Check("Salvar como leva as imagens", File.Exists(Path.Combine(other, "Anexos", "serra.jpg")));

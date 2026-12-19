@@ -36,7 +36,7 @@ public sealed partial class NoteEditor
     /// The width pictures have. The scroll bar's is always left out, shown or not: if its coming shrank them, the note could get
     /// short enough for it to go, which made them grow and brought it back... for ever, with the app held still.
     /// </summary>
-    internal double PictureRoom => Math.Max(60, (_rich!.ActualWidth > 0 ? _rich.ActualWidth : 480) - 10 - 14);
+    internal double PictureRoom => Math.Max(60, (_rich!.ActualWidth > 0 ? _rich.ActualWidth : 480) - BarRoom - 14);
     internal void ShowPicture(FrameworkElement from, BitmapSource shown, string path) => PictureOpened?.Invoke(from, shown, path);
     /// <summary>A size changed (in place, like a to-do's tick: not a step of Ctrl+Z).</summary>
     internal void PictureChanged(NoteImages row)
