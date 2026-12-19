@@ -47,7 +47,6 @@ public partial class MainWindow
         _notesTab.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
         _notesTab.ColumnDefinitions.Add(new ColumnDefinition());
         _noteSaveTimer.Tick += (_, _) => FlushNote();
-        SetNotesHotkey(S.NotesHotkey);
         // text files from outside ("Abrir com", Notchy.exe --notas) open in the window
         _claude.NotesFiles += OpenInNotesWindow;
         if (NotesSend.Pending is { } pending)
@@ -119,53 +118,6 @@ public partial class MainWindow
         _noteParts = new FrameworkElement[] { _noteTitle, meta, _noteHost };
         _notesTab.Children.Add(card);
         ApplyNotesTexts();
-    }
-
-    private KeyboardHook? _notesHook;
-
-    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "keybd_event")] private static extern void SendKey(byte vk, byte scan, uint flags, UIntPtr extra);
-
-    /// <summary>Notchy Notas' shortcut (Win+Alt+N by default; "" = none), through the keyboard hook like the capture's.</summary>
-    public void SetNotesHotkey(string name)
-    {
-        _notesHook?.Dispose();
-        _notesHook = null;
-        if (KeyboardHook.Parse(name) is not { } k) return;
-        _notesHook = new KeyboardHook((vk, down) =>
-        {
-            if (vk != k.vk || HeldMods() != k.mods) return false;
-            if (down)
-                Dispatcher.BeginInvoke(() =>
-                {
-                    // a key nobody uses, so letting go of Win doesn't open the Start menu (nor Alt an app's menu bar)
-                    if ((k.mods & (KeyboardHook.ModWin | KeyboardHook.ModAlt)) != 0) { SendKey(0xE8, 0, 0, UIntPtr.Zero); SendKey(0xE8, 0, 2, UIntPtr.Zero); }
-                    OpenNotesFromKeys();
-                });
-            return true;
-        });
-    }
-
-    /// <summary>The shortcut: the island opens on Notas with the keyboard at the end of the note (pressed again while writing: closes).</summary>
-    internal void OpenNotesFromKeys()
-    {
-        if (FullscreenHidesIsland) return;
-        if (_state == IslandState.Expanded && _tab == Tab.Notes && (_noteEditor?.IsKeyboardFocusWithin == true || _noteTitle.IsKeyboardFocused))
-        {
-            LeaveNotes();
-            Collapse();
-            return;
-        }
-        _clickOpened = true;
-        _hoverRequested = false;
-        UpdateState();
-        if (_tab != Tab.Notes) SelectTab(Tab.Notes, animate: false);
-        if (_hwnd != IntPtr.Zero)
-        {
-            Native.SetActivatable(_hwnd, true);
-            Native.FocusWindow(_hwnd); // (over Explorer, Activate alone is refused and the keys stay there)
-        }
-        Activate();
-        _noteEditor?.FocusEnd();
     }
 
     /// <summary>Files for the Notchy Notas window, each in turn (the last stays open, all go to "Arquivos recentes"); none: the window.</summary>

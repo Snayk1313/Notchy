@@ -85,8 +85,9 @@ public sealed partial class NotesWindow : Window
         {
             w.ShowActivated = false;
             w.WindowState = WindowState.Normal;
+            w.Topmost = TestOnTop;
             w.Show();
-            w.SendBehind();
+            if (!TestOnTop) w.SendBehind();
             if (path != null || w._file == null) w.OpenFile(path);
             return w;
         }
@@ -154,7 +155,7 @@ public sealed partial class NotesWindow : Window
         grid.RowDefinitions.Add(new RowDefinition());
         _root = new Border
         {
-            Child = grid, Background = Frozen(Color.FromArgb(0x8C, 0x0C, 0x0A, 0x10)), // (corners, border and shadow: Windows')
+            Child = grid, Background = _glassVeil, // (corners, border and shadow: Windows')
             HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, // (sized by FitContent)
         };
         // (the content lives in its own window: what the window would pass down has to be set on it)
@@ -417,6 +418,7 @@ public sealed partial class NotesWindow : Window
         };
         if (S.NotesSideAway) SetSideAway(true, animate: false);
         SetScale(S.NotesScale, animate: false);
+        Loaded += (_, _) => RevealGlass();
         Closed += (_, _) =>
         {
             _content?.Dispose();
@@ -1136,6 +1138,8 @@ public sealed partial class NotesWindow : Window
     internal void TestShow(int cmd) => ShowWindow(_hwnd, cmd);
     [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr h, int cmd);
     internal IntPtr TestContentHwnd => _content?.Handle ?? IntPtr.Zero;
+    /// <summary>With TestQuiet: over everything instead of behind (its first frames are printed from the screen).</summary>
+    internal static bool TestOnTop;
     internal void SendBehind() => SetWindowPos(new System.Windows.Interop.WindowInteropHelper(this).Handle, (IntPtr)1, 0, 0, 0, 0, 0x13);
     internal void TestScale(int step) => StepScale(step);
     internal (double scale, string label, double width) TestScaleState => (((ScaleTransform)_grid.LayoutTransform).ScaleX, _scaleText.Text, _grid.ActualWidth);
@@ -1447,6 +1451,16 @@ public sealed partial class NotesWindow : Window
         GetClientRect(hwnd, out var r);
         FitContent(r.Right, r.Bottom);
     }
+
+    private readonly SolidColorBrush _glassVeil = new(Color.FromRgb(0x18, 0x15, 0x1F));
+
+    /// <summary>
+    /// Windows blurs what's behind only once its opening animation is over, and until then the glass is plain see-through:
+    /// the window arrives solid and turns into glass after it. (Back from minimized the blur is there at once.)
+    /// shortcut: a fixed wait (the blur came ~240 ms after the window); nothing tells when it's ready, so raise it if a slower PC still flashes.
+    /// </summary>
+    private void RevealGlass() => _glassVeil.BeginAnimation(SolidColorBrush.ColorProperty,
+        new ColorAnimation(Color.FromArgb(0x8C, 0x0C, 0x0A, 0x10), TimeSpan.FromMilliseconds(260)) { BeginTime = TimeSpan.FromMilliseconds(380) });
 
     private (int w, int h) _contentSize;
     private bool _sizing;

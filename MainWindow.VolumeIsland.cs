@@ -274,7 +274,7 @@ public partial class MainWindow
         SetIslandSizeNow(size.Width, size.Height + _topHidden);
         VolumePanel.Width = OnSide ? LevelPillHeight : size.Width;
         VolumePanel.Height = OnSide ? SidePillWidth : size.Height;
-        foreach (var p in new UIElement[] { IdlePanel, CompactPanel, _budsPanel, _noticePanel, _calPanel, _ringPanel, WhatsNewPanel, ClaudePanel, TransferPanel, ExpandedPanel, AccentGlow })
+        foreach (var p in new UIElement[] { IdlePanel, CompactPanel, _budsPanel, _noticePanel, _calPanel, _quickPanel, _ringPanel, WhatsNewPanel, ClaudePanel, TransferPanel, ExpandedPanel, AccentGlow })
         {
             p.BeginAnimation(OpacityProperty, null);
             p.Opacity = 0;

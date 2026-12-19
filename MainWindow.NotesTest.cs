@@ -673,8 +673,7 @@ public partial class MainWindow
     }
 
     /// <summary>
-    /// The shortcut and the tray (NOTCHY_NOTESKEYTEST, quick): Win+Alt+N pressed for real opens the island on Notas with
-    /// the keyboard at the end of the note, again closes it, "" turns it off; the tray's "Nova nota". Test folders only.
+    /// The tray (NOTCHY_NOTESKEYTEST, quick): "Nova nota" opens the window on a new note, its name ready to type. Test folders only.
     /// </summary>
     private async Task NotesKeyTestAsync(string folder)
     {
@@ -698,39 +697,6 @@ public partial class MainWindow
         string mercado = Path.Combine(dir, "Mercado.md");
         File.WriteAllText(mercado, "- [ ] Café\n- [ ] Leite");
         await Task.Delay(4000);
-
-        void Press()
-        {
-            foreach (byte k in new byte[] { 0x5B, 0x12, 0x4E }) keybd_event(k, 0, 0, UIntPtr.Zero);
-            foreach (byte k in new byte[] { 0x4E, 0x12, 0x5B }) keybd_event(k, 0, 2, UIntPtr.Zero);
-        }
-        Check("atalho padrão", S.NotesHotkey == "Win+Alt+N", S.NotesHotkey);
-        _hangStep = "atalho abre";
-        File.AppendAllText(log, $"antes: estado={_state} frente={Native.IsForeground(_hwnd)} tela cheia={FullscreenHidesIsland}" + Environment.NewLine);
-        Press();
-        for (int i = 0; i < 30 && _state != IslandState.Expanded; i++) await Task.Delay(100);
-        File.AppendAllText(log, $"depois: estado={_state}" + Environment.NewLine);
-        await Task.Delay(300);
-        Check("Win+Alt+N abre a aba Notas", _state == IslandState.Expanded && _tab == Tab.Notes, $"estado={_state} aba={_tab}");
-        Check("pronta para escrever", _noteEditor?.IsKeyboardFocusWithin == true, $"ilha na frente={Native.IsForeground(_hwnd)}");
-        bool atEnd = _noteEditor?.Rich?.CaretPosition.GetOffsetToPosition(_noteEditor.Rich.Document.ContentEnd) is int left && left <= 2;
-        Check("cursor no fim da nota", atEnd);
-        _hangStep = "print";
-        await ShotAsync(folder, "nk1_atalho", 300);
-        _hangStep = "atalho fecha";
-        _noteEditor!.BreakLine();
-        Press();
-        await Task.Delay(1000);
-        Check("de novo fecha", _state != IslandState.Expanded && _noteEditor?.IsKeyboardFocusWithin != true, $"estado={_state}");
-        Check("e salva o que foi escrito", !_noteDirty);
-
-        // turned off
-        _hangStep = "sem atalho";
-        SetNotesHotkey("");
-        Press();
-        await Task.Delay(800);
-        Check("sem atalho, não abre", _state != IslandState.Expanded, $"estado={_state}");
-        SetNotesHotkey(S.NotesHotkey);
 
         // the tray's "Nova nota"
         _hangStep = "bandeja abre a janela";

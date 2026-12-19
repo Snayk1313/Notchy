@@ -1289,12 +1289,12 @@ public sealed partial class SettingsWindow : Window
         (name, labels) => name == "Snapshot" ? Loc.T("s.cap.key.prtsc") : Loc.F("s.cap.key.set", string.Join(" + ", labels)),
         Loc.T("s.cap.key.off"), Loc.T("s.cap.key.needmod"), true);
 
-    /// <summary>Notchy Notas' shortcut field: Win+Alt+N by default, any combination with Ctrl, Alt, Shift or Win.</summary>
-    private ShortcutSpec NotesShortcut() => new(Loc.T("s.no.key"),
-        () => S.NotesHotkey, v => S.NotesHotkey = v, v => Island?.SetNotesHotkey(v),
-        () => false, () => Island?.SetNotesHotkey(""),
-        (name, labels) => Loc.F("s.no.key.set", string.Join(" + ", labels)),
-        Loc.T("s.no.key.off"), Loc.T("s.no.key.needmod"), false);
+    /// <summary>The quick note's shortcut field: Win+Alt+Q by default, any combination with Ctrl, Alt, Shift or Win.</summary>
+    private ShortcutSpec QuickNoteShortcut() => new(Loc.T("s.no.quick"),
+        () => S.NotesQuickHotkey, v => S.NotesQuickHotkey = v, v => Island?.SetQuickHotkey(v),
+        () => false, () => Island?.SetQuickHotkey(""),
+        (name, labels) => Loc.F("s.no.quick.set", string.Join(" + ", labels)),
+        Loc.T("s.no.quick.off"), Loc.T("s.no.quick.needmod"), false);
 
     private StackPanel FilesPage()
     {

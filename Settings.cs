@@ -119,8 +119,8 @@ public sealed class AppSettings
     public List<string> NotesPinned { get; set; } = new();
     /// <summary>Notchy Notas: files opened from outside the notes folder, newest first (the window's "Arquivos recentes").</summary>
     public List<string> NotesRecent { get; set; } = new();
-    /// <summary>Notchy Notas' shortcut: opens the island on Notas, ready to type ("" = none).</summary>
-    public string NotesHotkey { get; set; } = "Win+Alt+N";
+    /// <summary>The quick note's shortcut: a small card on the island, ready to type ("" = none).</summary>
+    public string NotesQuickHotkey { get; set; } = "Win+Alt+Q";
     /// <summary>The Notchy Notas window: "left,top,width,height,maximized" (empty: centred, default size).</summary>
     public string NotesWindow { get; set; } = "";
     /// <summary>The Notchy Notas window's list put away (the text takes the whole window).</summary>

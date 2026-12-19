@@ -35,7 +35,7 @@ public sealed partial class SettingsWindow
     }
 
     /// <summary>What these rows show: the category and the panel can both be open, and each is made again when the other changed something.</summary>
-    internal static string NotesState => string.Join("|", S.NotesTyping, S.NotesTypingVolume, S.NotesSpell, S.NotesAutocorrect, S.NotesZoom, S.NotesWrap, S.NotesScale, S.NotesHotkey, NotesStore.Folder);
+    internal static string NotesState => string.Join("|", S.NotesTyping, S.NotesTypingVolume, S.NotesSpell, S.NotesAutocorrect, S.NotesZoom, S.NotesWrap, S.NotesScale, S.NotesQuickHotkey, NotesStore.Folder);
     private string _notesState = "";
 
     private StackPanel NotesPage()
@@ -69,7 +69,7 @@ public sealed partial class SettingsWindow
         var window = Section(p, Loc.T("s.sec.no.window"));
         Row(window, Loc.T("s.no.scale"), Loc.T("s.no.scale.d"),
             Segmented(NotesWindow.Scales.Select(s => (s, $"{s * 100:0}%")), S.NotesScale, v => { S.NotesScale = v; NotesWindow.Current?.SetScale(v); }), below: Narrow);
-        ShortcutRow(window, NotesShortcut(), stacked: Narrow);
+        ShortcutRow(window, QuickNoteShortcut(), stacked: Narrow);
 
         var files = Section(p, Loc.T("s.sec.no.files"));
         FolderRow(files);

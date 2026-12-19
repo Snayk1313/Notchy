@@ -435,6 +435,7 @@ public partial class MainWindow
         if (_noticePill.Visibility != Visibility.Visible || _pillFrozen) return;
         var island = Island.TransformToAncestor(this).TransformBounds(new Rect(0, 0, Island.ActualWidth, Island.ActualHeight));
         double gap = PillGap * S.SizeScale, top = island.Bottom + gap;
+        if (_quickPillOn) top += Math.Max(0, _quickPillBottom + gap - top) * _quickPill.Opacity; // (under the music's, with a quick note open)
         if (!OnSide)
         {
             _noticePill.HorizontalAlignment = HorizontalAlignment.Center;

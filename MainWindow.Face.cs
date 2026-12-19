@@ -158,10 +158,10 @@ public partial class MainWindow
     /// <summary>Every frame, before the bubbles are updated.</summary>
     private void UpdateIslandFaceGate()
     {
-        bool blocked = BubbleEyesAround;
+        bool blocked = BubbleEyesAround || _quickPillOn; // (or the quick note, with the music in its pill)
         if (blocked == _islandFaceBlocked) return;
         _islandFaceBlocked = blocked;
-        if (_compactMode != CompactMode.Music) return;
+        if (PanelMode != CompactMode.Music) return;
         SetCompactText(MusicCompactShown);
         ShowCompactFace(_compactInstrumental && !blocked);
     }

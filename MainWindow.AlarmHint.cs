@@ -93,7 +93,7 @@ public partial class MainWindow
         {
             UpdateAlarmHint(force: true);
             if (_state == IslandState.Idle) AnimateIslandSize(TargetSize(IslandState.Idle), bigMove: false);
-            if (_compactMode == CompactMode.Music) FitCompactText();
+            if (PanelMode == CompactMode.Music) FitCompactText();
             else if (_state == IslandState.Compact && MoonBesideRight(_compactMode)) AnimateIslandSize(TargetSize(IslandState.Compact), bigMove: false);
         }
     }
@@ -158,7 +158,7 @@ public partial class MainWindow
     {
         get
         {
-            if (_compactMode != CompactMode.Music || (!_alarmHas && _calSign == null && !_moonUp) || _musicSoon == null) return 0;
+            if (PanelMode != CompactMode.Music || (!_alarmHas && _calSign == null && !_moonUp) || _musicSoon == null) return 0;
             double extra = AlarmHintGap + (_calSign != null ? CalDotSize + CalDotGap : 0);
             if (_alarmHas) extra += AlarmBellSize + (_alarmSoon == null ? 0 : AlarmTimeGap + MeasureText(_musicSoon, _alarmSoon));
             return extra + QuietMoonRoom;
@@ -180,7 +180,7 @@ public partial class MainWindow
             if (next is { } n && n.at - DateTime.Now <= AlarmSoon)
             {
                 // once per alarm, and the 15 seconds only start when the time can actually be seen
-                bool visible = _state == IslandState.Idle || (_state == IslandState.Compact && _compactMode == CompactMode.Music);
+                bool visible = _state == IslandState.Idle || (_state == IslandState.Compact && PanelMode == CompactMode.Music);
                 if (_soonFor != n.at && visible)
                 {
                     _soonFor = n.at;
@@ -199,7 +199,7 @@ public partial class MainWindow
         bool bellOut = OnSide && soon != null;
         _idleBell.BeginAnimation(OpacityProperty, new DoubleAnimation(has && !bellOut ? 1 : 0, fade));
         _idleBell.Visibility = bellOut ? Visibility.Collapsed : Visibility.Visible;
-        bool music = _compactMode == CompactMode.Music;
+        bool music = PanelMode == CompactMode.Music;
         _musicBell.BeginAnimation(OpacityProperty, new DoubleAnimation(has && music ? 1 : 0, fade));
         foreach (var t in new[] { _idleSoon, _musicSoon })
         {
@@ -208,7 +208,7 @@ public partial class MainWindow
         }
         _musicBell.Visibility = has && music ? Visibility.Visible : Visibility.Collapsed;
         if (_musicCalDot != null) _musicCalDot.Visibility = _calSign != null && music ? Visibility.Visible : Visibility.Collapsed;
-        bool moonHere = music || MoonBesideRight(_compactMode);
+        bool moonHere = music || MoonBesideRight(PanelMode);
         if (_idleMoon != null && _musicMoon != null && _claudeMoon != null)
         {
             _idleMoon.Visibility = _claudeMoon.Visibility = _moonUp ? Visibility.Visible : Visibility.Collapsed;
@@ -232,6 +232,6 @@ public partial class MainWindow
         if (!changed && resized && _state == IslandState.Idle) AnimateIslandSize(TargetSize(IslandState.Idle), bigMove: false);
         if (!changed) return;
         if (_state == IslandState.Idle) AnimateIslandSize(TargetSize(IslandState.Idle), bigMove: false);
-        if (_compactMode == CompactMode.Music) FitCompactText();
+        if (PanelMode == CompactMode.Music) FitCompactText();
     }
 }

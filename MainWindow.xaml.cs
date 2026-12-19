@@ -18,7 +18,7 @@ public partial class MainWindow : Window
 {
     private enum IslandState { None, Idle, Compact, Volume, Expanded }
     private enum Tab { Home, Claude, Music, Chat, Focus, Clock, Shelf, Clip, Notes, Downloads, News }
-    private enum CompactMode { None, Music, MusicPaused, Claude, ClaudeDone, ClaudeAttention, Focus, FocusDone, Battery, BatteryLow, Update, Transfer, TransferDone, TransferFailed, WhatsNew, Timer, TimerRing, Buds, BudsLow, BudsOff, Notice, CalNotice }
+    private enum CompactMode { None, Music, MusicPaused, Claude, ClaudeDone, ClaudeAttention, Focus, FocusDone, Battery, BatteryLow, Update, Transfer, TransferDone, TransferFailed, WhatsNew, Timer, TimerRing, Buds, BudsLow, BudsOff, Notice, CalNotice, QuickNote }
 
     private static readonly Color ClaudeColor = Color.FromRgb(0xE8, 0x82, 0x5F);
     private static readonly Color FocusColor = Color.FromRgb(0xB7, 0x9C, 0xFF);
@@ -134,6 +134,7 @@ public partial class MainWindow : Window
         InitCalendar();
         InitClipboard();
         InitNotes();
+        InitQuickNote();
         UpdateOutputIcon();
         _menu = BuildMenu();
         BuildNav();
@@ -413,8 +414,8 @@ public partial class MainWindow : Window
         ringing |= _noticeShown != null && _transient == CompactMode.Notice && DateTime.UtcNow < _transientUntil;
         ringing |= CalNoticeHolds;
         if (_forcedState is { } forced) next = forced;
-        else if (!ringing && _hoverActive && !FullscreenHidesIsland || _clickOpened && !FullscreenHidesIsland || _holdOpenAfterPill || _menu.IsOpen || _devicesMenuOpen?.IsOpen == true || _dragOver || _lassoing || ChatKeepsOpen || ClipKeepsOpen || NotesKeepsOpen) next = IslandState.Expanded;
-        else if (!ringing && DateTime.UtcNow < _volumeOsdUntil || !ringing && (_state == IslandState.Volume && (_volHover || _outMenuOpen?.IsOpen == true)))
+        else if (!QuickHolds && (!ringing && _hoverActive && !FullscreenHidesIsland || _clickOpened && !FullscreenHidesIsland || _holdOpenAfterPill || _menu.IsOpen || _devicesMenuOpen?.IsOpen == true || _dragOver || _lassoing || ChatKeepsOpen || ClipKeepsOpen || NotesKeepsOpen)) next = IslandState.Expanded;
+        else if (!QuickHolds && (!ringing && DateTime.UtcNow < _volumeOsdUntil || !ringing && (_state == IslandState.Volume && (_volHover || _outMenuOpen?.IsOpen == true))))
             next = IslandState.Volume;
         else
         {
@@ -441,7 +442,7 @@ public partial class MainWindow : Window
         IslandState.Idle => new Size(IdleWidth, 30),
         IslandState.Volume => LevelSize(),
         IslandState.Expanded => new Size(480 + (OnSide ? RailWidth : 0), ExpandedHeight(_subOpen ? SubPageHeight : TabHeight(_tab))),
-        _ => new Size(CompactWidth(_compactMode), _compactMode == CompactMode.TimerRing ? RingHeight : _compactMode == CompactMode.Notice ? NoticeCardHeight : _compactMode == CompactMode.CalNotice ? CalNoticeHeight : IsTransferMode(_compactMode) ? TransferHeight : 34)
+        _ => new Size(CompactWidth(_compactMode), _compactMode == CompactMode.TimerRing ? RingHeight : _compactMode == CompactMode.Notice ? NoticeCardHeight : _compactMode == CompactMode.CalNotice ? CalNoticeHeight : _compactMode == CompactMode.QuickNote ? _quickHeight : IsTransferMode(_compactMode) ? TransferHeight : 34)
     };
 
     /// <summary>At the top every tab is this tall (3.0: one size, the empty Chat's); on a side the pages keep their own heights.</summary>
@@ -474,6 +475,7 @@ public partial class MainWindow : Window
         CompactMode.BudsOff => BudsOffWidth,
         CompactMode.Notice => NoticeWidth,
         CompactMode.CalNotice => _calWidth,
+        CompactMode.QuickNote => QuickWidth,
         CompactMode.WhatsNew => WhatsNewWidth(),
         CompactMode.Transfer or CompactMode.TransferDone or CompactMode.TransferFailed => TransferWidth,
         _ => 320
@@ -541,10 +543,11 @@ public partial class MainWindow : Window
 
         bool pill = OnSide && PillState(state); // (on a side, minimized: the standing pill, just its eyes for now)
         Fade(IdlePanel, state == IslandState.Idle);
-        Fade(CompactPanel, state == IslandState.Compact && !IsTransferMode(_compactMode) && !IsClaudeMode(_compactMode) && _compactMode is not (CompactMode.WhatsNew or CompactMode.TimerRing) && !IsBudsMode(_compactMode) && _compactMode is not (CompactMode.Notice or CompactMode.CalNotice));
+        Fade(CompactPanel, _quickPillOn || state == IslandState.Compact && !IsTransferMode(_compactMode) && !IsClaudeMode(_compactMode) && _compactMode is not (CompactMode.WhatsNew or CompactMode.TimerRing) && !IsBudsMode(_compactMode) && _compactMode is not (CompactMode.Notice or CompactMode.CalNotice or CompactMode.QuickNote));
         Fade(_budsPanel, state == IslandState.Compact && IsBudsMode(_compactMode));
         Fade(_noticePanel, state == IslandState.Compact && _compactMode == CompactMode.Notice);
         Fade(_calPanel, state == IslandState.Compact && _compactMode == CompactMode.CalNotice);
+        Fade(_quickPanel, state == IslandState.Compact && _compactMode == CompactMode.QuickNote);
         Fade(_ringPanel, state == IslandState.Compact && _compactMode == CompactMode.TimerRing);
         Fade(WhatsNewPanel, state == IslandState.Compact && _compactMode == CompactMode.WhatsNew);
         Fade(ClaudePanel, state == IslandState.Compact && IsClaudeMode(_compactMode));
@@ -612,14 +615,13 @@ public partial class MainWindow : Window
         // every frame and shake.
         if (_state == IslandState.Compact)
         {
-            CompactPanel.BeginAnimation(WidthProperty, null);
-            CompactPanel.Width = size.Width;
+            if (!_quickPillOn) SizeMusicPanel(size);
             TransferPanel.Width = size.Width;
             ClaudePanel.Width = size.Width;
             _ringPanel.Width = size.Width;
             _budsPanel.Width = size.Width;
             _noticePanel.Width = size.Width;
-            if (AsPill) CompactPanel.Height = TransferPanel.Height = ClaudePanel.Height = size.Height; // (standing)
+            if (AsPill) TransferPanel.Height = ClaudePanel.Height = size.Height; // (standing)
         }
         if (_state == IslandState.Volume)
         {
@@ -720,6 +722,7 @@ public partial class MainWindow : Window
         UpdateBudsFrame();
         UpdateNoticesFrame();
         UpdateCalendarFrame();
+        UpdateQuickFrame();
         CheckClickOutside();
         var pos = _media.Position;
 
@@ -1267,6 +1270,7 @@ public partial class MainWindow : Window
     private CompactMode DecideCompact()
     {
         if (_ring != null) return CompactMode.TimerRing;
+        if (_quickShown || _quickLeaving) return CompactMode.QuickNote;
         if (_transient != CompactMode.None)
         {
             if (DateTime.UtcNow < _transientUntil) return _transient;
@@ -1306,9 +1310,9 @@ public partial class MainWindow : Window
 
     private void ConfigureCompact()
     {
-        var m = _compactMode;
+        var m = PanelMode;
         // Claude / download alone have their own panels: leave the generic one as it was while it fades out
-        if (IsClaudeMode(m) || IsTransferMode(m) || m is CompactMode.WhatsNew or CompactMode.TimerRing or CompactMode.Notice or CompactMode.CalNotice || IsBudsMode(m))
+        if (IsClaudeMode(m) || IsTransferMode(m) || m is CompactMode.WhatsNew or CompactMode.TimerRing or CompactMode.Notice or CompactMode.CalNotice or CompactMode.QuickNote || IsBudsMode(m))
         {
             if (IsTransferMode(m)) UpdateTransferPanel();
             ShowCompactFace(false);
@@ -1377,7 +1381,7 @@ public partial class MainWindow : Window
     private void UpdateCompactText()
     {
         var c = _claude.Active;
-        string text = _compactMode switch
+        string text = PanelMode switch
         {
             CompactMode.Music => MusicCompactShown,
             CompactMode.Claude when c != null => ClaudeShortStatus(c),
@@ -1392,7 +1396,7 @@ public partial class MainWindow : Window
     private void UpdateCompactRight()
     {
         var c = _claude.Active;
-        CompactRight.Text = _compactMode switch
+        CompactRight.Text = PanelMode switch
         {
             CompactMode.Claude when c != null => FormatTimer(c.Elapsed),
             CompactMode.Focus => FormatTimer(_focus.Remaining),
@@ -1421,7 +1425,7 @@ public partial class MainWindow : Window
     /// </summary>
     private void CapSideTitle()
     {
-        bool cap = OnSide && _compactMode == CompactMode.Music && _compactShown.Length > 0 && _compactShown == _musicTitleText;
+        bool cap = OnSide && PanelMode == CompactMode.Music && _compactShown.Length > 0 && _compactShown == _musicTitleText;
         CompactText.MaxHeight = cap ? Math.Ceiling(3 * CompactText.FontSize * CompactText.FontFamily.LineSpacing) + 1 : double.PositiveInfinity;
         CompactText.TextTrimming = cap ? TextTrimming.CharacterEllipsis : TextTrimming.None;
     }
@@ -1443,24 +1447,24 @@ public partial class MainWindow : Window
             // standing, the text wraps instead of sliding: the pill just takes its new height
             if (CompactText.RenderTransform is TranslateTransform st) { st.BeginAnimation(TranslateTransform.XProperty, null); st.X = 0; }
             CompactTextHost.HorizontalAlignment = HorizontalAlignment.Center;
-            if (_state == IslandState.Compact) AnimateIslandSize(TargetSize(IslandState.Compact), bigMove: false);
+            ResizeMusic();
             return;
         }
         double textW = MeasureText(CompactText, ShownText(CompactText));
         // everything around the text in the music layout: margins, cover art, visualizer
         double musicChrome = 16 + 22 + 20 + 28 + 14 + 10 + CompactAlarmExtra;
 
-        if (_compactMode == CompactMode.Music)
+        if (PanelMode == CompactMode.Music)
         {
-            double want = Math.Clamp(Math.Ceiling(textW + musicChrome), MinMusicWidth, MaxMusicWidth);
+            double want = Math.Clamp(Math.Ceiling(textW + musicChrome), MinMusicWidth, _quickPillOn && !_quickLeaving ? QuickWidth : MaxMusicWidth); // (under a quick note, no wider than the note)
             if (Math.Abs(want - _musicCompactWidth) > 2)
             {
                 _musicCompactWidth = want;
-                if (_state == IslandState.Compact) AnimateIslandSize(TargetSize(IslandState.Compact), bigMove: false);
+                ResizeMusic();
             }
         }
 
-        double available = CompactWidth(_compactMode) - (_compactMode == CompactMode.Music ? musicChrome - 10 : 100);
+        double available = CompactWidth(PanelMode) - (PanelMode == CompactMode.Music ? musicChrome - 10 : 100);
         double overflow = textW - available;
         var tt = CompactText.RenderTransform as TranslateTransform ?? new TranslateTransform();
         CompactText.RenderTransform = tt;
@@ -1480,8 +1484,11 @@ public partial class MainWindow : Window
         else
         {
             CompactTextHost.HorizontalAlignment = HorizontalAlignment.Center;
+            double slid = tt.X;
             LoopWhileVisible(CompactText, tt, TranslateTransform.XProperty, null);
             tt.X = 0;
+            if (_quickLeaving && slid < -1) // (the same line, with its room back: it glides to its place)
+                tt.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(slid, 0, TimeSpan.FromMilliseconds(Dur(QuickSplitMs))) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }, FillBehavior = FillBehavior.Stop });
         }
     }
 
@@ -1683,7 +1690,7 @@ public partial class MainWindow : Window
         if (instrumental != _compactInstrumental)
         {
             _compactInstrumental = instrumental;
-            if (_compactMode == CompactMode.Music) ShowCompactFace(instrumental && !_islandFaceBlocked);
+            if (PanelMode == CompactMode.Music) ShowCompactFace(instrumental && !_islandFaceBlocked);
         }
 
         // no lyrics for this song (or lyrics off): the cover takes their room, a poster (while still searching, the usual layout)
@@ -1701,7 +1708,7 @@ public partial class MainWindow : Window
         }
         _musicCompactText = compact;
         _musicTitleText = fallback;
-        if (_compactMode == CompactMode.Music) SetCompactText(MusicCompactShown);
+        if (PanelMode == CompactMode.Music) SetCompactText(MusicCompactShown);
     }
 
     private string LineText(int i) => string.IsNullOrWhiteSpace(_lines![i].Text) ? "♪" : _lines[i].Text;
@@ -2714,6 +2721,18 @@ public partial class MainWindow : Window
         if (Environment.GetEnvironmentVariable("NOTCHY_NOTESKEEPTEST") == "1")
         {
             await NotesKeepTestAsync(folder);
+            Application.Current.Shutdown();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("NOTCHY_NOTESFRAMESTEST") == "1")
+        {
+            await NotesFirstFramesTestAsync(folder);
+            Application.Current.Shutdown();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("NOTCHY_QUICKNOTETEST") == "1")
+        {
+            await QuickNoteTestAsync(folder);
             Application.Current.Shutdown();
             return;
         }
@@ -10106,6 +10125,10 @@ public partial class MainWindow : Window
             sw.ShowPage(page);
             await Task.Delay(700);
             RenderSettings(page);
+            if (page != "notes") continue;
+            sw.ScrollPageTo(600); // (the shortcut and the folder, further down)
+            await Task.Delay(300);
+            RenderSettings("notes_end");
         }
         // Chat: the Claude Code pill as it really is, then waiting in the browser and signed in (no sign-in started)
         if (Environment.GetEnvironmentVariable("NOTCHY_LOGINTEST") == "1")

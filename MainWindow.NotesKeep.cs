@@ -20,10 +20,10 @@ public partial class MainWindow
     private Border? _clipMenuRow;
 
     /// <summary>
-    /// Adds to the end of <paramref name="path"/> (null: a new note) what <paramref name="made"/> returns; it gets the notes folder, to put pictures in.
+    /// Adds to the end of <paramref name="path"/> (null: a new note, called <paramref name="title"/>) what <paramref name="made"/> returns; it gets the notes folder, to put pictures in.
     /// Returns the note's path, or null when it couldn't be written (nothing is lost from the note then).
     /// </summary>
-    private string? KeepInNote(string? path, Func<string, string> made)
+    private string? KeepInNote(string? path, Func<string, string> made, string? title = null)
     {
         string? created = null;
         try
@@ -38,7 +38,7 @@ public partial class MainWindow
             string folder = NotesStore.Folder;
             Directory.CreateDirectory(folder);
             string add = made(folder).Replace("\r\n", "\n").Replace('\r', '\n').Trim('\n');
-            var file = NoteFile.Load(path ?? (created = NotesStore.Create(Loc.T("notes.new"))));
+            var file = NoteFile.Load(path ?? (created = NotesStore.Create(title ?? Loc.T("notes.new"))));
             string had = file.Text.TrimEnd('\n');
             if (had.Length + add.Length > NoteFile.MaxEditBytes / 2) throw new IOException("Guardar em uma nota: grande demais para continuar editável");
             file.Save(had.Length == 0 ? add : had + "\n" + add);

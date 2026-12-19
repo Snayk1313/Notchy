@@ -195,8 +195,12 @@ public partial class MainWindow
         // the notification pill under the island has the same glass, its own (the bubbles may both be out)
         bool pillVisible = show && _noticePill.Visibility == Visibility.Visible;
         var pill = pillVisible ? Px(_noticePill, PillRadius) : (new Rect(), 0);
+        bool musicPill = show && _quickPillOn;
+        var music = musicPill ? Px(_quickPillBody, Math.Max(_quickPillBody.CornerRadius.TopLeft, _quickPillBody.CornerRadius.TopRight)) : (new Rect(), 0);
+        music.Item1 = GlueToEdge(music.Item1, music.Item2);
         _backdrop.Update(island.Item1, island.Item2, pod.Item1, pod.Item2, podOpacity,
-            dl.Item1, dl.Item2, dlOpacity, pill.Item1, pill.Item2, pillVisible ? _noticePill.Opacity : 0);
+            dl.Item1, dl.Item2, dlOpacity, pill.Item1, pill.Item2, pillVisible ? _noticePill.Opacity : 0,
+            music.Item1, music.Item2, musicPill ? _quickPill.Opacity : 0);
     }
 
     /// <summary>On a side, a glass shape glued to the edge runs past it by its radius: only the inner corners are round.</summary>

@@ -40,7 +40,7 @@ public partial class MainWindow
     /// (notification, calendar, screenshot, ringing timer, news, earbuds).
     /// </summary>
     private bool PillState(IslandState s) => s is IslandState.Idle or IslandState.Volume ||
-        s == IslandState.Compact && _compactMode is not (CompactMode.Notice or CompactMode.CalNotice or CompactMode.TimerRing
+        s == IslandState.Compact && _compactMode is not (CompactMode.Notice or CompactMode.CalNotice or CompactMode.QuickNote or CompactMode.TimerRing
             or CompactMode.WhatsNew or CompactMode.Buds or CompactMode.BudsLow or CompactMode.BudsOff);
 
     /// <summary>The island's length along the edge it hangs from: its width at the top, its height on a side.</summary>
@@ -192,7 +192,7 @@ public partial class MainWindow
         if (panel == CompactPanel)
         {
             if (ShownText(CompactText) != "" && CompactTextHost.Visibility == Visibility.Visible)
-                w = Math.Max(w, Math.Min(LyricPillWidth, MeasureText(CompactText, ShownText(CompactText)) + 2 * PillPad));
+                w = Math.Max(w, Math.Min(_lyricPillWidth, MeasureText(CompactText, ShownText(CompactText)) + 2 * PillPad));
             if (CompactRight.Visibility == Visibility.Visible && CompactRight.Text != "")
                 w = Math.Max(w, MeasureText(CompactRight, CompactRight.Text) + 2 * PillPad);
         }
@@ -214,6 +214,13 @@ public partial class MainWindow
     }
 
     private const double LyricPillWidth = 96, PillPad = 7;
+    private double _lyricPillWidth = LyricPillWidth; // (wider only for a very long line under a quick note)
+
+    private void SetLyricPillWidth(double width)
+    {
+        _lyricPillWidth = width;
+        CompactText.MaxWidth = OnSide ? width - 2 * PillPad : double.PositiveInfinity;
+    }
     private Size? _pillAsked;
     private readonly System.Collections.Generic.Dictionary<UIElement, (int col, Thickness margin, HorizontalAlignment ha, VerticalAlignment va)> _topLayout = new();
     private bool? _arranged;
@@ -289,7 +296,7 @@ public partial class MainWindow
         CompactTextHost.Orientation = side ? Orientation.Vertical : Orientation.Horizontal; // (vertical: the width is given, so it wraps)
         CompactText.TextWrapping = side ? TextWrapping.Wrap : TextWrapping.NoWrap;
         CompactText.TextAlignment = side ? TextAlignment.Center : TextAlignment.Left;
-        CompactText.MaxWidth = side ? LyricPillWidth - 2 * PillPad : double.PositiveInfinity;
+        SetLyricPillWidth(LyricPillWidth);
         CapSideTitle();
 
         // the resting island: at the top the calendar's dot sits left of the eyes, the bell (or the alarm's time) and the

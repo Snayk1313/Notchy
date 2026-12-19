@@ -393,7 +393,7 @@ public partial class MainWindow
             }
         }
         UpdateAlarmHint(force: true);
-        if (_compactMode == CompactMode.Music) FitCompactText();
+        if (PanelMode == CompactMode.Music) FitCompactText();
     }
 
     // =====================================================================================
