@@ -30,7 +30,7 @@ public static class SettingsBackup
         new("clock", true, new[] { "FocusMinutes", "BreakMinutes", "FocusQuiet", "TimerMinutes", "TimerUsage", AlarmsKey }),
         new("notif", true, new[] { "NotifyEnabled", "NotifyOnlyNotchy", "NotifyFullscreen", "NotifyQuiet", "NotifyMuted", "NotifyApps" }),
         new("weather", true, new[] { "WeatherAuto", "WeatherCity", "WeatherLat", "WeatherLon", "CalendarHolidays" }),
-        new("sounds", true, new[] { "SoundsEnabled", "SoundVolume", "AlarmVolume", "SoundOpenClose", "SoundClicks", "SoundFocus", "SoundNotice", "LyricsEnabled" }),
+        new("sounds", true, new[] { "SoundsEnabled", "SoundVolume", "AlarmVolume", "SoundOpenClose", "SoundClicks", "SoundFocus", "SoundNotice", "LyricsEnabled", "NotesTyping", "NotesTypingVolume" }),
         new("clip", true, new[] { "ClipEnabled", "ClipMaxItems", "ClipMaxDays", "ClipSaveToDisk", "ClipIgnoredApps" }),
         new("claude", true, new[] { "ClaudeEnabled", "ClaudeSoundDone", "ClaudeSoundAttention", "ClaudeAnswerOnIsland", "ClaudeWindowsNotifications", "ClaudeShowInCompact", "ClaudePod", "ChatTranslateTo", "ChatUseGemini" }),
         // (another PC may have other screens and folders: off unless ticked)
@@ -45,6 +45,7 @@ public static class SettingsBackup
         "Size" => Loc.T("s.size"), "Style" => Loc.T("s.style"), "GlowLevel" => Loc.T("s.glow"), "EyeColor" => Loc.T("s.eyecolor"),
         "IntroAnimation" => Loc.T("s.intro"), "Open" => Loc.T("s.open"), "Speed" => Loc.T("s.speed"), "Language" => Loc.T("gen.language"),
         "BatteryLowPercent" => Loc.T("s.batlow"), "ClipHotkey" => Loc.T("s.cl.key"), "CaptureHotkey" => Loc.T("s.cap.key"), "NotesHotkey" => Loc.T("s.no.key"), "NotesScale" => Loc.T("s.no.scale"),
+        "NotesTyping" => Loc.T("s.no.typing"), "NotesTypingVolume" => Loc.T("s.no.typingvol"),
         "AlarmVolume" => Loc.T("s.so.alarm"), "AutoUpdate" => Loc.T("s.ab.auto"), "BatteryAlerts" => Loc.T("s.bat"), "BlurEnabled" => Loc.T("s.glass"),
         "BlurIntensity" => Loc.T("s.blur"), "BlurTint" => Loc.T("s.tint"), "BudsAlerts" => Loc.T("s.buds"), "CalendarHolidays" => Loc.T("s.calholidays"),
         "ClaudeAnswerOnIsland" => Loc.T("s.cl.answer"), "ClaudeEnabled" => Loc.T("s.cl.enabled"), "ClaudePod" => Loc.T("s.cl.pod"),

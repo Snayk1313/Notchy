@@ -343,6 +343,7 @@ public sealed partial class NotesWindow : Window
             else if (e.Key == Key.Escape) { e.Handled = true; _title.Text = TitleOf(_file); _editor?.Focus(); }
         };
         _title.LostKeyboardFocus += (_, _) => RenameNote();
+        TypingSound.Attach(_title);
         DockPanel.SetDock(_title, Dock.Top);
         body.Children.Add(_title);
         _meta = new TextBlock { FontSize = 11, Foreground = T3, Margin = new Thickness(0, 5, 0, 16), TextTrimming = TextTrimming.CharacterEllipsis };

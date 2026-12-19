@@ -2558,6 +2558,7 @@ public partial class MainWindow : Window
 
     public async Task SnapshotAsync(string folder)
     {
+        TypingSound.TestMuted = true;
         System.IO.Directory.CreateDirectory(folder);
         await Task.Delay(2500);
         // the notifications' tests alone (quick): straight to them, without the tour of every tab and setting before
@@ -2699,6 +2700,12 @@ public partial class MainWindow : Window
         if (Environment.GetEnvironmentVariable("NOTCHY_NOTESCLAUDETEST") == "1")
         {
             await NotesClaudeTestAsync(folder);
+            Application.Current.Shutdown();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("NOTCHY_TYPINGTEST") == "1")
+        {
+            await TypingTestAsync(folder);
             Application.Current.Shutdown();
             return;
         }

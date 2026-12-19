@@ -1306,6 +1306,8 @@ public sealed partial class SettingsWindow : Window
             Segmented(NotesWindow.Scales.Select(s => (s, $"{s * 100:0}%")), S.NotesScale, v => { S.NotesScale = v; NotesWindow.Current?.SetScale(v); }));
         Row(main, Loc.T("s.no.spell"), Loc.T("s.no.spell.d"), Toggle(S.NotesSpell, v => { S.NotesSpell = v; NotesWindow.Current?.ApplySpell(); }));
         Row(main, Loc.T("s.no.auto"), Loc.T("s.no.auto.d"), Toggle(S.NotesAutocorrect, v => S.NotesAutocorrect = v));
+        Row(main, Loc.T("s.no.typing"), Loc.T("s.no.typing.d"), Toggle(S.NotesTyping, v => S.NotesTyping = v));
+        Row(main, Loc.T("s.no.typingvol"), Loc.T("s.no.typingvol.d"), Slider(S.NotesTypingVolume, 0, 100, v => S.NotesTypingVolume = v, "%", () => TypingSound.Play(TypeKey.Letter)));
 
         var cap = Section(p, Loc.T("s.sec.capture"));
         ShortcutRow(cap, CaptureShortcut());

@@ -190,6 +190,7 @@ public sealed partial class NoteEditor : Border
         var box = (System.Windows.Controls.Primitives.TextBoxBase?)_rich ?? _plain!;
         box.Language = System.Windows.Markup.XmlLanguage.GetLanguage(Loc.Language == "en" ? "en-US" : "pt-BR");
         ScrollPolish.Glow(box);
+        TypingSound.Attach(box);
         box.ContextMenu = new ContextMenu();
         box.ContextMenuOpening += OnMenu;
         SpellLater();
@@ -463,6 +464,7 @@ public sealed partial class NoteEditor : Border
             if (p.Inlines.FirstInline is InlineUIContainer { Child: Border box }) box.Child = tag.Checked ? Tickmark() : null;
         }
         finally { _building = false; }
+        SoundService.Play(Sfx.Click);
         Tick(p, tag);
         if (!undoing) _ticks.Push(p);
         Changed?.Invoke();

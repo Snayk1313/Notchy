@@ -85,6 +85,37 @@ public static class AudioDevices
         return result;
     }
 
+    /// <summary>The output Windows uses at this moment (null: none).</summary>
+    public static string? DefaultId()
+    {
+        using var d = new DefaultDevice();
+        return d.Id;
+    }
+
+    /// <summary>Opens the interface <paramref name="iid"/> of the output Windows uses at this moment.</summary>
+    internal static object OpenDefault(Guid iid, out string id)
+    {
+        using var d = new DefaultDevice();
+        id = d.Id ?? throw new InvalidOperationException("sem saída de som");
+        Marshal.ThrowExceptionForHR(d.Device!.Activate(ref iid, 23 /* CLSCTX_ALL */, IntPtr.Zero, out object o));
+        return o;
+    }
+
+    private sealed class DefaultDevice : IDisposable
+    {
+        public readonly IMMDevice? Device;
+        public readonly string? Id;
+
+        public DefaultDevice()
+        {
+            var en = (IMMDeviceEnumerator)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("BCDE0395-E52F-467C-8E3D-C4579291692E"))!)!;
+            if (en.GetDefaultAudioEndpoint(0, 1 /* eMultimedia */, out var d) == 0 && d != null) (Device = d).GetId(out Id);
+            Marshal.ReleaseComObject(en);
+        }
+
+        public void Dispose() { if (Device != null) Marshal.ReleaseComObject(Device); }
+    }
+
     /// <summary>Makes the device the default for every role (console, multimedia, communications).</summary>
     public static bool SetDefault(string id)
     {

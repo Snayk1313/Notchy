@@ -88,6 +88,7 @@ public partial class MainWindow
             SelectionBrush = Br(NotesColor), FontSize = 14, FontWeight = FontWeights.Bold, Padding = new Thickness(-2, 0, 0, 0), FocusVisualStyle = null,
         };
         MakeTypable(_noteTitle, RenameNote);
+        TypingSound.Attach(_noteTitle);
         inside.Children.Add(_noteTitle);
         _notePin = new TextBlock { FontFamily = (FontFamily)FindResource("IconFont"), FontSize = 10, Margin = new Thickness(0, 0, 6, 0), Cursor = Cursors.Hand, VerticalAlignment = VerticalAlignment.Center };
         _notePin.MouseLeftButtonUp += (_, e) => { e.Handled = true; SoundService.Play(Sfx.Click); TogglePin(); };

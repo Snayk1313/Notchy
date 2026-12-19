@@ -131,6 +131,9 @@ public sealed class AppSettings
     public bool NotesSpell { get; set; } = true;
     /// <summary>Notchy Notas: common typos fixed as you type ("voce" → "você").</summary>
     public bool NotesAutocorrect { get; set; } = true;
+    /// <summary>Notchy Notas: a soft tap for every key typed in a note or its title, with its own volume.</summary>
+    public bool NotesTyping { get; set; } = true;
+    public int NotesTypingVolume { get; set; } = 40;  // 0..100
     public bool ClipPaused { get; set; }
     public int ClipMaxItems { get; set; } = 200;
     public int ClipMaxDays { get; set; } = 30;
