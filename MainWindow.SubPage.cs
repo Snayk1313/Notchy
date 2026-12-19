@@ -166,7 +166,9 @@ public partial class MainWindow
         // the page already on screen asked for again (the bell clicked twice): it stays. As "old" and "new" at once it lost
         // its clicks for good and then failed to open, and being a kept page, it stayed dead until a restart
         if (ReferenceEquals(old, content)) old = null;
-        _subPage.Children.Clear();
+        // (a kept page still there from before stays: taken out and put back, all of it would be laid out again)
+        bool there = old == null && _subPage.Children.Count == 1 && ReferenceEquals(_subPage.Children[0], content);
+        if (!there) _subPage.Children.Clear();
         // (a kept page that left for another one comes back from how that left it: faded, aside, without clicks)
         content.IsHitTestVisible = true;
         content.BeginAnimation(OpacityProperty, null);
@@ -177,7 +179,7 @@ public partial class MainWindow
             old.IsHitTestVisible = false;
             _subPage.Children.Add(old);
         }
-        _subPage.Children.Add(content);
+        if (!there) _subPage.Children.Add(content);
         content.Measure(new Size(440, double.PositiveInfinity));
         _subHeight = Math.Min(Math.Ceiling(content.DesiredSize.Height), MaxSubHeight);
         _subTitle.Text = title;

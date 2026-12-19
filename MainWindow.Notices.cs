@@ -111,6 +111,7 @@ public partial class MainWindow
         _notices.AccessChecked += () => { SyncQuietMode(); UpdateBell(); }; // (the bell, and "Não perturbe"'s moon, once notifications can be read)
         _notices.Arrived += OnNotice;
         _notices.HistoryChanged += RefreshNoticesPage;
+        _notices.HistoryChanged += PrepareNoticesPageSoon;
         _notices.Start();
         _ = WarmEmojis(); // (the emoji list, read now off the screen's thread: the first one in Notificações doesn't wait for it)
         // how to open each app from its notification, found ahead of time (the first click doesn't wait for it)
@@ -212,6 +213,7 @@ public partial class MainWindow
         _bell = new Border { Child = g, Padding = new Thickness(5, 2, 5, 2), CornerRadius = new CornerRadius(9), Background = Brushes.Transparent, Cursor = Cursors.Hand,
             VerticalAlignment = VerticalAlignment.Center, ToolTip = Loc.T("notif.title") };
         _bell.MouseEnter += (_, _) => _bell.Background = White(0x26);
+        _bell.MouseEnter += (_, _) => PrepareNoticesPage(); // (about to be clicked)
         _bell.MouseLeave += (_, _) => _bell.Background = Brushes.Transparent;
         _bell.MouseLeftButtonUp += (_, e) =>
         {
@@ -680,6 +682,8 @@ public partial class MainWindow
         public required string Rest; // (what makes it another page altogether: the language)
         public FrameworkElement? Top; // (the line on top, or "Desfazer" in its place)
         public string TopState = "";
+        public bool Stale; // (some conversations are still as they were, or missing)
+        public readonly Queue<Action> Later = new(); // (conversations down the list, not built yet)
         public readonly Dictionary<string, (Border head, Border body, StackPanel rows)> Groups = new();
         public readonly Dictionary<(string app, string title), (List<Notice> shown, Notice? here, List<FrameworkElement> parts)> Chats = new();
     }
@@ -698,8 +702,8 @@ public partial class MainWindow
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<FrameworkElement, object> _noticeGone = new();
     private bool NoticeGone(FrameworkElement e) => _noticeGone.TryGetValue(e, out _);
 
-    /// <summary>A stack's conversation, and how to close it at once.</summary>
-    private sealed record NoticeStackCloser(string Key, Action Close);
+    /// <summary>A stack's conversation, how to close it at once, and how to give it its messages as they are now (false: build it again).</summary>
+    private sealed record NoticeStackCloser(string Key, Action Close, Func<List<Notice>, bool> Update);
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<FrameworkElement, NoticeStackCloser> _noticeStackClosers = new();
 
     /// <summary>The bell opens Notificações with every stack closed (an open one is long to lay out): the kept page's, in place.</summary>
@@ -718,12 +722,76 @@ public partial class MainWindow
     /// <summary>The page for the bell: the kept one brought up to date, else a new one.</summary>
     private FrameworkElement NoticesPageForBell()
     {
-        if (_noticesKept is not { } kept || !PatchNoticesPage(kept)) return NoticesPage();
+        // (many at once and clicked right away: what shows is right from the first frame, the rest of the list follows the slide)
+        if (_noticesKept is not { } kept || !PatchNoticesPage(kept, 0, onScreen: true)) return NoticesPage();
+        if (kept.Stale) NoticeTrickle(NoticesStep);
         foreach (var tb in AllOf<TextBlock>(kept.List))
             if (tb.Tag is NoticeWhenStamp s && NoticeWhen(s.Time) is var when && tb.Text != when) tb.Text = when;
+        NoticeTrickle(null); // (still building: not while it slides in)
         if (kept.Page is ScrollViewer sv) sv.ScrollToTop(); // (back at the top, as a new one would be)
         else FindScroller(kept.Page)?.ScrollToTop();
+        LayOutHiddenNotices(); // (all of its layout before the slide starts, none in the middle of it)
         return kept.Page;
+    }
+
+    /// <summary>The kept page, closed, laid out and drawn as it will be on screen (hidden, the island's own layout skips it).</summary>
+    private void LayOutHiddenNotices()
+    {
+        if (_noticesKept?.Page is not { } page || _subPage.Visibility == Visibility.Visible || _subPage.Children.Count != 1 || !ReferenceEquals(_subPage.Children[0], page)) return;
+        double width = _subPage.ActualWidth > 0 ? _subPage.ActualWidth : 440;
+        page.Measure(new Size(width, double.PositiveInfinity));
+        page.Arrange(new Rect(0, 0, width, Math.Min(Math.Ceiling(page.DesiredSize.Height), MaxSubHeight)));
+        page.UpdateLayout();
+    }
+
+    private System.Windows.Threading.DispatcherTimer? _noticePrepareTimer;
+
+    /// <summary>
+    /// The list changed with its page closed: once the notification has come in, the page is brought up to date out of
+    /// sight, so the bell only shows it. More of them meanwhile don't put it off (a busy group would keep it from ever being ready).
+    /// </summary>
+    private void PrepareNoticesPageSoon()
+    {
+        if (_noticePrepareTimer == null)
+        {
+            _noticePrepareTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(Dur(460) + 340) };
+            _noticePrepareTimer.Tick += (_, _) => PrepareNoticesPage();
+        }
+        if (!_noticePrepareTimer.IsEnabled && !NoticesPageOpen) _noticePrepareTimer.Start();
+    }
+
+    /// <summary>What changed goes into the closed page from now on, a conversation at a time (the mouse on the bell doesn't wait for <see cref="PrepareNoticesPageSoon"/>).</summary>
+    private void PrepareNoticesPage()
+    {
+        if (_noticePrepareTimer?.IsEnabled != true) return; // (nothing new)
+        _noticePrepareTimer.Stop();
+        NoticeTrickle(NoticesStep, sliding: false);
+    }
+
+    /// <summary>Brings one more conversation of Notificações up to date, the top ones first; whether there are more.</summary>
+    private bool NoticesStep()
+    {
+        if (!S.NotifyEnabled || LiveNotices(null).Count == 0) return false;
+        if (NoticesPageOpen)
+        {
+            if (_noticesKept is not { Stale: true } open) return false;
+            if (FindScroller(_subPage)?.VerticalOffset > 0)
+            {
+                RefreshNoticesPage(); // (scrolled already: all of it, what's being read stays where it is)
+                return false;
+            }
+            if (!PatchNoticesPage(open, 1, onScreen: true)) return false;
+            FitSubPage();
+            return open.Stale;
+        }
+        if (_subOpen) return false; // (another page is in its place)
+        var page = _noticesKept is { } kept && PatchNoticesPage(kept, 1) ? kept.Page : NoticesPage();
+        if (_subPage.Children.Count != 1 || !ReferenceEquals(_subPage.Children[0], page))
+        {
+            _subPage.Children.Clear();
+            _subPage.Children.Add(page);
+        }
+        return _noticesKept!.Stale;
     }
 
     /// <summary>
@@ -780,11 +848,15 @@ public partial class MainWindow
     /// again (the rest stay as they are, already laid out), its app's line with its count, the order, the top line.
     /// False when it can't (nothing left to list, or another language): the page is built whole then.
     /// </summary>
-    private bool PatchNoticesPage(NoticesKept kept)
+    /// <param name="limit">How many conversations to build at most; with more, the page is left <see cref="NoticesKept.Stale"/>.</param>
+    /// <param name="onScreen">Those the island shows without scrolling are all built, whatever the limit.</param>
+    private bool PatchNoticesPage(NoticesKept kept, int limit = int.MaxValue, bool onScreen = false)
     {
         if (kept.Rest != NoticesRestKey()) return false;
         var all = LiveNotices(null);
         if (all.Count == 0) return false;
+        kept.Later.Clear(); // (what's still missing goes in below)
+        kept.Stale = false;
         // (as NoticesPage places them: the one swiped away keeps its place as its "Desfazer" line)
         var here = _noticeClearedHere;
         bool undoOnTop = _noticeCleared != null && here == null;
@@ -805,18 +877,39 @@ public partial class MainWindow
                 changed.Add(app);
             }
         var now = new HashSet<(string, string)>();
+        double y = 36; // (about where each conversation is, rather too high than too low: the top line, an app's, a stack, a line)
         foreach (var g in groups)
+        {
+            y += 30;
             foreach (var chat in g.GroupBy(n => n.Title))
             {
+                bool seen = onScreen && y < MaxSubHeight;
+                if (!_noticeFolded.Contains(g.Key)) y += chat.Count() > 1 ? 56 : 42;
                 var key = (g.Key, chat.Key);
                 now.Add(key);
                 var shown = chat.ToList();
                 var hereIn = here != null && shown.Contains(here) ? here : null; // (its "Desfazer" line in it, or not)
                 if (kept.Chats.TryGetValue(key, out var had) && had.shown.SequenceEqual(shown) && had.here == hereIn && !had.parts.Any(NoticeGone)
                     && !shown.Any(_noticeRestoring.Contains)) continue; // (back with "Desfazer": built anew, so it glows as it comes back)
+                // (one to be undone, or slid away, can't wait)
+                if (!seen && here == null && _noticeRestoring.Count == 0 && had.parts?.Any(NoticeGone) != true && limit-- <= 0)
+                {
+                    kept.Stale = true;
+                    continue;
+                }
+                // a stack with new messages (or some gone): only those cards are made (or leave), the others stay as they are
+                if (had.parts is [var stack] && hereIn == null && had.here == null && !NoticeGone(stack) && !shown.Any(_noticeRestoring.Contains)
+                    && _noticeStackClosers.TryGetValue(stack, out var its) && its.Update(shown))
+                {
+                    kept.Chats[key] = (shown, null, had.parts);
+                    changed.Add(g.Key);
+                    continue;
+                }
                 kept.Chats[key] = (shown, hereIn, NoticeChatParts(g.Key, chat.Key, shown, here));
                 changed.Add(g.Key);
             }
+        }
+        groups.RemoveAll(g => g.All(n => !kept.Chats.ContainsKey((g.Key, n.Title)))); // (none of it built yet: with its first one)
         foreach (var key in kept.Chats.Keys.Where(k => !now.Contains(k)).ToList())
         {
             kept.Chats.Remove(key);
@@ -844,7 +937,7 @@ public partial class MainWindow
                 while (inside.Children.Count > 1) inside.Children.RemoveAt(1);
                 if (NoticeAccentThread(items) is { } thread) inside.Children.Add(thread);
             }
-            if (changed.Contains(g.Key)) SetChildren(parts.rows, g.GroupBy(n => n.Title).SelectMany(c => kept.Chats[(g.Key, c.Key)].parts));
+            if (changed.Contains(g.Key)) SetChildren(parts.rows, g.GroupBy(n => n.Title).Where(c => kept.Chats.ContainsKey((g.Key, c.Key))).SelectMany(c => kept.Chats[(g.Key, c.Key)].parts));
             want.Add(parts.head);
             want.Add(parts.body);
         }
@@ -852,13 +945,33 @@ public partial class MainWindow
         return true;
     }
 
-    /// <summary>Makes <paramref name="panel"/> hold these, in this order (untouched when it already does).</summary>
+    /// <summary>
+    /// Makes <paramref name="panel"/> hold these, in this order. What leaves the panel is laid out again when it comes
+    /// back, so whatever can stays in it: the tallest set already in the right order; only the rest is taken out and put in.
+    /// </summary>
     private static void SetChildren(Panel panel, IEnumerable<UIElement> want)
     {
         var list = want.ToList();
         if (panel.Children.Cast<UIElement>().SequenceEqual(list)) return;
-        panel.Children.Clear();
-        foreach (var el in list) panel.Children.Add(el);
+        var had = panel.Children.Cast<UIElement>().ToList();
+        // the heaviest run of those that are already in order: best[i] ends at list[i], after list[from[i]]
+        var at = list.Select(e => had.IndexOf(e)).ToArray();
+        var best = new double[list.Count];
+        var from = new int[list.Count];
+        int last = -1;
+        for (int i = 0; i < list.Count; i++)
+        {
+            from[i] = -1;
+            if (at[i] < 0) continue;
+            for (int j = 0; j < i; j++)
+                if (at[j] >= 0 && at[j] < at[i] && best[j] > best[i]) (best[i], from[i]) = (best[j], j);
+            best[i] += 1 + list[i].DesiredSize.Height;
+            if (last < 0 || best[i] > best[last]) last = i;
+        }
+        var stay = new HashSet<UIElement>();
+        for (; last >= 0; last = from[last]) stay.Add(list[last]);
+        foreach (var el in had) if (!stay.Contains(el)) panel.Children.Remove(el);
+        for (int i = 0; i < list.Count; i++) if (!stay.Contains(list[i])) panel.Children.Insert(i, list[i]);
     }
 
     private FrameworkElement NoticesPage()
@@ -893,51 +1006,89 @@ public partial class MainWindow
         var kept = new NoticesKept { List = list, Rest = NoticesRestKey(), TopState = NoticesTopState(all.Count, undoOnTop) };
         kept.Top = undoRow ?? NoticesTop(all.Count, kept);
         if (undoRow == null) list.Children.Add(kept.Top);
-        // grouped by app, the app with the newest one first. What the island shows at first is built now; the apps
-        // further down (off the screen until it scrolls) come one by one right after, so a long list opens at once.
+        // grouped by app, the app with the newest one first. What the island shows at first is built now; the conversations
+        // further down (off the screen until it scrolls, or in a folded app) come one by one once the page is in, so a long list opens at once.
         int built = 0;
-        var later = new Queue<IGrouping<string, Notice>>();
         bool redrawn = NoticesPageOpen; // (drawn again while open, perhaps scrolled down: all of it now, so it can stay where it was)
         foreach (var group in groups)
         {
-            if (built >= NoticeRowsAtOnce && !redrawn) later.Enqueue(group);
-            else built += AddGroup(group);
+            var listed = group.ToList();
+            if (redrawn || built < NoticeRowsAtOnce) AddGroup(listed);
+            // the same person / conversation more than once: one stack (iOS-like), opened with a click
+            // (every conversation: one left out could never be cleared alone, only with its whole app)
+            foreach (var chat in listed.GroupBy(n => n.Title))
+                if (redrawn || built < NoticeRowsAtOnce && !_noticeFolded.Contains(group.Key)) built += AddChat(listed, chat);
+                else kept.Later.Enqueue(() => AddChat(listed, chat));
         }
-        void BuildLater()
-        {
-            // (the page closed or built anew meanwhile: stop; the apps not built yet come when it's brought up to date)
-            if (later.Count == 0 || !NoticesPageOpen || !list.IsLoaded) return;
-            var next = later.Dequeue();
-            if (!kept.Groups.ContainsKey(next.Key)) AddGroup(next); // (unless an update already put it in)
-            Dispatcher.BeginInvoke(BuildLater, System.Windows.Threading.DispatcherPriority.Background);
-        }
-        if (later.Count > 0) Dispatcher.BeginInvoke(BuildLater, System.Windows.Threading.DispatcherPriority.Background);
+        if (kept.Later.Count > 0)
+            NoticeTrickle(() =>
+            {
+                // (another page built meanwhile, or this one brought up to date, which puts in all that was missing: nothing left to do)
+                if (_noticesKept != kept || !kept.Later.TryDequeue(out var next)) return false;
+                next();
+                if (kept.Later.Count > 0) return true;
+                if (NoticesPageOpen) FitSubPage();
+                return false;
+            });
         // always in a scroller: an opened stack or group can make it taller than the island after it's built
         page = Scroller(list, maxHeight: MaxSubHeight - 10);
         kept.Page = page;
         _noticesKept = kept;
         return page;
 
-        // one app's line and its notifications; how many lines that made
-        int AddGroup(IGrouping<string, Notice> group)
+        void AddGroup(List<Notice> listed)
         {
-            var listed = group.ToList();
-            var items = listed.Where(n => n != here).ToList(); // (what's really there: the one swiped away is only its line)
-            var parts = NoticeGroupParts(group.Key, listed, items);
-            // the same person / conversation more than once: one stack (iOS-like), opened with a click
-            // (every conversation: one left out could never be cleared alone, only with its whole app)
-            foreach (var chat in listed.GroupBy(n => n.Title))
-            {
-                var withHere = chat.ToList();
-                var chatParts = NoticeChatParts(group.Key, chat.Key, withHere, here);
-                kept.Chats[(group.Key, chat.Key)] = (withHere, here != null && withHere.Contains(here) ? here : null, chatParts);
-                foreach (var p in chatParts) parts.rows.Children.Add(p);
-            }
-            kept.Groups[group.Key] = parts;
+            string app = listed[0].App;
+            // (what's really there: the one swiped away is only its line)
+            var parts = kept.Groups[app] = NoticeGroupParts(app, listed, listed.Where(n => n != here).ToList());
             list.Children.Add(parts.head);
             list.Children.Add(parts.body);
-            return parts.rows.Children.Count;
         }
+
+        // one conversation's lines, under its app's (put in first when it isn't there yet); how many they are
+        int AddChat(List<Notice> listed, IGrouping<string, Notice> chat)
+        {
+            string app = listed[0].App;
+            if (!kept.Groups.ContainsKey(app)) AddGroup(listed);
+            var withHere = chat.ToList();
+            var chatParts = NoticeChatParts(app, chat.Key, withHere, here);
+            kept.Chats[(app, chat.Key)] = (withHere, here != null && withHere.Contains(here) ? here : null, chatParts);
+            foreach (var p in chatParts) kept.Groups[app].rows.Children.Add(p);
+            return chatParts.Count;
+        }
+    }
+
+    // what Notificações still has to build (conversations, cards hidden in the stacks): a piece at a time
+    private readonly List<Func<bool>> _noticeTrickle = new();
+    private System.Windows.Threading.DispatcherTimer? _noticeTrickleTimer;
+    private DateTime _islandMovingUntil; // (opening or closing: nothing is built meanwhile)
+
+    /// <summary>
+    /// Builds what isn't seen yet a small piece at a time, with frames in between, never while the page slides in or the island opens.
+    /// <paramref name="step"/> builds one and says whether there's more; null: only wait for the slide again.
+    /// </summary>
+    private void NoticeTrickle(Func<bool>? step, bool sliding = true)
+    {
+        // (the conversations before the cards hidden in them)
+        if (step != null && !_noticeTrickle.Contains(step)) _noticeTrickle.Insert(step == NoticesStep ? 0 : _noticeTrickle.Count, step);
+        if (_noticeTrickle.Count == 0) return;
+        if (_noticeTrickleTimer == null)
+        {
+            _noticeTrickleTimer = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            _noticeTrickleTimer.Tick += (_, _) =>
+            {
+                if (DateTime.UtcNow < _islandMovingUntil) return;
+                _noticeTrickleTimer.Interval = TimeSpan.FromMilliseconds(30);
+                var next = _noticeTrickle[0];
+                if (!next()) _noticeTrickle.Remove(next);
+                if (!_subOpen) LayOutHiddenNotices(); // (that piece laid out now, not in the bell's click)
+                if (_noticeTrickle.Count == 0) _noticeTrickleTimer.Stop();
+            };
+        }
+        if (_noticeTrickleTimer.IsEnabled && step != null && sliding) return;
+        _noticeTrickleTimer.Stop();
+        _noticeTrickleTimer.Interval = TimeSpan.FromMilliseconds(sliding ? Dur(300) + 150 : 30);
+        _noticeTrickleTimer.Start();
     }
 
     /// <summary>The line on top: how many, the quiet switch and the X that clears them all (the ones there when it's clicked).</summary>
@@ -1062,9 +1213,10 @@ public partial class MainWindow
             Child = new TextBlock { Text = "+" + (all.Count - 1), FontSize = 9.5, FontWeight = FontWeights.Bold, Foreground = Brushes.White } };
         Action relay = () => { }; // (a card opened or closed: Lay, once it exists)
         var titles = new List<TextBlock>();
-        // a card, behind the ones already there. Closed, only the front one and the two peeking under it are built;
+        static TextBlock TitleOf(FrameworkElement row) => (TextBlock)((Panel)((Grid)((Border)row).Child).Children[1]).Children[0];
+        // a card, behind the ones already there (or a new message's, in front of them). Closed, only the front one and the two peeking under it are built;
         // the rest come when it opens (a long conversation would make Notificações slow to open)
-        void AddCard(Notice n)
+        void AddCard(Notice n, bool inFront = false)
         {
             if (n == cleared)
             {
@@ -1085,7 +1237,7 @@ public partial class MainWindow
             // back with "Desfazer", the stack open: this card on its own (closed, the stack plays it as one: below)
             if (IsOpen() && _noticeRestoring.Contains(n)) PlayRestored(row, row, n.Accent, Brushes.Transparent);
             // opened, "Maria · 3" heads the cards: each one is just its message (a card with none keeps its title)
-            if (n.Body.Length > 0) titles.Add((TextBlock)((Panel)((Grid)row.Child).Children[1]).Children[0]);
+            if (n.Body.Length > 0) titles.Add(TitleOf(row));
             var card = new Border { Child = row, CornerRadius = new CornerRadius(13), Background = White(0x10) };
             // the holder keeps the card's place in the stack; the card inside is what a swipe moves
             var scale = new ScaleTransform(1, 1);
@@ -1096,8 +1248,8 @@ public partial class MainWindow
             var rowPull = RowPull(row);
             SwipeToClear(card, () => new[] { card }, () => ClearNotices(new List<Notice> { one }, Loc.T("notif.cleared.one"), null, here: true), active: IsOpen,
                 pull: down => rowPull?.Invoke(down) == true);
-            cards.Add((holder, row, scale, move, row.ToolTip, n, setOpen));
-            deck.Children.Insert(0, holder); // (the newest drawn last: in front)
+            cards.Insert(inFront ? 0 : cards.Count, (holder, row, scale, move, row.ToolTip, n, setOpen));
+            deck.Children.Insert(inFront ? deck.Children.Count : 0, holder); // (the newest drawn last: in front)
             holder.SizeChanged += (_, _) => Refit();
         }
         // a card's height: an opened one is taller (its own height, already the one it's growing to, or measured)
@@ -1226,24 +1378,49 @@ public partial class MainWindow
             }
         }
         foreach (var n in shown.Take(_noticeOpenStacks.Contains(key) ? shown.Count : 3)) AddCard(n);
-        // closed, the cards still to come are built a few at a time once the page is up and idle, hidden behind the
+        // closed, the cards still to come are built one at a time once the page is up, hidden behind the
         // third one: opening then only moves them (all built in the click, a long conversation stuttered)
-        void BuildRest()
+        bool BuildRest()
         {
-            for (int k = 0; k < 4 && !IsOpen() && cards.Count < shown.Count; k++)
-            {
-                AddCard(shown[cards.Count]);
-                var (holder, row, s, m, _, _, _) = cards[^1];
-                (holder.Opacity, row.Opacity, holder.IsHitTestVisible) = (0, 0, false);
-                m.Y = 2 * StackPeek;
-                s.ScaleX = s.ScaleY = 1 - 2 * 0.06;
-            }
-            if (!IsOpen() && cards.Count < shown.Count) Dispatcher.BeginInvoke(BuildRest, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            if (IsOpen() || cards.Count >= shown.Count) return false;
+            AddCard(shown[cards.Count]);
+            var (holder, row, s, m, _, _, _) = cards[^1];
+            (holder.Opacity, row.Opacity, holder.IsHitTestVisible) = (0, 0, false);
+            m.Y = 2 * StackPeek;
+            s.ScaleX = s.ScaleY = 1 - 2 * 0.06;
+            return cards.Count < shown.Count;
         }
-        wrap.Loaded += (_, _) => Dispatcher.BeginInvoke(BuildRest, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+        wrap.Loaded += (_, _) => { if (cards.Count < shown.Count) NoticeTrickle(BuildRest); };
+
+        // its messages changed: the new ones get a card in front, the ones gone lose theirs, the others' stay
+        bool Update(List<Notice> now)
+        {
+            var old = cleared == null ? now.Where(all.Contains).ToList() : new();
+            if (now.Count < 2 || old.Count == 0 || !now.TakeLast(old.Count).SequenceEqual(old) || !all.Where(old.Contains).SequenceEqual(old)) return false;
+            (all, shown) = (now, now.Take(NoticeStackMax).ToList());
+            for (int i = cards.Count - 1; i >= 0; i--)
+            {
+                if (shown.Contains(cards[i].n)) continue;
+                deck.Children.Remove(cards[i].card);
+                titles.Remove(TitleOf(cards[i].row));
+                cards.RemoveAt(i);
+            }
+            // (none of those built is left: the first ones go behind each other, as when it was built)
+            int fresh = cards.Count > 0 ? shown.IndexOf(cards[0].n) : 0;
+            (more.Parent as Panel)?.Children.Remove(more); // ("+3" goes to the one in front now)
+            ((TextBlock)more.Child).Text = "+" + (all.Count - 1);
+            for (int i = fresh - 1; i >= 0; i--) AddCard(shown[i], inFront: true);
+            while (cards.Count < Math.Min(IsOpen() ? shown.Count : 3, shown.Count)) AddCard(shown[cards.Count]);
+            if (more.Parent == null) ((Panel)((Grid)((Border)cards[0].row).Child).Children[2]).Children.Insert(0, more);
+            SetEmojiText(lessText, $"{shown[0].Title} · {all.Count}");
+            foreach (var c in cards) ((Border)c.card.Child).Clip = null; // (each is cut for its new place)
+            Lay(IsOpen(), animate: false);
+            if (cards.Count < shown.Count) NoticeTrickle(BuildRest);
+            return true;
+        }
 
         relay = () => Lay(true);
-        _noticeStackClosers.AddOrUpdate(wrap, new NoticeStackCloser(key, () => Lay(false, animate: false))); // (the bell opens the page with it closed)
+        _noticeStackClosers.AddOrUpdate(wrap, new NoticeStackCloser(key, () => Lay(false, animate: false), Update)); // (the bell opens the page with it closed)
         Lay(_noticeOpenStacks.Contains(key), animate: false);
         // back with "Desfazer", the stack closed: it comes back as one, its front card glowing (the ones behind are only edges)
         if (!IsOpen() && all.Any(_noticeRestoring.Contains) && cards[0].card.Child is Border front)

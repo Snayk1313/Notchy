@@ -588,6 +588,7 @@ public partial class MainWindow : Window
             : bigMove ? new QuarticEase { EasingMode = EasingMode.EaseOut }
             : new CubicEase { EasingMode = EasingMode.EaseOut };
         var duration = TimeSpan.FromMilliseconds(Dur(bigMove ? 460 : 340));
+        if (bigMove) _islandMovingUntil = DateTime.UtcNow + duration;
         if (_podEntering)
         {
             // the island is hiding while a bubble moves out of its place: it comes down when that's done
@@ -2559,7 +2560,7 @@ public partial class MainWindow : Window
         System.IO.Directory.CreateDirectory(folder);
         await Task.Delay(2500);
         // the notifications' tests alone (quick): straight to them, without the tour of every tab and setting before
-        bool noticeTests = new[] { "NOTCHY_CHEVRONTEST", "NOTCHY_UNDOHERETEST", "NOTCHY_EMOJIMUSICTEST", "NOTCHY_BELLTEST", "NOTCHY_EMOJIPERFTEST", "NOTCHY_NOTIFCLEARTEST", "NOTCHY_TELEGRAMOPENTEST", "NOTCHY_TELEGRAMTWICETEST", "NOTCHY_BELLPERFTEST", "NOTCHY_STACKOPENTEST" }
+        bool noticeTests = new[] { "NOTCHY_CHEVRONTEST", "NOTCHY_UNDOHERETEST", "NOTCHY_EMOJIMUSICTEST", "NOTCHY_BELLTEST", "NOTCHY_EMOJIPERFTEST", "NOTCHY_NOTIFCLEARTEST", "NOTCHY_TELEGRAMOPENTEST", "NOTCHY_TELEGRAMTWICETEST", "NOTCHY_BELLPERFTEST", "NOTCHY_STACKOPENTEST", "NOTCHY_BELLFRAMESTEST", "NOTCHY_BELLBURSTTEST" }
             .Any(v => Environment.GetEnvironmentVariable(v) == "1");
         string? settingsOnly = null; // (set further down; declared here so the jump below skips no declaration)
         if (noticeTests)
@@ -7957,6 +7958,59 @@ public partial class MainWindow : Window
 
         // How long the bell takes to open Notificações (quick): ~40 notifications, half with emojis; cold, then warm,
         // with coloured emojis and with plain ones
+        // a burst of notifications and the bell clicked very soon after (quick): the long jobs of each opening
+        if (Environment.GetEnvironmentVariable("NOTCHY_BELLBURSTTEST") == "1")
+        {
+            string ulog = System.IO.Path.Combine(folder, "bellburst.txt");
+            _forcedState = IslandState.Expanded;
+            UpdateState();
+            SelectTab(Tab.Home, false);
+            uint id = 1;
+            void Arrive(int person) => _notices.AddLocal(new Notice(id++, person % 6 == 5 ? "Telegram" : "WhatsApp", "", $"Pessoa {person} 🤓", $"🔥 mensagem {id} 🏷️ com um texto comprido que não cabe na linha da ilha", DateTime.Now, null, false));
+            for (int i = 0; i < 60; i++) Arrive(i % 25);
+            await Task.Delay(9000); // (ready)
+            var clock = new System.Diagnostics.Stopwatch();
+            var jobs = new List<(double at, double ms)>();
+            double start = 0;
+            Dispatcher.Hooks.OperationStarted += (_, _) => start = clock.Elapsed.TotalMilliseconds;
+            Dispatcher.Hooks.OperationCompleted += (_, _) =>
+            {
+                double ms = clock.Elapsed.TotalMilliseconds - start;
+                if (clock.IsRunning && ms > 8) jobs.Add((start, ms));
+            };
+            void Mouse1(RoutedEvent what) => _bell.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = what });
+            async Task Case(string name, Func<Task> before)
+            {
+                var results = new List<string>();
+                for (int round = 0; round < 4; round++)
+                {
+                    await before();
+                    jobs.Clear();
+                    clock.Restart();
+                    Mouse1(UIElement.MouseLeftButtonUpEvent);
+                    double click = clock.Elapsed.TotalMilliseconds;
+                    await Task.Delay(1800);
+                    clock.Stop();
+                    results.Add($"clique {click:0}, depois {string.Join(" ", jobs.Where(j => j.at > 0).Select(j => $"{j.ms:0}@{j.at:0}"))}");
+                    if (round == 3) await ShotAsync(folder, $"burst_{id}", 10);
+                    // all of it there, and in the same order as a page built anew
+                    string Shown(NoticesKept k) => string.Join("|", NoticesPageRows(k).SelectMany(r => k.Chats.Where(c => c.Value.parts.Contains(r)).Select(c => c.Key.app + c.Key.title + c.Value.shown.Count + c.Value.shown[0].Id)));
+                    string want = string.Join("|", _notices.History.GroupBy(n => n.App).SelectMany(g => g.GroupBy(n => n.Title)).Select(c => c.First().App + c.Key + c.Count() + c.First().Id));
+                    if (Shown(_noticesKept!) != want) results.Add("PÁGINA DIFERENTE");
+                    CloseSubPage(animate: false);
+                    await Task.Delay(5000); // (ready again)
+                }
+                System.IO.File.AppendAllText(ulog, $"{name}\n    {string.Join("\n    ", results)}\n");
+            }
+            void Burst(int n) { for (int i = 0; i < n; i++) Arrive((int)(id * 7 % 25)); }
+            await Case("8 de uma vez, clique no mesmo instante", () => { Burst(8); return Task.CompletedTask; });
+            await Case("20 de uma vez, clique no mesmo instante", () => { Burst(20); return Task.CompletedTask; });
+            await Case("8 de uma vez, mouse no sino 150 ms, clique", async () => { Burst(8); _bell.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = UIElement.MouseEnterEvent }); await Task.Delay(150); });
+            await Case("8 de uma vez, clique 1,5 s depois", async () => { Burst(8); await Task.Delay(1500); });
+            await Case("sem parar (uma a cada 250 ms por 4 s), clique", async () => { for (int i = 0; i < 16; i++) { Burst(1); await Task.Delay(250); } });
+            Application.Current.Shutdown();
+            return;
+        }
         // a stack of 23 opened with a click (quick): until the screen has it, the first time and again
         if (Environment.GetEnvironmentVariable("NOTCHY_STACKOPENTEST") == "1")
         {
@@ -7986,6 +8040,107 @@ public partial class MainWindow : Window
                 if (round == 1) await ShotAsync(folder, "stack_open", 10);
                 CloseNoticeStacks();
                 await Task.Delay(1200);
+            }
+            Application.Current.Shutdown();
+            return;
+        }
+        // the bell with 60 notifications (quick): the gaps between frames and the long jobs while the page slides in and right after
+        if (Environment.GetEnvironmentVariable("NOTCHY_BELLFRAMESTEST") == "1")
+        {
+            string flog = System.IO.Path.Combine(folder, "bellframes.txt");
+            _forcedState = IslandState.Expanded;
+            UpdateState();
+            SelectTab(Tab.Home, false);
+            var now = DateTime.Now;
+            void Fill(int chats)
+            {
+                _notices.History.Clear();
+                for (uint i = 0; i < 60; i++)
+                    _notices.History.Add(new Notice(i + 1, i % 6 == 5 ? "Telegram" : "WhatsApp", "", $"Pessoa {i % chats} 🤓",
+                        $"🔥 Uma mensagem com emoji número {i} 🏷️ e um texto comprido que não cabe na linha da ilha, para cortar", now.AddMinutes(-i * 3), null, false));
+            }
+            var clock = new System.Diagnostics.Stopwatch();
+            var jobs = new List<(double at, double ms, string what)>();
+            double jobStart = 0, lastFrame = 0;
+            var gaps = new List<(double at, double ms)>();
+            Dispatcher.Hooks.OperationStarted += (_, _) => jobStart = clock.Elapsed.TotalMilliseconds;
+            Dispatcher.Hooks.OperationCompleted += (_, e) =>
+            {
+                double at = clock.Elapsed.TotalMilliseconds;
+                if (clock.IsRunning && at - jobStart > 8) jobs.Add((jobStart, at - jobStart, e.Operation.Priority.ToString()));
+            };
+            CompositionTarget.Rendering += (_, _) =>
+            {
+                double at = clock.Elapsed.TotalMilliseconds;
+                if (clock.IsRunning && at - lastFrame > 12) gaps.Add((lastFrame, at - lastFrame));
+                lastFrame = at;
+            };
+            async Task Open(string name)
+            {
+                jobs.Clear(); gaps.Clear(); lastFrame = 0;
+                clock.Restart();
+                _bell.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = UIElement.MouseLeftButtonUpEvent });
+                double click = clock.Elapsed.TotalMilliseconds;
+                await Task.Delay(1500);
+                clock.Stop();
+                System.IO.File.AppendAllText(flog, $"{name}: clique {click:0} ms; intervalos >12 ms: {string.Join(" ", gaps.Select(g => $"{g.ms:0}@{g.at:0}"))}\n" +
+                    $"    tarefas >8 ms: {string.Join(" ", jobs.Select(j => $"{j.ms:0}@{j.at:0}[{j.what}]"))}\n");
+            }
+            async Task Shut() { CloseSubPage(animate: false); await Task.Delay(900); }
+            foreach (int chats in new[] { 40, 4 })
+            {
+                Fill(chats);
+                _noticesKept = null;
+                await Task.Delay(1500);
+                await Open($"{chats} conversas, 1ª vez");
+                await ShotAsync(folder, $"bell_{chats}", 10);
+                int rows = _noticesKept!.Chats.Count;
+                System.IO.File.AppendAllText(flog, $"    conversas na página {rows} (esperado {_notices.History.GroupBy(n => (n.App, n.Title)).Count()})\n");
+                await Shut();
+                await Open("    2ª vez");
+                await Shut();
+                for (uint k = 0; k < 8; k++)
+                    _notices.AddLocal(new Notice(900 + k, "WhatsApp", "", $"Pessoa {k % chats} 🤓", $"chegou 🔥 {k}", DateTime.Now, null, false));
+                await Task.Delay(1500);
+                await Open("    depois de 8 novas");
+                await Shut();
+                _noticesKept = null;
+                _subPage.Children.Clear();
+                _notices.AddLocal(new Notice(990, "WhatsApp", "", "Pessoa 0 🤓", "mais uma 🔥", DateTime.Now, null, false));
+                clock.Restart(); jobs.Clear();
+                await Task.Delay(8000); // (the page gets ready on its own)
+                System.IO.File.AppendAllText(flog, $"    preparando, largura {_subPage.ActualWidth:0}, tarefas >8 ms: {string.Join(" ", jobs.Select(j => $"{j.ms:0}"))}\n");
+                await Open("    preparada antes do clique");
+                await ShotAsync(folder, $"bell_{chats}_pronta", 10);
+                System.IO.File.AppendAllText(flog, $"    conversas na página {_noticesKept!.Chats.Count} (esperado {_notices.History.GroupBy(n => (n.App, n.Title)).Count()})\n");
+                await Shut();
+                // one message at a time, the page closed: what changes put in, then laid out (the two apps and the conversations taking turns on top)
+                var each = new List<string>();
+                for (uint k = 0; k < 10; k++)
+                {
+                    _notices.AddLocal(new Notice(2000 + k, k % 5 == 4 ? "Telegram" : "WhatsApp", "", $"Pessoa {(k % 5 == 4 ? 1 : k * 3 % chats)} 🤓", $"uma por vez 🔥 {k}", DateTime.Now, null, false));
+                    _noticePrepareTimer!.Stop(); _noticeTrickle.Clear();
+                    var one = System.Diagnostics.Stopwatch.StartNew();
+                    PatchNoticesPage(_noticesKept!);
+                    double patch = one.Elapsed.TotalMilliseconds;
+                    LayOutHiddenNotices();
+                    each.Add($"{patch:0.0}+{one.Elapsed.TotalMilliseconds - patch:0.0}");
+                    await Task.Delay(400);
+                }
+                System.IO.File.AppendAllText(flog, $"    uma mensagem (atualizar+posicionar ms): {string.Join("  ", each)}\n");
+                await Task.Delay(4000);
+                for (uint k = 0; k < 3; k++)
+                {
+                    _notices.AddLocal(new Notice(2100 + k, "WhatsApp", "", $"Pessoa {(k + 1) % chats} 🤓", $"clique logo depois 🔥 {k}", DateTime.Now, null, false));
+                    await Open("    clique logo depois de 1 nova");
+                    if (k == 2) await ShotAsync(folder, $"cmp_{chats}_atualizada", 10);
+                    await Shut();
+                    await Task.Delay(1000);
+                }
+                _noticesKept = null;
+                await Open("    (página nova, para comparar)");
+                await ShotAsync(folder, $"cmp_{chats}_nova", 10);
+                await Shut();
             }
             Application.Current.Shutdown();
             return;
@@ -8087,6 +8242,9 @@ public partial class MainWindow : Window
             }
             Notice New(string app, string chat, string body, int secondsAgo = 0) => new(id++, app, "", chat, body, DateTime.Now.AddSeconds(-secondsAgo), null, false);
             await Step("mensagem nova numa pilha", () => _notices.AddLocal(New("Telegram", "NERD OFERTAS 🤓", "🔥 Mais uma oferta 🏷️")));
+            await Step("três novas na mesma pilha", () => { for (int i = 0; i < 3; i++) _notices.AddLocal(New("Telegram", "NERD OFERTAS 🤓", $"oferta {i} 🏷️")); });
+            await Step("a da frente da pilha apagada", () => _notices.Remove(new[] { LiveNotices("Telegram").First(n => n.Title == "NERD OFERTAS 🤓") }));
+            await Step("uma do meio da pilha apagada", () => _notices.Remove(new[] { LiveNotices("Telegram").Where(n => n.Title == "NERD OFERTAS 🤓").ElementAt(1) }));
             await Step("conversa nova", () => _notices.AddLocal(New("WhatsApp", "Pessoa Nova", "oi, tudo bem?", 45)));
             await Step("app novo", () => _notices.AddLocal(New("Discord", "#geral", "alguém aí?")));
             await Step("linha sozinha vira pilha", () => _notices.AddLocal(New("WhatsApp", "Pessoa Nova", "me responde")));
@@ -8156,6 +8314,13 @@ public partial class MainWindow : Window
                 ClearNotices(LiveNotices(null), Loc.T("notif.cleared.all"), null);
                 await Task.Delay(300);
                 UndoNoticeClear();
+            });
+            await Open("mensagem nova numa pilha aberta", async () =>
+            {
+                var wrap = (StackPanel)_noticesKept!.Chats[("Telegram", "NERD OFERTAS 🤓")].parts[0];
+                Click(wrap.Children[1], UIElement.PreviewMouseLeftButtonUpEvent);
+                await Task.Delay(600);
+                _notices.AddLocal(New("Telegram", "NERD OFERTAS 🤓", "chegou com a pilha aberta 🔥"));
             });
             var keys = _notices.History.Select(n => n.App + "\n" + n.Title).Distinct().ToList();
             await Row("pilhas abertas", NoticesPage, () => keys.ForEach(k => _noticeOpenStacks.Add(k)));
