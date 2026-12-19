@@ -645,7 +645,7 @@ public partial class MainWindow
         await ShotAsync(folder, "na2_grande", 200, w.TestRoot);
         // the light viewer: find goes to the line, the picked line is what Ctrl+C copies, nothing to replace
         var ed = w.TestEditor!;
-        Check("arquivo grande no visualizador leve", ed.Child is ListBox, ed.Child?.GetType().Name ?? "nada");
+        Check("arquivo grande no visualizador leve", ed.TestBox is ListBox, ed.TestBox.GetType().Name);
         bool found = ed.FindNext("comprida");
         Check("buscar no arquivo grande", found && ed.SelectedText.Contains("comprida"), ed.SelectedText);
         Check("nada a substituir no arquivo grande", !ed.ReplaceNext("comprida", "x") && ed.ReplaceAll("comprida", "x") == 0);
@@ -813,6 +813,8 @@ public partial class MainWindow
         await Task.Delay(400);
         Check("e só depois volta ao normal", w.TestSidePanel.Background is SolidColorBrush { Color.A: 0 } && w.TestSidePanel.Opacity < 0.01);
 
+        w.SetScale(1, animate: false); // (whatever the one chosen in the settings)
+        await Task.Delay(200);
         // window scale: Ctrl+Shift+= twice → 130%, the whole grid drawn bigger
         var s0 = w.TestScaleState;
         w.TestScale(1); w.TestScale(1);

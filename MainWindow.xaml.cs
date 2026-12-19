@@ -2724,6 +2724,12 @@ public partial class MainWindow : Window
             Application.Current.Shutdown();
             return;
         }
+        if (Environment.GetEnvironmentVariable("NOTCHY_NOTESMEMORYTEST") == "1")
+        {
+            await NotesMemoryTestAsync(folder);
+            Application.Current.Shutdown();
+            return;
+        }
         if (Environment.GetEnvironmentVariable("NOTCHY_NOTESFRAMESTEST") == "1")
         {
             await NotesFirstFramesTestAsync(folder);

@@ -439,6 +439,7 @@ public sealed partial class NotesWindow : Window
     public void OpenFile(string? path, bool keepCreated = false)
     {
         LeaveFile();
+        _memory.Keep(_file?.Path, _editor);
         DropEmptyCreated(keepCreated ? path : null);
         if (path != null && !File.Exists(path))
         {
@@ -470,20 +471,21 @@ public sealed partial class NotesWindow : Window
 
         // a big text (a log...): the light viewer, a text box lays out every line before showing it (6 MB held the app 6 s)
         bool huge = file.Text.Length > NoteFile.MaxEditBytes;
-        var ed = huge ? NoteEditor.Viewer(file.Text, Accent, 14) : new NoteEditor(file.IsMarkdown, Accent, 14) { ReadOnly = file.ReadOnly, Wrap = _wrap, Folder = Path.GetDirectoryName(Path.GetFullPath(file.Path))! };
-        NotePeek.Drop(_grid);
-        ed.PictureOpened += (from, shown, picture) => NotePeek.Open(_grid, from, shown, picture, 12);
-        ed.PictureInPlain += () => OfferMd(() => _editor?.PastePicture());
-        ed.PictureFailed += () => { ShowBar(Loc.T("notes.image.failed")); _barTimer.Start(); };
-        ed.LayoutTransform = new ScaleTransform(_zoom, _zoom);
-        ed.Text = file.Text;
-        HideBar();
         // what was typed here and not saved last time comes back
-        if (NoteDrafts.Read(file.Path) is { } draft)
+        string? draft = NoteDrafts.Read(file.Path);
+        string text = draft != null && !file.ReadOnly ? draft : file.Text;
+        var back = huge ? null : _memory.Take(file.Path, file.IsMarkdown, text);
+        var ed = back ?? NewEditor(file, huge);
+        ed.ReadOnly = file.ReadOnly;
+        ed.Wrap = _wrap;
+        NotePeek.Drop(_grid);
+        ed.LayoutTransform = new ScaleTransform(_zoom, _zoom);
+        if (back == null) ed.Text = text;
+        HideBar();
+        if (draft != null)
         {
             if (draft != file.Text && !file.ReadOnly)
             {
-                ed.Text = draft;
                 _dirty = true;
                 ShowBar(Loc.T("notes.draft"), (Loc.T("notes.discard"), DiscardDraft));
             }
@@ -493,18 +495,7 @@ public sealed partial class NotesWindow : Window
         _aside = null;
         if (problem != null) ShowBar(problem);
         else if (file.ReadOnly) ShowBar(Loc.T("notes.ro"));
-        ed.Changed += () =>
-        {
-            KeyLag();
-            _dirty = true;
-            if (IsNote) { _saveTimer.Stop(); _saveTimer.Start(); }
-            _countTimer.Stop();
-            _countTimer.Start();
-            UpdateStatus();
-        };
         _editor = ed;
-        ed.CaretMoved += ShowCaret;
-        ed.Changed += ShowFormats; // (a format applied keeps the caret where it was)
         _host.Child = ed;
         _host.Margin = new Thickness(file.IsMarkdown ? -6 : -2, 0, 0, 0); // (each editor's own inner gap: the text lines up with the title)
         _title.Text = TitleOf(file);
@@ -521,6 +512,29 @@ public sealed partial class NotesWindow : Window
         UpdateCounts();
         RenderList();
         Dispatcher.InvokeAsync(() => { if (IsActive && !_search.IsKeyboardFocused) ed.Focus(); }, DispatcherPriority.Input);
+    }
+
+    private readonly NoteMemory _memory = new();
+
+    private NoteEditor NewEditor(NoteFile file, bool huge)
+    {
+        var ed = huge ? NoteEditor.Viewer(file.Text, Accent, 14) : new NoteEditor(file.IsMarkdown, Accent, 14) { Folder = Path.GetDirectoryName(Path.GetFullPath(file.Path))! };
+        ed.PictureOpened += (from, shown, picture) => NotePeek.Open(_grid, from, shown, picture, 12);
+        ed.PictureInPlain += () => OfferMd(() => _editor?.PastePicture());
+        ed.PictureFailed += () => { ShowBar(Loc.T("notes.image.failed")); _barTimer.Start(); };
+        ed.Changed += () =>
+        {
+            if (ed != _editor) return; // (one put away, finishing something)
+            KeyLag();
+            _dirty = true;
+            if (IsNote) { _saveTimer.Stop(); _saveTimer.Start(); }
+            _countTimer.Stop();
+            _countTimer.Start();
+            UpdateStatus();
+            ShowFormats(); // (a format applied keeps the caret where it was)
+        };
+        ed.CaretMoved += () => { if (ed == _editor) ShowCaret(); };
+        return ed;
     }
 
     private static NoteFile NewEmpty() => NoteFile.Empty(NotesStore.FreeName(NotesStore.Folder, Loc.T("notes.new"), ".md"));

@@ -50,6 +50,8 @@ public sealed partial class NoteEditor : Border
     private bool _building;
 
     public bool Markdown => _rich != null;
+    /// <summary>Worth keeping to go back to (<see cref="NoteMemory"/>): not the viewer of a big text.</summary>
+    public bool CanReturn => _view == null;
     public double BaseSize { get; }
 
     /// <summary>The text changed (typed, a box ticked, a format applied); not raised while <see cref="Text"/> is set.</summary>

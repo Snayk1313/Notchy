@@ -232,6 +232,7 @@ public partial class MainWindow
     private void OpenNote(string? path, bool keepCreated = false)
     {
         LeaveNote();
+        _noteMemory.Keep(_noteFile?.Path, _noteEditor);
         DropEmptyCreated(except: keepCreated ? path : null);
         if (path == null)
         {
@@ -252,14 +253,29 @@ public partial class MainWindow
         foreach (var part in _noteParts) NotesMotion.Enter(part, dir, 14);
         _noteFile = file;
         _noteDirty = _noteFailed = false;
-        var ed = new NoteEditor(file.IsMarkdown, NotesColor, 12.5) { IsEnabled = !file.ReadOnly, SmallPictures = true, Folder = Path.GetDirectoryName(file.Path)! };
         NotePeek.Drop(_notesTab);
+        var ed = _noteMemory.Take(file.Path, file.IsMarkdown, file.Text) ?? NewNoteEditor(file);
+        ed.IsEnabled = !file.ReadOnly;
+        _noteEditor = ed;
+        _noteHost.Child = ed;
+        _noteTitle.Text = file.Title;
+        UpdateNoteMeta();
+        UpdateNoteStatus();
+        RenderNotesList();
+    }
+
+    private readonly NoteMemory _noteMemory = new();
+
+    private NoteEditor NewNoteEditor(NoteFile file)
+    {
+        var ed = new NoteEditor(file.IsMarkdown, NotesColor, 12.5) { SmallPictures = true, Folder = Path.GetDirectoryName(file.Path)! };
         ed.PictureOpened += (from, shown, picture) => NotePeek.Open(_notesTab, from, shown, picture, 14);
         ed.PictureInPlain += () => _noteStatus.Text = Loc.T("notes.image.plain");
         ed.PictureFailed += () => _noteStatus.Text = Loc.T("notes.image.failed");
         ed.Text = file.Text;
         ed.Changed += () =>
         {
+            if (ed != _noteEditor) return; // (one put away, finishing something)
             _noteDirty = true;
             _noteSaveTimer.Stop();
             _noteSaveTimer.Start();
@@ -273,12 +289,7 @@ public partial class MainWindow
             if (!ed.IsKeyboardFocusWithin) ed.Focus();
         };
         ed.IsKeyboardFocusWithinChanged += (_, e) => { if (!(bool)e.NewValue) FlushNote(); };
-        _noteEditor = ed;
-        _noteHost.Child = ed;
-        _noteTitle.Text = file.Title;
-        UpdateNoteMeta();
-        UpdateNoteStatus();
-        RenderNotesList();
+        return ed;
     }
 
     /// <summary>Writes the open note now if it changed (the timer does it a moment after typing stops).</summary>
