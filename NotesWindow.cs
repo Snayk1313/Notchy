@@ -59,7 +59,10 @@ public sealed partial class NotesWindow : Window
     private System.Windows.Controls.Primitives.Popup? _scalePop;
     public static readonly double[] Scales = { 0.9, 1, 1.15, 1.3, 1.5 };
     private readonly TextBlock _pinText;
-    private readonly DispatcherTimer _saveTimer = new() { Interval = TimeSpan.FromMilliseconds(700) };
+    private readonly DispatcherTimer _saveTimer = new() { Interval = SaveWait };
+    private static readonly TimeSpan SaveWait = TimeSpan.FromMilliseconds(700);
+    /// <summary>The note the text of the last one had to be kept in, to be told in the next.</summary>
+    private string? _aside;
     private readonly DispatcherTimer _barTimer = new() { Interval = TimeSpan.FromSeconds(8) };
     private readonly DispatcherTimer _countTimer = new() { Interval = TimeSpan.FromMilliseconds(400) };
 
@@ -474,7 +477,7 @@ public sealed partial class NotesWindow : Window
         ed.Text = file.Text;
         HideBar();
         // what was typed here and not saved last time comes back
-        if (!InFolder(file.Path) && NoteDrafts.Read(file.Path) is { } draft)
+        if (NoteDrafts.Read(file.Path) is { } draft)
         {
             if (draft != file.Text && !file.ReadOnly)
             {
@@ -484,6 +487,8 @@ public sealed partial class NotesWindow : Window
             }
             else NoteDrafts.Delete(file.Path);
         }
+        if (_aside != null) problem ??= Loc.F("notes.aside", _aside);
+        _aside = null;
         if (problem != null) ShowBar(problem);
         else if (file.ReadOnly) ShowBar(Loc.T("notes.ro"));
         ed.Changed += () =>
@@ -521,7 +526,16 @@ public sealed partial class NotesWindow : Window
     /// <summary>Going to another file (or closing): a note is written now, a file from elsewhere keeps what wasn't saved as a draft.</summary>
     private void LeaveFile()
     {
-        if (IsNote) { Flush(); return; }
+        if (IsNote)
+        {
+            Flush();
+            _saveTimer.Stop();
+            // changed outside and not answered, or the file is stuck: what's written here goes to a note of its own
+            if (_dirty && _file is { ReadOnly: false } && _editor != null)
+                try { _aside = _file.SaveAside(_editor.Text).Title; _dirty = false; }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { App.Log(ex); NoteDrafts.Write(_file.Path, _editor.Text); }
+            return;
+        }
         _saveTimer.Stop();
         if (_dirty && _file != null && _editor != null) NoteDrafts.Write(_file.Path, _editor.Text);
         _dirty = false;
@@ -542,17 +556,27 @@ public sealed partial class NotesWindow : Window
     {
         if (!_dirty || _file == null || _editor == null || _file.ReadOnly) return;
         bool isNew = !File.Exists(_file.Path);
+        _saveTimer.Interval = SaveWait;
         try
         {
-            _file.Save(_editor.Text);
+            string text = _editor.Text;
+            if (_file.Overtaken(text))
+            {
+                _failed = true;
+                AskChanged();
+                UpdateStatus();
+                return;
+            }
+            _file.Save(text);
             _dirty = _failed = false;
-            if (!IsNote) NoteDrafts.Delete(_file.Path);
+            NoteDrafts.Delete(_file.Path);
             HideBar();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            App.Log(ex);
+            if (!_failed) App.Log(ex);
             _failed = true;
+            if (IsNote) { _saveTimer.Interval = TimeSpan.FromSeconds(3); _saveTimer.Start(); } // (again by itself, without waiting for the next key)
         }
         UpdateStatus();
         if (isNew && !_failed) RenderList();
@@ -740,9 +764,15 @@ public sealed partial class NotesWindow : Window
     {
         if (_file == null || !File.Exists(_file.Path) || !_file.ChangedOnDisk()) { RenderList(); return; }
         if (!_dirty) { OpenFile(_file.Path, keepCreated: true); return; }
+        AskChanged();
+    }
+
+    private void AskChanged()
+    {
+        if (_bar.IsVisible && _bar.Tag is not "closing" && _barText.Text == Loc.T("notes.changed")) return; // (already asking)
         ShowBar(Loc.T("notes.changed"),
             (Loc.T("notes.reload"), () => { _dirty = false; NoteDrafts.Delete(_file!.Path); OpenFile(_file.Path, keepCreated: true); }),
-            (Loc.T("notes.keep"), () => { _file?.AcceptDiskStamp(); HideBar(); }));
+            (Loc.T("notes.keep"), () => { _file?.AcceptDiskStamp(); _failed = false; HideBar(); Flush(); UpdateStatus(); }));
     }
 
     private void DiscardDraft()

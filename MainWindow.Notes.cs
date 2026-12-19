@@ -279,7 +279,7 @@ public partial class MainWindow
     /// <summary>Opens a note in the card; null = the first pinned one, else the newest, else a new empty one (made on the first letter).</summary>
     private void OpenNote(string? path, bool keepCreated = false)
     {
-        FlushNote();
+        LeaveNote();
         DropEmptyCreated(except: keepCreated ? path : null);
         if (path == null)
         {
@@ -334,19 +334,42 @@ public partial class MainWindow
     {
         _noteSaveTimer.Stop();
         if (!_noteDirty || _noteFile == null || _noteEditor == null) return;
-        bool isNew = !File.Exists(_noteFile.Path);
+        bool isNew = !File.Exists(_noteFile.Path), aside = false;
+        _noteSaveTimer.Interval = TimeSpan.FromMilliseconds(700);
         try
         {
-            _noteFile.Save(_noteEditor.Text);
+            string text = _noteEditor.Text;
+            // another program wrote in it meanwhile: both texts stay, and you go on in yours (the window asks instead)
+            if (aside = _noteFile.Overtaken(text)) KeepAside(text);
+            else _noteFile.Save(text);
             _noteDirty = _noteFailed = false;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            App.Log(ex);
-            _noteFailed = true; // (kept "dirty": the next pause tries again)
+            if (!_noteFailed) App.Log(ex);
+            _noteFailed = true; // (kept "dirty": tried again by itself)
+            _noteSaveTimer.Interval = TimeSpan.FromSeconds(3);
+            _noteSaveTimer.Start();
         }
         UpdateNoteStatus();
-        if (isNew && !_noteFailed) RenderNotesList();
+        if (aside && !_noteFailed) _noteStatus.Text = Loc.T("notes.aside.short");
+        if ((isNew || aside) && !_noteFailed) RenderNotesList();
+    }
+
+    private void KeepAside(string text)
+    {
+        _noteFile = _noteFile!.SaveAside(text);
+        _noteTitle.Text = _noteFile.Title;
+    }
+
+    /// <summary>Going to another note or quitting: one that can't be written even now is kept in a note of its own, or as a draft.</summary>
+    internal void LeaveNote()
+    {
+        FlushNote();
+        _noteSaveTimer.Stop();
+        if (!_noteDirty || _noteFile == null || _noteEditor == null) return;
+        try { KeepAside(_noteEditor.Text); _noteDirty = _noteFailed = false; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { App.Log(ex); NoteDrafts.Write(_noteFile.Path, _noteEditor.Text); }
     }
 
     private void NewNote()

@@ -111,6 +111,20 @@ public sealed class NoteFile
         catch (UnauthorizedAccessException) { return false; }
     }
 
+    /// <summary>Someone else wrote another text in the file: saving <paramref name="mine"/> would lose it. (Only its date touched, as syncing does, isn't that.) Throws if it can't be read.</summary>
+    public bool Overtaken(string mine)
+    {
+        if (!ChangedOnDisk()) return false;
+        string now = Load(Path).Text;
+        if (now != Text && now != mine) return true;
+        AcceptDiskStamp();
+        return false;
+    }
+
+    /// <summary>The text kept in a note of its own beside this one, "Título (minha versão)": that's the one returned.</summary>
+    public NoteFile SaveAside(string text) =>
+        SaveAs(NotesStore.FreeName(System.IO.Path.GetDirectoryName(Path)!, Title.Replace($" ({Loc.T("notes.mine")})", "") + $" ({Loc.T("notes.mine")})", System.IO.Path.GetExtension(Path)), text);
+
     /// <summary>"Manter o meu": the change made outside is known, it's no longer reported (the next save writes over it).</summary>
     public void AcceptDiskStamp()
     {
@@ -140,8 +154,17 @@ public sealed class NoteFile
             fs.Write(body);
             fs.Flush(true);
         }
-        if (File.Exists(Path)) File.Replace(tmp, Path, null, ignoreMetadataErrors: true);
-        else File.Move(tmp, Path);
+        // an antivirus, the search or the cloud may hold the file for an instant: a few tries (a quarter of a second at most) before giving up
+        for (int tries = 0; ; tries++)
+        {
+            try
+            {
+                if (File.Exists(Path)) File.Replace(tmp, Path, null, ignoreMetadataErrors: true);
+                else File.Move(tmp, Path);
+                break;
+            }
+            catch (Exception ex) when (tries < 5 && ex is IOException or UnauthorizedAccessException) { System.Threading.Thread.Sleep(50); }
+        }
         Encoding = enc;
         Text = text;
         var info = new FileInfo(Path);

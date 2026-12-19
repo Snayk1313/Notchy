@@ -2703,6 +2703,12 @@ public partial class MainWindow : Window
             Application.Current.Shutdown();
             return;
         }
+        if (Environment.GetEnvironmentVariable("NOTCHY_NOTESSAFETEST") == "1")
+        {
+            await NotesSafeTestAsync(folder);
+            Application.Current.Shutdown();
+            return;
+        }
         if (Environment.GetEnvironmentVariable("NOTCHY_NOTESCFGTEST") == "1")
         {
             await NotesSettingsTestAsync(folder);
