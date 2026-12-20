@@ -39,11 +39,7 @@ public sealed partial class NotesWindow
     private Border ClaudeButton()
     {
         var b = Btn("", "✦ Claude", Loc.T("notes.ai.tip") + " (Ctrl+J)", ShowClaudeMenu);
-        b.Tag = true; // (its own hover)
         foreach (var t in ((Panel)b.Child).Children.OfType<TextBlock>()) { t.Foreground = Orange; t.FontWeight = FontWeights.SemiBold; }
-        var tint = Frozen(Color.FromArgb(0x2E, ClaudeOrange.R, ClaudeOrange.G, ClaudeOrange.B));
-        b.MouseEnter += (_, _) => Paint(b, tint);
-        b.MouseLeave += (_, _) => Paint(b, Clear);
         b.Margin = new Thickness(0, 0, 6, 0);
         return b;
     }

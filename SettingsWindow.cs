@@ -114,6 +114,8 @@ public sealed partial class SettingsWindow : Window
             UseAeroCaptionButtons = false
         });
 
+        SourceInitialized += (_, _) => Native.FitMaximized(new System.Windows.Interop.WindowInteropHelper(this).Handle);
+
         var root = new Grid { Background = new SolidColorBrush(Bg) };
         root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(228) });
         root.ColumnDefinitions.Add(new ColumnDefinition());

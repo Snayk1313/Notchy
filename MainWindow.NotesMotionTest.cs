@@ -345,6 +345,40 @@ public partial class NotesWindow
             await Task.Delay(350);
             Check($"8 {name}: sai o mouse, apaga", glow.Opacity < 0.01);
         }
+        // the tool bar: the buttons that show, left to right
+        OpenFile(P("Nota 5"));
+        await Task.Delay(400);
+        var tglow = (Border)((Grid)_tools.Child).Children[0];
+        var tools = _format.Children.OfType<Border>().Where(b => !IsLine(b)).Concat(new[] { _claudeBtn!, _toolRow.Children.OfType<Border>().ElementAt(2), _pinBtn, _deleteBtn }).ToList();
+        double Tx(FrameworkElement b) => b.TranslatePoint(new Point(), (Grid)_tools.Child).X;
+        bool On(FrameworkElement b) => tglow.Opacity > 0.99 && Near(((TranslateTransform)tglow.RenderTransform).X, Tx(b)) && Near(tglow.ActualWidth, b.ActualWidth) && Near(((TranslateTransform)tglow.RenderTransform).Y, b.TranslatePoint(new Point(), (Grid)_tools.Child).Y);
+        MHover(tools[0], true);
+        await Task.Delay(200);
+        MHover(tools[3], true);
+        await shot("m8c_texto", 80);
+        await Task.Delay(400);
+        Check("8 barra de texto: vai de um ao outro", On(tools[3]));
+        foreach (var b in tools) { MHover(b, true); await Task.Delay(380); Check($"8 barra de texto: {b.GetValue(TipProperty)}", On(b), $"{((TranslateTransform)tglow.RenderTransform).X:0.0} de {Tx(b):0.0}, largura {tglow.ActualWidth:0.0} de {b.ActualWidth:0.0}"); }
+        for (int i = 0; i < 60; i++) { if (i % 9 == 8) MHover(_toolRow, false); else MHover(tools[rnd.Next(tools.Count)], true); await Task.Delay(rnd.Next(0, 35)); }
+        MHover(tools[1], true);
+        await Task.Delay(500);
+        Check("8 barra de texto: passando rápido 60 vezes, para no certo", On(tools[1]));
+        bool pinnedWas = IsPinned(_file!.Path);
+        MHover(_pinBtn, true);
+        await Task.Delay(350);
+        if (!pinnedWas) { TogglePin(); await Task.Delay(1000); }
+        Check("8 fixada com o mouse em cima: os dois fundos se somam", On(_pinBtn) && Back().A > 0 && ((SolidColorBrush)tglow.Background).Color.A > 0, $"{tglow.ActualWidth:0.0} de {_pinBtn.ActualWidth:0.0}");
+        await shot("m8d_fixada_mouse", 0);
+        MHover(_toolRow, false);
+        await shot("m8e_fixada_sem", 400);
+        MHover(_pinBtn, true);
+        for (int i = 0; i < 11; i++) { TogglePin(); await Task.Delay(rnd.Next(0, 70)); }
+        await Task.Delay(700);
+        Check("8 fixar e soltar 11 vezes com o mouse em cima: o fundo acompanha", On(_pinBtn), $"{tglow.ActualWidth:0.0} de {_pinBtn.ActualWidth:0.0}");
+        if (IsPinned(_file!.Path) != pinnedWas) TogglePin();
+        MHover(_toolRow, false);
+        await Task.Delay(1000);
+        Check("8 barra de texto: sai o mouse, apaga", tglow.Opacity < 0.01);
         MHover(_caps.Children[1], true);
         await Task.Delay(200);
         MHover(_caps.Children[3], true);
@@ -379,7 +413,7 @@ public partial class NotesWindow
                     case 6: AskClaude("x"); break;
                     case 7: CloseClaude(); break;
                     case 8: OpenFile(P("Nota " + new[] { 0, 1, 3, 4, 5, 11 }[rnd.Next(6)])); break;
-                    case 9: MHover(_caps.Children[rnd.Next(4)], true); break;
+                    case 9: MHover(_caps.Children[rnd.Next(4)], true); MHover(tools[rnd.Next(tools.Count)], true); break;
                     default: SetSideAway(!_sideAway); break;
                 }
                 double did = clock.Elapsed.TotalMilliseconds;
@@ -391,7 +425,7 @@ public partial class NotesWindow
         TestRunner = null;
         if (_sideAway) SetSideAway(false);
         if (_tagPop != null) _tagPop.IsOpen = false;
-        CloseClaude(); CloseFind(); MHover(_caps, false);
+        CloseClaude(); CloseFind(); MHover(_caps, false); MHover(_toolRow, false);
         if (NoteTags.All.Count > 0 && NoteTags.All[0].Folded) FoldTag(NoteTags.All[0]);
         await Task.Delay(1500);
         Check("150 ações misturadas: tudo volta ao lugar", ListWrong() == "" && !_findBar.IsVisible && !_card.IsVisible && Menus == baseMenus && PinStill(IsPinned(_file!.Path)), $"{ListWrong()} menus {Menus - baseMenus}, fixar {Back()}");

@@ -83,22 +83,25 @@ internal static class NotesMotion
 
     /// <summary>
     /// One soft background for a row of buttons, gliding to the one under the mouse (as the island's tabs do) and fading out when
-    /// the mouse leaves them. <paramref name="max"/>: its size at most, centred on the button.
+    /// the mouse leaves them. <paramref name="row"/> holds the buttons, at any depth. <paramref name="max"/>: its size at most, centred on the button.
     /// </summary>
-    public static Grid Glide(Panel buttons, Size max, double radius, Func<FrameworkElement, Color> color)
+    public static Grid Glide(Panel row, IEnumerable<FrameworkElement> buttons, Size max, double radius, Func<FrameworkElement, Color> color)
     {
         var t = new TranslateTransform();
         var ink = new SolidColorBrush();
         var glow = new Border { CornerRadius = new CornerRadius(radius), Background = ink, Opacity = 0, RenderTransform = t, IsHitTestVisible = false, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
         var span = TimeSpan.FromMilliseconds(260);
         var back = new BackEase { Amplitude = 0.3, EasingMode = EasingMode.EaseOut };
-        foreach (FrameworkElement b in buttons.Children)
+        var host = new Grid { Children = { glow, row } };
+        FrameworkElement? on = null;
+        foreach (var b in buttons)
+        {
             b.MouseEnter += (_, _) =>
             {
                 if (b.ActualWidth <= 0) return;
-                var p = b.TranslatePoint(new Point(), buttons);
-                double w = Math.Min(max.Width, b.ActualWidth), h = Math.Min(max.Height, b.ActualHeight), x = p.X + (b.ActualWidth - w) / 2;
-                t.Y = p.Y + (b.ActualHeight - h) / 2;
+                on = b;
+                var (x, y, w, h) = At(b);
+                t.Y = y;
                 glow.Height = h;
                 if (glow.Opacity < 0.05)
                 {
@@ -118,8 +121,25 @@ internal static class NotesMotion
                 }
                 glow.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(110)));
             };
-        buttons.MouseLeave += (_, _) => glow.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(160)));
-        return new Grid { Children = { glow, buttons } };
+            // (its word changed under the mouse: the background goes along)
+            b.SizeChanged += (_, _) =>
+            {
+                if (on != b || b.ActualWidth <= 0) return;
+                var (x, _, w, _) = At(b);
+                t.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(x, Quick) { EasingFunction = Ease });
+                glow.BeginAnimation(FrameworkElement.WidthProperty, new DoubleAnimation(w, Quick) { EasingFunction = Ease });
+            };
+        }
+        // (a moment's wait: the gap between two buttons isn't leaving)
+        row.MouseLeave += (_, _) => { on = null; glow.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(160)) { BeginTime = TimeSpan.FromMilliseconds(60) }); };
+        return host;
+
+        (double X, double Y, double W, double H) At(FrameworkElement b)
+        {
+            var mid = b.TranslatePoint(new Point(b.ActualWidth / 2, b.ActualHeight / 2), host); // (its middle: the same while it's pressed, smaller)
+            double w = Math.Min(max.Width, b.ActualWidth), h = Math.Min(max.Height, b.ActualHeight);
+            return (mid.X - w / 2, mid.Y - h / 2, w, h);
+        }
     }
 
     /// <summary>The list's rows (Tag = their file) where they are now, and the highlight's place and height.</summary>

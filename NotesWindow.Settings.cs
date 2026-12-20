@@ -44,7 +44,7 @@ public sealed partial class NotesWindow
 
     private void SetupSettings(Grid page)
     {
-        var close = Btn("\uE8BB", null, Loc.T("notes.settings.close") + " (Esc)", () => ShowSettings(false));
+        var close = Btn("\uE8BB", null, Loc.T("notes.settings.close") + " (Esc)", () => ShowSettings(false), hover: true);
         DockPanel.SetDock(close, Dock.Right);
         var head = new DockPanel
         {

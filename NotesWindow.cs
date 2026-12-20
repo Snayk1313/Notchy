@@ -129,11 +129,10 @@ public sealed partial class NotesWindow : Window
         {
             _hwnd = new WindowInteropHelper(this).Handle;
             NotesIcon.Apply(this, _hwnd);
+            Native.FitMaximized(_hwnd);
             UseGlass(_hwnd);
             HwndSource.FromHwnd(_hwnd)?.AddHook((IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled) =>
             {
-                // maximized: the monitor's work area, not all of it (a window without a frame would cover the taskbar)
-                if (msg == 0x0024 /* WM_GETMINMAXINFO */) FitMaximized(h, l);
                 // the window moved (also pulled by the left/top edge): WPF draws the see-through content window at the screen
                 // position it last heard of, so tell it (it doesn't hear of its parent moving)
                 if (msg == 0x0003 /* WM_MOVE */ && _content != null)
@@ -172,7 +171,7 @@ public sealed partial class NotesWindow : Window
         var min = Caption("", () => WindowState = WindowState.Minimized);
         _gear = GearButton();
         _caps = new StackPanel { Orientation = Orientation.Horizontal, Children = { _gear, min, max, close } };
-        var caps = NotesMotion.Glide(_caps, new Size(36, 28), 9, b => b == close ? Color.FromRgb(0xC4, 0x2B, 0x1C) : ((SolidColorBrush)Pill).Color);
+        var caps = NotesMotion.Glide(_caps, _caps.Children.OfType<FrameworkElement>(), new Size(36, 28), 9, b => b == close ? Color.FromRgb(0xC4, 0x2B, 0x1C) : ((SolidColorBrush)Pill).Color);
         DockPanel.SetDock(caps, Dock.Right);
         bar.Children.Add(caps);
         // a rounded pill (not the caption buttons' full-height square: the window's corners are round)
@@ -196,7 +195,6 @@ public sealed partial class NotesWindow : Window
         _titleBar = bar;
         StateChanged += (_, _) =>
         {
-            // (maximized, the window is exactly the work area: FitMaximized)
             _maxGlyph.Text = WindowState == WindowState.Maximized ? "" : "";
         };
 
@@ -307,19 +305,19 @@ public sealed partial class NotesWindow : Window
         _findBar = new Border { BorderBrush = Line, BorderThickness = new Thickness(0, 0, 0, 1), Visibility = Visibility.Collapsed };
         Grid.SetRow(_findBar, 1);
         page.Children.Add(_findBar);
-        var closeFind = Btn("", null, "Esc", CloseFind);
+        var closeFind = Btn("", null, "Esc", CloseFind, hover: true);
         DockPanel.SetDock(closeFind, Dock.Right);
         find.Children.Add(closeFind);
         _findBox = Box(Loc.T("notes.find"), out var findWrap, "");
         findWrap.Width = 190;
         find.Children.Add(findWrap);
-        find.Children.Add(Btn("", null, Loc.T("notes.findnext") + " (Enter)", () => FindNext()));
+        find.Children.Add(Btn("", null, Loc.T("notes.findnext") + " (Enter)", () => FindNext(), hover: true));
         _replaceBox = Box(Loc.T("notes.replace"), out var replaceWrap, "");
         replaceWrap.Width = 190;
         replaceWrap.Margin = new Thickness(10, 0, 2, 6);
         _replacePart = new StackPanel { Orientation = Orientation.Horizontal, Children = { replaceWrap } };
-        _replacePart.Children.Add(Btn("", Loc.T("notes.replace1"), "", ReplaceNext));
-        _replacePart.Children.Add(Btn("", Loc.T("notes.replaceall"), "", ReplaceAll));
+        _replacePart.Children.Add(Btn("", Loc.T("notes.replace1"), "", ReplaceNext, hover: true));
+        _replacePart.Children.Add(Btn("", Loc.T("notes.replaceall"), "", ReplaceAll, hover: true));
         foreach (var b in _replacePart.Children.OfType<Border>().Skip(1)) b.Margin = new Thickness(0, 0, 2, 6);
         _findBar.Child = new StackPanel { Children = { find, _replacePart } }; // (replacing: a second line)
         _findInfo = new TextBlock { FontSize = 11, Foreground = T3, Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
@@ -841,7 +839,7 @@ public sealed partial class NotesWindow : Window
         _barTimer.Stop();
         _barText.Text = text;
         _barButtons.Children.Clear();
-        foreach (var (label, act) in buttons) _barButtons.Children.Add(Btn("", label, "", act));
+        foreach (var (label, act) in buttons) _barButtons.Children.Add(Btn("", label, "", act, hover: true));
         Reveal(_bar, true);
     }
 
@@ -1373,7 +1371,7 @@ public sealed partial class NotesWindow : Window
             item.MouseLeftButtonUp += (_, e) => { e.Handled = true; _scalePop!.IsOpen = false; SetScale(pick); };
             row.Children.Add(item);
         }
-        _scalePop.Child = NotesMenu.Panel(NotesMotion.Glide(row, new Size(double.PositiveInfinity, double.PositiveInfinity), 7, _ => Color.FromArgb(0x26, Accent.R, Accent.G, Accent.B)));
+        _scalePop.Child = NotesMenu.Panel(NotesMotion.Glide(row, row.Children.OfType<FrameworkElement>(), new Size(double.PositiveInfinity, double.PositiveInfinity), 7, _ => Color.FromArgb(0x26, Accent.R, Accent.G, Accent.B)));
         NotesMenu.Open(_scalePop, () => _popClosed = DateTime.UtcNow, drop: -6);
     }
 
@@ -1395,22 +1393,9 @@ public sealed partial class NotesWindow : Window
             $"{(WindowState == WindowState.Maximized ? "maximizada" : $"{ActualWidth:0}x{ActualHeight:0}")}  escala {S.NotesScale:0.##}  ativa={IsActive}");
     }
 
-    [StructLayout(LayoutKind.Sequential)] private struct MinMaxInfo { public int RX, RY, MaxW, MaxH, MaxX, MaxY, MinTrackW, MinTrackH, MaxTrackW, MaxTrackH; }
     [StructLayout(LayoutKind.Sequential)] private struct MonitorInfo { public int Size; public int ML, MT, MR, MB, WL, WT, WR, WB; public int Flags; }
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr hwnd, int flags);
     [DllImport("user32.dll")] private static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
-
-    private static void FitMaximized(IntPtr hwnd, IntPtr lParam)
-    {
-        var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
-        if (!GetMonitorInfo(MonitorFromWindow(hwnd, 2 /* nearest */), ref info)) return;
-        var mm = Marshal.PtrToStructure<MinMaxInfo>(lParam);
-        mm.MaxX = info.WL - info.ML;
-        mm.MaxY = info.WT - info.MT;
-        mm.MaxW = info.WR - info.WL;
-        mm.MaxH = info.WB - info.WT;
-        Marshal.StructureToPtr(mm, lParam, false);
-    }
 
     private Border MdButton()
     {
@@ -1418,7 +1403,7 @@ public sealed partial class NotesWindow : Window
         b.Background = Frozen(Color.FromArgb(0x2E, Accent.R, Accent.G, Accent.B));
         b.BorderBrush = Frozen(Color.FromArgb(0x55, Accent.R, Accent.G, Accent.B));
         b.BorderThickness = new Thickness(1);
-        b.Tag = true; // (keeps its own color: not Btn's grey hover)
+        b.Tag = true;
         foreach (var t in ((Panel)b.Child).Children.OfType<TextBlock>()) t.Foreground = Frozen(Color.FromRgb(0xFA, 0xD6, 0xFF));
         var glow = new System.Windows.Media.Effects.DropShadowEffect { Color = Accent, BlurRadius = 12, ShadowDepth = 0, Opacity = 0.65 };
         b.MouseEnter += (_, _) => b.Effect = glow;
@@ -1629,8 +1614,9 @@ public sealed partial class NotesWindow : Window
         return b;
     }
 
-    /// <summary>A tool button: an icon and/or a word; it never takes the keyboard from the text.</summary>
-    private static Border Btn(string glyph, string? text, string tip, Action click)
+    /// <summary>A tool button: an icon and/or a word; it never takes the keyboard from the text. The tool bar's
+    /// background under the mouse is the row's (<see cref="NotesMotion.Glide"/>); elsewhere the button has its own (<paramref name="hover"/>).</summary>
+    private static Border Btn(string glyph, string? text, string tip, Action click, bool hover = false)
     {
         var inside = new StackPanel { Orientation = Orientation.Horizontal };
         if (glyph.Length > 0) inside.Children.Add(Glyph(glyph, 12, T2));
@@ -1649,8 +1635,12 @@ public sealed partial class NotesWindow : Window
             press.BeginAnimation(ScaleTransform.ScaleXProperty, a);
             press.BeginAnimation(ScaleTransform.ScaleYProperty, a);
         }
-        b.MouseEnter += (_, _) => { if (b.Tag is not true) Paint(b, Veil); };
-        b.MouseLeave += (_, _) => { if (b.Tag is not true) Paint(b, Clear); Squeeze(1, 160); };
+        if (hover)
+        {
+            b.MouseEnter += (_, _) => Paint(b, Veil);
+            b.MouseLeave += (_, _) => Paint(b, Clear);
+        }
+        b.MouseLeave += (_, _) => Squeeze(1, 160);
         b.MouseLeftButtonDown += (_, _) => Squeeze(0.88, 90);
         b.MouseLeftButtonUp += (_, e) => { e.Handled = true; Squeeze(1, 220); click(); };
         return b;

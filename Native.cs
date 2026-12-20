@@ -17,6 +17,27 @@ internal static class Native
         DwmSetWindowAttribute(hwnd, 17 /* DWMWA_USE_HOSTBACKDROPBRUSH */, ref on, sizeof(int));
     }
 
+    /// <summary>
+    /// For a framed window with its own title bar (WindowChrome): maximized, Windows puts it a frame's width past the screen on every
+    /// side, cutting what's at the edges; what's drawn (the client area) becomes only what can be seen. (Asking for the exact size in
+    /// WM_GETMINMAXINFO doesn't help: it's stretched again after that.)
+    /// </summary>
+    public static void FitMaximized(IntPtr window) => System.Windows.Interop.HwndSource.FromHwnd(window)?.AddHook((IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled) =>
+    {
+        if (msg != 0x0083 /* WM_NCCALCSIZE */ || w == IntPtr.Zero || !IsZoomed(h)) return IntPtr.Zero;
+        var mi = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
+        if (!GetMonitorInfo(MonitorFromWindow(h, 2 /* MONITOR_DEFAULTTONEAREST */), ref mi)) return IntPtr.Zero;
+        var r = Marshal.PtrToStructure<RECT>(l);
+        r.Left = Math.Max(r.Left, mi.rcWork.Left);
+        r.Top = Math.Max(r.Top, mi.rcWork.Top);
+        r.Right = Math.Min(r.Right, mi.rcWork.Right);
+        r.Bottom = Math.Min(r.Bottom, mi.rcWork.Bottom);
+        Marshal.StructureToPtr(r, l, false);
+        return IntPtr.Zero; // (not handled: WindowChrome does its part after)
+    });
+
+    [DllImport("user32.dll")] private static extern bool IsZoomed(IntPtr hWnd);
+
     /// <summary>Moves/resizes a window (device pixels) and keeps it right below <paramref name="above"/>.</summary>
     public static void MoveBelow(IntPtr hwnd, IntPtr above, int x, int y, int w, int h) =>
         SetWindowPos(hwnd, above == IntPtr.Zero ? HWND_TOPMOST : above, x, y, w, h, SWP_NOACTIVATE);

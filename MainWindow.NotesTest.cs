@@ -1289,12 +1289,6 @@ public partial class MainWindow
         var cr = new System.Windows.Rect(); GetWindowRectT(c, out var cw); GetWindowRectT(h, out var pw);
         Log($"puxada pela esquerda: janela em {pw.L},{pw.T} conteúdo em {cw.L},{cw.T} {(pw.L == cw.L && pw.T == cw.T ? "ok" : "ERRO: conteúdo fora do lugar")}");
         w.Topmost = false;
-        var buf = System.Runtime.InteropServices.Marshal.AllocHGlobal(40);
-        for (int i = 0; i < 10; i++) System.Runtime.InteropServices.Marshal.WriteInt32(buf, i * 4, 0);
-        SendMessageMm(h, 0x0024, IntPtr.Zero, buf);
-        int R(int i) => System.Runtime.InteropServices.Marshal.ReadInt32(buf, i * 4);
-        Log($"maximizada: {R(4)},{R(5)} {R(2)}x{R(3)} px | área sem a barra {area.Left},{area.Top} {area.Width}x{area.Height}");
-        System.Runtime.InteropServices.Marshal.FreeHGlobal(buf);
         w.Close();
         Log("FIM");
     }
