@@ -36,8 +36,8 @@ public sealed partial class NotesWindow
         SetTip(b, Loc.T("notes.settings"));
         WindowChrome.SetIsHitTestVisibleInChrome(b, true);
         void Turn(double to) => turn.BeginAnimation(RotateTransform.AngleProperty, new DoubleAnimation(to, TimeSpan.FromMilliseconds(420)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
-        b.MouseEnter += (_, _) => { if (!_panelOpen) Paint(b, Pill); Turn(45); };
-        b.MouseLeave += (_, _) => { if (!_panelOpen) Paint(b, Clear); Turn(0); };
+        b.MouseEnter += (_, _) => { Turn(45); };
+        b.MouseLeave += (_, _) => { Turn(0); };
         b.MouseLeftButtonUp += (_, e) => { e.Handled = true; ShowSettings(!_panelOpen); };
         return b;
     }

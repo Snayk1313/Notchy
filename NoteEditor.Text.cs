@@ -682,6 +682,7 @@ public sealed partial class NoteEditor
     internal void TestPaste(string text) => OnPaste(_rich!, new DataObjectPastingEventArgs(new DataObject(DataFormats.UnicodeText, text), false, DataFormats.UnicodeText));
     internal void TestMenu() => ShowMenu(((TextBoxBase?)_rich ?? _plain)!, atCaret: true);
     internal Popup? TestMenuPopup => _menu;
+    internal void TestMenuOpen() => ShowMenu((TextBoxBase?)_rich ?? _plain!, atCaret: true);
     internal int TestMarks => _marks.Count;
     internal TextBox? TestAskField => _ask != null ? _askField : null;
     /// <summary>Tests: would Ctrl+click open this address (without opening it)?</summary>
@@ -933,8 +934,7 @@ public sealed partial class NoteEditor
         }
         var panel = NotesMenu.Panel(col, plain: true);
         pop.Child = panel;
-        pop.IsOpen = true;
-        NotesMenu.Arrive(panel, from: 0.94, drop: 0);
+        NotesMenu.Open(pop, from: 0.94, drop: 0);
     }
 
     /// <summary>The word into the speller's own list (a file of ours); the box reads it again so its line goes away.</summary>

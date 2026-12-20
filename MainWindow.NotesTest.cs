@@ -858,7 +858,7 @@ public partial class MainWindow
 
         // the island's tab moves the same way
         _hangStep = "aba da ilha";
-        _clickOpened = true;
+        _forcedState = IslandState.Expanded; // (whatever is on the screen: something full screen would close it)
         UpdateState();
         SelectTab(Tab.Notes, animate: false);
         await Task.Delay(800);
@@ -866,9 +866,10 @@ public partial class MainWindow
         await Task.Delay(400);
         OpenNote(c);
         await Task.Delay(70);
-        bool moving = _noteHost.Opacity < 0.5;
+        double coming = _noteHost.Opacity;
+        bool moving = coming < 0.5;
         await Task.Delay(500);
-        Check("aba: texto entra e destaque vai junto", moving && _notesSel.IsVisible && _noteHost.Opacity > 0.99);
+        Check("aba: texto entra e destaque vai junto", moving && _notesSel.IsVisible && _noteHost.Opacity > 0.99, $"opacidade {coming:0.00} → {_noteHost.Opacity:0.00}, destaque {_notesSel.IsVisible}, aba {_tab}, {_state}");
         await ShotAsync(folder, "np8_aba", 100);
         S.NotesSideAway = sideWas;
         File.AppendAllText(log, fails == 0 ? "TUDO OK" + Environment.NewLine : $"{fails} ERRO(S)" + Environment.NewLine);

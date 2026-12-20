@@ -113,6 +113,32 @@ internal static class NotesMenu
 
     public static Border Line() => new() { Height = 1, Margin = new Thickness(6, 4, 6, 4), Background = Frozen(Color.FromArgb(0x1F, 255, 255, 255)) };
 
+    /// <summary>
+    /// Opens a menu and, whatever closes it, sends it back the way it came (Windows keeps its window 150 ms more to fade, without
+    /// taking clicks). <paramref name="closed"/> runs at once when it closes, not after the fade.
+    /// </summary>
+    public static void Open(System.Windows.Controls.Primitives.Popup pop, Action? closed = null, double from = 0.97, double drop = 6)
+    {
+        var panel = (FrameworkElement)pop.Child;
+        pop.IsOpen = true;
+        pop.PopupAnimation = System.Windows.Controls.Primitives.PopupAnimation.Fade; // (from now on: the opening is ours)
+        Arrive(panel, from, drop);
+        var open = System.ComponentModel.DependencyPropertyDescriptor.FromProperty(System.Windows.Controls.Primitives.Popup.IsOpenProperty, typeof(System.Windows.Controls.Primitives.Popup));
+        void Changed(object? s, EventArgs e)
+        {
+            if (pop.IsOpen) return;
+            open.RemoveValueChanged(pop, Changed);
+            closed?.Invoke();
+            var span = TimeSpan.FromMilliseconds(130);
+            var ease = new CubicEase { EasingMode = EasingMode.EaseIn };
+            var parts = ((TransformGroup)panel.RenderTransform).Children;
+            parts[0].BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(from, span) { EasingFunction = ease });
+            parts[0].BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(from, span) { EasingFunction = ease });
+            parts[1].BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(-drop, span) { EasingFunction = ease });
+        }
+        open.AddValueChanged(pop, Changed);
+    }
+
     /// <summary>Opening: fades in, comes down 6 px and grows from 97% (200 ms).</summary>
     public static void Arrive(FrameworkElement panel, double from = 0.97, double drop = 6)
     {

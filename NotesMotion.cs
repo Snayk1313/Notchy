@@ -21,6 +21,107 @@ internal static class NotesMotion
 
     private static IEasingFunction Frozen(CubicEase e) { e.Freeze(); return e; }
 
+    /// <summary>From a value to another after a wait, holding the first one meanwhile (a BeginTime would show what was there before).</summary>
+    public static DoubleAnimationUsingKeyFrames Later(double from, double to, double ms, double wait, IEasingFunction? ease = null)
+    {
+        var a = new DoubleAnimationUsingKeyFrames();
+        a.KeyFrames.Add(new DiscreteDoubleKeyFrame(from, TimeSpan.Zero));
+        if (wait > 0) a.KeyFrames.Add(new DiscreteDoubleKeyFrame(from, TimeSpan.FromMilliseconds(wait)));
+        a.KeyFrames.Add(new EasingDoubleKeyFrame(to, TimeSpan.FromMilliseconds(wait + ms), ease ?? Ease));
+        return a;
+    }
+
+    /// <summary>Springs to its own size (and fades in, if asked): keeps the element's own scale when it has one.</summary>
+    public static void Pop(FrameworkElement e, double from, double wait = 0, bool fade = false)
+    {
+        if (e.RenderTransform is not ScaleTransform { IsFrozen: false } grow) e.RenderTransform = grow = new ScaleTransform();
+        e.RenderTransformOrigin = new Point(0.5, 0.5);
+        var back = Later(from, 1, fade ? 240 : 340, wait, new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.5 });
+        grow.BeginAnimation(ScaleTransform.ScaleXProperty, back);
+        grow.BeginAnimation(ScaleTransform.ScaleYProperty, back);
+        if (fade) e.BeginAnimation(UIElement.OpacityProperty, Later(0, 1, 160, wait));
+    }
+
+    private static double Step(int count) => Math.Min(55, 165.0 / Math.Max(1, count)); // (many rows: the whole cascade stays short)
+
+    /// <summary>Rows that came in (a group opened): one after the other, from the top.</summary>
+    public static void Cascade(IReadOnlyList<FrameworkElement> rows)
+    {
+        for (int i = 0; i < rows.Count; i++)
+        {
+            var t = new TranslateTransform();
+            rows[i].RenderTransform = t;
+            t.BeginAnimation(TranslateTransform.XProperty, Later(-14, 0, 190, i * Step(rows.Count)));
+            rows[i].BeginAnimation(UIElement.OpacityProperty, Later(0, 1, 170, i * Step(rows.Count)));
+        }
+    }
+
+    /// <summary>
+    /// Rows that left the list, shown a moment more where they were (in a layer behind it): a closed group's go one by one from the
+    /// bottom (<paramref name="cascade"/>), a deleted one goes out to the left.
+    /// </summary>
+    public static void Leave(Canvas layer, List<(FrameworkElement Row, Point At, double Width)> rows, bool cascade)
+    {
+        rows = rows.OrderBy(r => r.At.Y).Take(14).ToList(); // (further down is out of sight)
+        for (int i = 0; i < rows.Count; i++)
+        {
+            var (row, at, width) = rows[i];
+            var t = new TranslateTransform();
+            row.RenderTransform = t;
+            row.Margin = new Thickness(0);
+            row.Width = width;
+            Canvas.SetLeft(row, at.X);
+            Canvas.SetTop(row, at.Y);
+            layer.Children.Add(row);
+            double wait = cascade ? (rows.Count - 1 - i) * Step(rows.Count) : 0, ms = cascade ? 170 : 190;
+            t.BeginAnimation(TranslateTransform.XProperty, Later(0, cascade ? -14 : -0.6 * width, ms, wait, cascade ? Ease : new CubicEase { EasingMode = EasingMode.EaseIn }));
+            var fade = Later(1, 0, ms, wait);
+            fade.Completed += (_, _) => layer.Children.Remove(row);
+            row.BeginAnimation(UIElement.OpacityProperty, fade);
+        }
+    }
+
+    /// <summary>
+    /// One soft background for a row of buttons, gliding to the one under the mouse (as the island's tabs do) and fading out when
+    /// the mouse leaves them. <paramref name="max"/>: its size at most, centred on the button.
+    /// </summary>
+    public static Grid Glide(Panel buttons, Size max, double radius, Func<FrameworkElement, Color> color)
+    {
+        var t = new TranslateTransform();
+        var ink = new SolidColorBrush();
+        var glow = new Border { CornerRadius = new CornerRadius(radius), Background = ink, Opacity = 0, RenderTransform = t, IsHitTestVisible = false, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
+        var span = TimeSpan.FromMilliseconds(260);
+        var back = new BackEase { Amplitude = 0.3, EasingMode = EasingMode.EaseOut };
+        foreach (FrameworkElement b in buttons.Children)
+            b.MouseEnter += (_, _) =>
+            {
+                if (b.ActualWidth <= 0) return;
+                var p = b.TranslatePoint(new Point(), buttons);
+                double w = Math.Min(max.Width, b.ActualWidth), h = Math.Min(max.Height, b.ActualHeight), x = p.X + (b.ActualWidth - w) / 2;
+                t.Y = p.Y + (b.ActualHeight - h) / 2;
+                glow.Height = h;
+                if (glow.Opacity < 0.05)
+                {
+                    // (from nothing: it appears in place)
+                    t.BeginAnimation(TranslateTransform.XProperty, null);
+                    glow.BeginAnimation(FrameworkElement.WidthProperty, null);
+                    ink.BeginAnimation(SolidColorBrush.ColorProperty, null);
+                    t.X = x;
+                    glow.Width = w;
+                    ink.Color = color(b);
+                }
+                else
+                {
+                    t.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(x, span) { EasingFunction = back });
+                    glow.BeginAnimation(FrameworkElement.WidthProperty, new DoubleAnimation(w, span) { EasingFunction = Ease });
+                    ink.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(color(b), Quick));
+                }
+                glow.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(110)));
+            };
+        buttons.MouseLeave += (_, _) => glow.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(160)));
+        return new Grid { Children = { glow, buttons } };
+    }
+
     /// <summary>The list's rows (Tag = their file) where they are now, and the highlight's place and height.</summary>
     public sealed record Places(Dictionary<string, double> Rows, double? Sel, double SelHeight);
 
@@ -38,7 +139,7 @@ internal static class NotesMotion
     /// After the list was redrawn: each row slides from where it was, the highlight (a box behind the list, in the same
     /// grid cell) glides to the open row and takes its size. Returns where the open row was before (null: it wasn't shown).
     /// </summary>
-    public static double? Settle(Panel list, Border sel, Places was, string? open)
+    public static double? Settle(Panel list, Border sel, Places was, string? open, double wait = 0)
     {
         list.UpdateLayout();
         var rows = list.Children.OfType<FrameworkElement>().Where(r => r.Tag is string).ToList();
@@ -52,10 +153,11 @@ internal static class NotesMotion
             sel.RenderTransform = t;
             bool glide = was.Sel != null && sel.Visibility == Visibility.Visible && list.IsVisible;
             sel.Visibility = Visibility.Visible;
-            t.BeginAnimation(TranslateTransform.YProperty, glide ? new DoubleAnimation(was.Sel!.Value, y, Slide) { EasingFunction = Ease } : null);
+            t.BeginAnimation(TranslateTransform.YProperty, glide ? Later(was.Sel!.Value, y, 320, wait) : null);
             t.Y = y;
-            sel.BeginAnimation(FrameworkElement.HeightProperty, glide ? new DoubleAnimation(was.SelHeight, h, Slide) { EasingFunction = Ease } : null);
+            sel.BeginAnimation(FrameworkElement.HeightProperty, glide ? Later(was.SelHeight, h, 320, wait) : null);
             sel.Height = h;
+            if (!glide && list.IsVisible) sel.BeginAnimation(UIElement.OpacityProperty, Later(0, 1, 220, wait));
         }
         foreach (var r in rows)
         {
@@ -64,7 +166,7 @@ internal static class NotesMotion
             if (Math.Abs(d) < 0.5) continue;
             var t = new TranslateTransform();
             r.RenderTransform = t;
-            t.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(d, 0, Slide) { EasingFunction = Ease });
+            t.BeginAnimation(TranslateTransform.YProperty, Later(d, 0, 320, wait));
         }
         return open != null && was.Rows.TryGetValue(open, out double o) ? o : null;
     }
@@ -137,7 +239,7 @@ internal static class NotesMotion
         var glow = new DropShadowEffect { Color = accent, BlurRadius = 20, ShadowDepth = 0, Opacity = 0.7 };
         sel.Effect = glow;
         var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(700)) { EasingFunction = Ease };
-        fade.Completed += (_, _) => { sel.Effect = null; sel.Background = rest; };
+        fade.Completed += (_, _) => { if (sel.Effect == glow) sel.Effect = null; if (sel.Background == brush) sel.Background = rest; }; // (pinned twice in a row: the later one ends it)
         glow.BeginAnimation(DropShadowEffect.OpacityProperty, fade);
     }
 }

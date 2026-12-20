@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using System;
 using System.IO;
 using System.Text.Json;
@@ -119,12 +120,25 @@ public sealed class AppSettings
     public List<string> NotesPinned { get; set; } = new();
     /// <summary>The home page's Notas widget: the note it shows ("" = the one called "Tarefas").</summary>
     public string NotesCard { get; set; } = "";
-    /// <summary>The widget's note was renamed or moved; true when it was that one.</summary>
-    public bool NotesCardMoved(string from, string to)
+    /// <summary>Notchy Notas' tags, in order, each with its notes.</summary>
+    public List<NoteTag> NotesTags { get; set; } = new();
+    /// <summary>A note was renamed or moved: the home widget and its tag follow it; true when it had any of them.</summary>
+    public bool NoteMoved(string from, string to)
     {
-        if (!string.Equals(NotesCard, from, StringComparison.OrdinalIgnoreCase)) return false;
-        NotesCard = to;
-        return true;
+        bool Was(string p) => string.Equals(p, from, StringComparison.OrdinalIgnoreCase);
+        bool card = Was(NotesCard);
+        if (card) NotesCard = to;
+        var tag = NotesTags.FirstOrDefault(t => t.Notes.Any(Was));
+        if (tag != null) tag.Notes[tag.Notes.FindIndex(Was)] = to;
+        return card || tag != null;
+    }
+    /// <summary>A note was deleted: its pin and its tag go too; true when it had any.</summary>
+    public bool NoteGone(string path)
+    {
+        bool Was(string p) => string.Equals(p, path, StringComparison.OrdinalIgnoreCase);
+        int had = NotesPinned.RemoveAll(Was);
+        foreach (var t in NotesTags) had += t.Notes.RemoveAll(Was);
+        return had > 0;
     }
     /// <summary>Notchy Notas: files opened from outside the notes folder, newest first (the window's "Arquivos recentes").</summary>
     public List<string> NotesRecent { get; set; } = new();

@@ -15,6 +15,8 @@ public sealed class NotesBackup
 {
     private sealed record Item(string Name, byte[] Data, DateTime Modified);
 
+    private readonly Dictionary<string, (string tag, int color)> _tags = new(StringComparer.OrdinalIgnoreCase); // (by the note's name in the file)
+    private readonly Dictionary<string, string> _came = new(StringComparer.OrdinalIgnoreCase);                  // (where each one that came was written)
     private readonly List<Item> _notes = new(), _pictures = new(); // (a picture's name: its path from the notes folder, with "\")
     public bool Empty => _notes.Count == 0;
 
@@ -26,7 +28,9 @@ public sealed class NotesBackup
         var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var path in Directory.GetFiles(folder).Where(NotesStore.IsNote))
         {
-            notes.Add(Entry(folder, path));
+            var note = Entry(folder, path);
+            if (NoteTags.Of(path) is { } tag) (note["tag"], note["color"]) = (tag.Name, tag.Color);
+            notes.Add(note);
             if (new FileInfo(path).Length > NoteFile.MaxEditBytes || !Path.GetExtension(path).Equals(".md", StringComparison.OrdinalIgnoreCase)) continue;
             foreach (var pic in Used(NoteFile.Load(path).Text))
                 if (NotePictures.Resolve(folder, pic) is { } at && SafeName(Path.GetRelativePath(folder, at)) && NotePictures.IsPicture(at) && File.Exists(at) && taken.Add(at))
@@ -49,6 +53,9 @@ public sealed class NotesBackup
         if (node is not JsonObject o) return back;
         Read(o["files"], back._notes, n => NotesStore.IsNote(n) && Path.GetFileName(n) == n);
         Read(o["pictures"], back._pictures, NotePictures.IsPicture);
+        foreach (var e in (o["files"] as JsonArray)?.OfType<JsonObject>() ?? Enumerable.Empty<JsonObject>())
+            if ((string?)e["name"] is { } name && e["tag"] is JsonValue t && t.TryGetValue(out string? tag) && !string.IsNullOrWhiteSpace(tag))
+                back._tags[name] = (tag, e["color"] is JsonValue v && v.TryGetValue(out int color) ? color : 0);
         return back;
 
         static void Read(JsonNode? list, List<Item> to, Func<string, bool> wanted)
@@ -78,7 +85,22 @@ public sealed class NotesBackup
     public (List<string> names, bool pictures) Coming(string folder)
     {
         var notes = NewNotes(folder).Select(n => Path.GetFileNameWithoutExtension(n.Name)).ToList();
-        return notes.Count > 0 ? (notes, false) : (_pictures.Where(p => !File.Exists(Path.Combine(folder, p.Name))).Select(p => Path.GetFileName(p.Name)).ToList(), true);
+        if (notes.Count > 0) return (notes, false);
+        var pictures = _pictures.Where(p => !File.Exists(Path.Combine(folder, p.Name))).Select(p => Path.GetFileName(p.Name)).ToList();
+        return pictures.Count > 0 ? (pictures, true) : (Tagging(folder).Select(t => Path.GetFileNameWithoutExtension(t.path)).ToList(), false);
+    }
+
+    /// <summary>The tags for the notes that came, and for the same ones already here: only where there's no tag yet.</summary>
+    public List<(string path, string tag, int color)> Tagging(string folder)
+    {
+        var list = new List<(string, string, int)>();
+        foreach (var n in _notes)
+        {
+            if (!_tags.TryGetValue(n.Name, out var t)) continue;
+            string path = _came.GetValueOrDefault(n.Name) ?? Path.Combine(folder, n.Name);
+            if (NoteTags.Of(path) == null && (_came.ContainsKey(n.Name) ? File.Exists(path) : Is(path, n.Data))) list.Add((path, t.tag, t.color));
+        }
+        return list;
     }
 
     /// <summary>Writes what's missing in the folder. <paramref name="made"/> gets each file as it's written: what was done stays known if one fails.</summary>
@@ -103,6 +125,7 @@ public sealed class NotesBackup
         {
             string to = NotesStore.FreeName(folder, Path.GetFileNameWithoutExtension(n.Name), Path.GetExtension(n.Name));
             Write(to, n, made);
+            _came[n.Name] = to;
             if (moved.Count == 0 || !Path.GetExtension(to).Equals(".md", StringComparison.OrdinalIgnoreCase) || n.Data.Length > NoteFile.MaxEditBytes) continue;
             var file = NoteFile.Load(to);
             string text = file.Text;

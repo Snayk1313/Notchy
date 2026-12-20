@@ -33,13 +33,14 @@ public sealed partial class NotesWindow : Window
 
     private readonly StackPanel _list = new();
     private readonly TextBox _search, _title, _findBox, _replaceBox;
-    private readonly TextBlock _meta, _words, _chars, _lnCol, _tasks, _enc, _zoomText, _status, _findInfo, _barText, _maxGlyph;
+    private readonly TextBlock _meta, _words, _chars, _lnCol, _tasks, _enc, _zoomText, _status, _statusOld, _findInfo, _barText, _maxGlyph;
     private readonly Border _host = new(), _dot, _findBar, _bar, _root;
     private IntPtr _hwnd;
     private HwndSource? _content; // the WPF content: a see-through child window over the glass (UseGlass)
     private Windows.UI.Composition.Desktop.DesktopWindowTarget? _glassTarget;
     private BackdropShape? _glassShape;
     private FrameworkElement _titleBar = null!;
+    private readonly StackPanel _caps;
     private readonly StackPanel _format, _replacePart, _barButtons;
     private readonly Border _wrapBtn, _pinBtn, _deleteBtn, _mdBtn;
     /// <summary>The open note's highlight, behind the list: it glides from row to row.</summary>
@@ -165,12 +166,15 @@ public sealed partial class NotesWindow : Window
         // ---- title bar: icon, name, Windows' three buttons
         var bar = new DockPanel { Margin = new Thickness(14, 0, 0, 0) };
         _maxGlyph = Glyph("", 10, T2);
-        var close = Caption("", Close, true);
+        var close = Caption("", Close);
         var max = Caption("", () => WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized);
         max.Child = _maxGlyph;
         var min = Caption("", () => WindowState = WindowState.Minimized);
         _gear = GearButton();
-        foreach (var b in new[] { close, max, min, _gear }) { DockPanel.SetDock(b, Dock.Right); bar.Children.Add(b); }
+        _caps = new StackPanel { Orientation = Orientation.Horizontal, Children = { _gear, min, max, close } };
+        var caps = NotesMotion.Glide(_caps, new Size(36, 28), 9, b => b == close ? Color.FromRgb(0xC4, 0x2B, 0x1C) : ((SolidColorBrush)Pill).Color);
+        DockPanel.SetDock(caps, Dock.Right);
+        bar.Children.Add(caps);
         // a rounded pill (not the caption buttons' full-height square: the window's corners are round)
         var sideBtn = new Border
         {
@@ -246,7 +250,7 @@ public sealed partial class NotesWindow : Window
             VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false, Visibility = Visibility.Collapsed,
         };
         // (the bar stands in the panel's own margin, beside the notes)
-        var listScroll = new GlideScrollViewer { Content = new Grid { Margin = new Thickness(0, 0, 10, 0), Children = { _sel, _list } }, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false, Margin = new Thickness(0, 0, -10, 0) };
+        var listScroll = new GlideScrollViewer { Content = new Grid { Margin = new Thickness(0, 0, 10, 0), Children = { _sel, _ghosts, _list } }, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false, Margin = new Thickness(0, 0, -10, 0) };
         ScrollPolish.Fade(listScroll, horizontal: false);
         ScrollPolish.Glow(listScroll);
         side.Children.Add(listScroll);
@@ -300,7 +304,7 @@ public sealed partial class NotesWindow : Window
 
         // find / replace (Ctrl+F / Ctrl+H)
         var find = new DockPanel { Margin = new Thickness(10, 6, 10, 6) };
-        _findBar = new Border { BorderBrush = Line, BorderThickness = new Thickness(0, 0, 0, 1), Child = find, Visibility = Visibility.Collapsed };
+        _findBar = new Border { BorderBrush = Line, BorderThickness = new Thickness(0, 0, 0, 1), Visibility = Visibility.Collapsed };
         Grid.SetRow(_findBar, 1);
         page.Children.Add(_findBar);
         var closeFind = Btn("", null, "Esc", CloseFind);
@@ -311,12 +315,13 @@ public sealed partial class NotesWindow : Window
         find.Children.Add(findWrap);
         find.Children.Add(Btn("", null, Loc.T("notes.findnext") + " (Enter)", () => FindNext()));
         _replaceBox = Box(Loc.T("notes.replace"), out var replaceWrap, "");
-        replaceWrap.Width = 170;
-        replaceWrap.Margin = new Thickness(6, 0, 0, 0);
+        replaceWrap.Width = 190;
+        replaceWrap.Margin = new Thickness(10, 0, 2, 6);
         _replacePart = new StackPanel { Orientation = Orientation.Horizontal, Children = { replaceWrap } };
         _replacePart.Children.Add(Btn("", Loc.T("notes.replace1"), "", ReplaceNext));
         _replacePart.Children.Add(Btn("", Loc.T("notes.replaceall"), "", ReplaceAll));
-        find.Children.Add(_replacePart);
+        foreach (var b in _replacePart.Children.OfType<Border>().Skip(1)) b.Margin = new Thickness(0, 0, 2, 6);
+        _findBar.Child = new StackPanel { Children = { find, _replacePart } }; // (replacing: a second line)
         _findInfo = new TextBlock { FontSize = 11, Foreground = T3, Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
         find.Children.Add(_findInfo);
         _findBox.KeyDown += (_, e) => { if (e.Key == Key.Enter) { e.Handled = true; FindNext(); } else if (e.Key == Key.Escape) { e.Handled = true; CloseFind(); } };
@@ -352,9 +357,10 @@ public sealed partial class NotesWindow : Window
         TypingSound.Attach(_title);
         DockPanel.SetDock(_title, Dock.Top);
         body.Children.Add(_title);
-        _meta = new TextBlock { FontSize = 11, Foreground = T3, Margin = new Thickness(0, 5, 0, 16), TextTrimming = TextTrimming.CharacterEllipsis };
-        DockPanel.SetDock(_meta, Dock.Top);
-        body.Children.Add(_meta);
+        _meta = new TextBlock { FontSize = 11, Foreground = T3, TextTrimming = TextTrimming.CharacterEllipsis };
+        var metaRow = BuildMetaRow(); // (NotesWindow.Tags.cs)
+        DockPanel.SetDock(metaRow, Dock.Top);
+        body.Children.Add(metaRow);
         body.Children.Add(_host);
 
         // footer: words, to-dos, encoding, zoom; "Salvo" on the right
@@ -363,7 +369,11 @@ public sealed partial class NotesWindow : Window
         Grid.SetRow((UIElement)page.Children[^1], 4);
         _status = new TextBlock { FontSize = 10.5, VerticalAlignment = VerticalAlignment.Center };
         _dot = new Border { Width = 6, Height = 6, CornerRadius = new CornerRadius(3), Margin = new Thickness(0, 1, 5, 0), VerticalAlignment = VerticalAlignment.Center };
-        var saved = new StackPanel { Orientation = Orientation.Horizontal, Children = { _dot, _status } };
+        _statusOld = new TextBlock { FontSize = 10.5, Opacity = 0 };
+        // (as wide as the two it changes between all the time, so the dot stays put; the one leaving takes no room)
+        var statusBox = new Grid { VerticalAlignment = VerticalAlignment.Center, Children = { new Canvas { Children = { _statusOld } }, _status } };
+        foreach (string key in new[] { "notes.saved", "notes.editing" }) statusBox.Children.Add(new TextBlock { Text = Loc.T(key), FontSize = 10.5, Visibility = Visibility.Hidden });
+        var saved = new StackPanel { Orientation = Orientation.Horizontal, Children = { _dot, statusBox } };
         DockPanel.SetDock(saved, Dock.Right);
         foot.Children.Add(saved);
         _words = FootText();
@@ -702,7 +712,7 @@ public sealed partial class NotesWindow : Window
             if (File.Exists(p) && new FileInfo(p).Length == 0)
             {
                 File.Delete(p);
-                S.NotesPinned.RemoveAll(x => string.Equals(x, p, StringComparison.OrdinalIgnoreCase));
+                S.NoteGone(p);
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { App.Log(ex); }
@@ -721,7 +731,7 @@ public sealed partial class NotesWindow : Window
             string now = _file.Rename(want);
             int pin = S.NotesPinned.FindIndex(p => string.Equals(p, old, StringComparison.OrdinalIgnoreCase));
             if (pin >= 0) S.NotesPinned[pin] = now;
-            if (S.NotesCardMoved(old, now) | pin >= 0) Commit();
+            if (S.NoteMoved(old, now) | pin >= 0) Commit();
             if (string.Equals(_created, old, StringComparison.OrdinalIgnoreCase)) _created = now;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { App.Log(ex); }
@@ -739,9 +749,27 @@ public sealed partial class NotesWindow : Window
         if (i >= 0) S.NotesPinned.RemoveAt(i); else S.NotesPinned.Insert(0, _file.Path);
         if (string.Equals(_created, _file.Path, StringComparison.OrdinalIgnoreCase)) _created = null; // (pinned: kept even empty)
         Commit();
+        double was = _pinText.ActualWidth;
         UpdateMeta();
         RenderList();
-        if (i < 0) NotesMotion.Glow(_sel, Accent);
+        // the word changes softly while the button glides to its width; pinned, it also lights up
+        _pinText.BeginAnimation(OpacityProperty, NotesMotion.Later(0, 1, 180, 40));
+        _pinText.BeginAnimation(WidthProperty, null);
+        _pinText.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        var width = new DoubleAnimation(was, _pinText.DesiredSize.Width - _pinText.Margin.Left, TimeSpan.FromMilliseconds(240)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }, FillBehavior = FillBehavior.Stop };
+        width.Completed += (_, _) => FitToolsSoon();
+        _pinText.BeginAnimation(WidthProperty, width);
+        NotesMotion.Pop((FrameworkElement)((Panel)_pinBtn.Child).Children[0], 0.6);
+        _pinBtn.Effect = null;
+        if (i >= 0) return;
+        NotesMotion.Glow(_sel, Accent);
+        // (on the button's own brush: whatever it has to show next just takes over)
+        ((SolidColorBrush)_pinBtn.Background).BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(Color.FromArgb(0x70, Accent.R, Accent.G, Accent.B), ((SolidColorBrush)Pill).Color, TimeSpan.FromMilliseconds(700)));
+        var glow = new System.Windows.Media.Effects.DropShadowEffect { Color = Accent, BlurRadius = 20, ShadowDepth = 0, Opacity = 0.8 };
+        _pinBtn.Effect = glow;
+        var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(700));
+        fade.Completed += (_, _) => { if (_pinBtn.Effect == glow) _pinBtn.Effect = null; };
+        glow.BeginAnimation(System.Windows.Media.Effects.DropShadowEffect.OpacityProperty, fade);
     }
 
     /// <summary>The note goes to the Recycle Bin (it can be brought back from there).</summary>
@@ -756,10 +784,11 @@ public sealed partial class NotesWindow : Window
             try { Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(path, Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs, Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or OperationCanceledException) { App.Log(ex); return; }
         }
-        if (S.NotesPinned.RemoveAll(p => string.Equals(p, path, StringComparison.OrdinalIgnoreCase)) > 0) Commit();
+        if (S.NoteGone(path)) Commit();
         _created = null;
         _dirty = false;
         _file = null;
+        _leaving = Leaving.Side;
         OpenFile(null);
     }
 
@@ -822,11 +851,12 @@ public sealed partial class NotesWindow : Window
         Reveal(_bar, false);
     }
 
+    private static bool Shown(FrameworkElement bar) => bar.Visibility == Visibility.Visible && bar.Tag is not "closing";
+
     /// <summary>A bar opens downwards pushing the text (200 ms), or closes back up.</summary>
     private static void Reveal(FrameworkElement bar, bool show)
     {
-        bool shown = bar.Visibility == Visibility.Visible && bar.Tag is not "closing";
-        if (shown == show) return;
+        if (Shown(bar) == show) return;
         var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
         if (show)
         {
@@ -857,9 +887,20 @@ public sealed partial class NotesWindow : Window
 
     private void ShowFind(bool replace)
     {
-        Reveal(_findBar, true);
+        bool both = replace && _file?.ReadOnly != true, open = Shown(_findBar), had = open && Shown(_replacePart);
+        if (open) Reveal(_replacePart, both);
+        else
+        {
+            // (the bar opens at its whole size)
+            _replacePart.Tag = null;
+            _replacePart.BeginAnimation(HeightProperty, null);
+            _replacePart.BeginAnimation(OpacityProperty, null);
+            _replacePart.Visibility = both ? Visibility.Visible : Visibility.Collapsed;
+            Reveal(_findBar, true);
+        }
+        if (both && !had)
+            for (int i = 0; i < _replacePart.Children.Count; i++) NotesMotion.Pop((FrameworkElement)_replacePart.Children[i], 0.8, 100 + i * 60, fade: true);
         _editor?.MarkAll(_findBox.Text);
-        _replacePart.Visibility = replace && _file?.ReadOnly != true ? Visibility.Visible : Visibility.Collapsed;
         if (_editor?.SelectedText is { Length: > 0 and < 80 } sel && !sel.Contains('\n')) _findBox.Text = sel;
         _findInfo.Text = "";
         _findBox.Focus();
@@ -951,6 +992,7 @@ public sealed partial class NotesWindow : Window
         }
         if (_file.ReadOnly) parts.Add(Loc.T("notes.readonly"));
         _meta.Text = string.Join("  ·  ", parts.Where(p => p.Length > 0));
+        UpdateTag();
     }
 
     /// <summary>"Editada hoje, 14:32" / "Editada ontem" / "Criada em 3 dez".</summary>
@@ -970,9 +1012,17 @@ public sealed partial class NotesWindow : Window
             : _dirty && IsNote ? (Loc.T("notes.editing"), Color.FromArgb(0x78, 255, 255, 255))
             : _dirty ? (Loc.T("notes.unsaved"), Accent)
             : (Loc.T("notes.saved"), Green);
-        _status.Text = text;
-        _status.Foreground = Br(color == Accent ? Color.FromRgb(0xFA, 0xD6, 0xFF) : color);
-        _dot.Background = Br(color);
+        if (_status.Text != text)
+        {
+            _statusOld.Text = _status.Text;
+            _statusOld.Foreground = _status.Foreground;
+            _status.Text = text;
+            _status.Foreground = Br(color == Accent ? Color.FromRgb(0xFA, 0xD6, 0xFF) : color);
+            _statusOld.BeginAnimation(OpacityProperty, new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(140)));
+            _status.BeginAnimation(OpacityProperty, NotesMotion.Later(0, 1, 180, 50));
+            if (_dot.Background is not SolidColorBrush { IsFrozen: false } ink) _dot.Background = ink = new SolidColorBrush(color);
+            ink.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(color, TimeSpan.FromMilliseconds(200)));
+        }
         if (!_dirty) UpdateMeta();
     }
 
@@ -1036,10 +1086,21 @@ public sealed partial class NotesWindow : Window
 
     private bool IsPinned(string path) => S.NotesPinned.Any(p => string.Equals(p, path, StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>How the rows that aren't in the list any more go: at once (a search, a file gone), one by one (a group closed), to the left (deleted).</summary>
+    private enum Leaving { No, Cascade, Side }
+    private Leaving _leaving; // (for the next redraw)
+    private string? _selOn;
+    private readonly Canvas _ghosts = new() { IsHitTestVisible = false };
+
     /// <summary>Fixadas, Todas, Arquivos recentes; the search looks in names and in the text.</summary>
-    private void RenderList()
+    private void RenderList(Leaving how = Leaving.No)
     {
+        if (how == Leaving.No) how = _leaving;
+        _leaving = Leaving.No;
         var was = NotesMotion.Read(_list, _sel);
+        var old = how == Leaving.No || !_list.IsVisible ? null
+            : _list.Children.OfType<FrameworkElement>().Where(r => r.Tag is string).Select(r => (Row: r, At: r.TranslatePoint(new Point(), _list), Width: r.ActualWidth)).ToList();
+        string? lit = _sel.IsVisible ? _selOn : null;
         _list.Children.Clear();
         string q = _search.Text.Trim();
         var all = NotesStore.List();
@@ -1049,12 +1110,19 @@ public sealed partial class NotesWindow : Window
         var shown = all.Where(Match).ToList();
         var pinned = shown.Where(e => IsPinned(e.Path)).OrderBy(e => S.NotesPinned.FindIndex(p => Same(p, e.Path))).ToList();
         Section(Loc.T("notes.sec.pinned"), pinned.Select(e => NoteItem(e, true)));
-        Section(Loc.T("notes.sec.all"), shown.Where(e => !IsPinned(e.Path)).Select(e => NoteItem(e, false)));
+        TagSections(shown.Where(e => !IsPinned(e.Path)).ToList(), q.Length > 0);
         var recent = S.NotesRecent.Where(File.Exists).Where(p => q.Length == 0 || Path.GetFileName(p).Contains(q, StringComparison.CurrentCultureIgnoreCase) || Contains(p, q));
         Section(Loc.T("notes.sec.recent"), recent.Select(FileItem));
         if (_list.Children.Count == 0 && q.Length > 0)
             _list.Children.Add(new TextBlock { Text = Loc.T("notes.notfound"), FontSize = 11.5, Foreground = T3, Margin = new Thickness(6, 10, 0, 0) });
-        NotesMotion.Settle(_list, _sel, was, _file?.Path);
+        var now = _list.Children.OfType<FrameworkElement>().Select(r => r.Tag as string ?? "").ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (old != null && lit != null && !now.Contains(lit)) was = was with { Sel = null }; // (the highlight goes with the row; another one fades in)
+        NotesMotion.Settle(_list, _sel, was, _file?.Path, how switch { Leaving.Side => 170, Leaving.Cascade => 40, _ => 0 });
+        _selOn = _file?.Path;
+        if (old == null) return;
+        old.RemoveAll(r => now.Contains((string)r.Row.Tag));
+        foreach (var r in old) if (r.Row is Border b && lit != null && Same((string)b.Tag, lit)) b.Background = _sel.Background; // (the highlight was behind the list)
+        NotesMotion.Leave(_ghosts, old, how == Leaving.Cascade);
     }
 
     private static bool Same(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
@@ -1070,7 +1138,7 @@ public sealed partial class NotesWindow : Window
     {
         var list = rows.ToList();
         if (list.Count == 0) return;
-        _list.Children.Add(new TextBlock { Text = name.ToUpper(Loc.Culture), FontSize = 10.5, Foreground = T3, Margin = new Thickness(4, _list.Children.Count == 0 ? 4 : 10, 0, 3) });
+        _list.Children.Add(new TextBlock { Text = name.ToUpper(Loc.Culture), FontSize = 10.5, Foreground = T3, Margin = new Thickness(4, _list.Children.Count == 0 ? 4 : 10, 0, 3), Tag = "#" + name }); // (a Tag: it slides like the rows)
         foreach (var r in list) _list.Children.Add(r);
     }
 
@@ -1085,6 +1153,7 @@ public sealed partial class NotesWindow : Window
     {
         S.NotesRecent.RemoveAll(p => Same(p, path));
         Commit();
+        _leaving = Leaving.Side;
         if (_file != null && Same(_file.Path, path)) OpenFile(null);
         else RenderList();
     }
@@ -1118,6 +1187,12 @@ public sealed partial class NotesWindow : Window
             Padding = new Thickness(10, 8, 10, 8), CornerRadius = new CornerRadius(12), BorderThickness = new Thickness(1), Cursor = Cursors.Hand,
             Background = Clear, BorderBrush = Clear, Child = new StackPanel { Children = { head, line } }, Tag = path,
         };
+        if (remove == null && NoteTags.Of(path) is { } tag)
+        {
+            var inside = row.Child;
+            row.Child = null;
+            row.Child = new Grid { Children = { inside, Ribbon(tag, -8, 1) } };
+        }
         if (x != null)
         {
             row.MouseEnter += (_, _) => x.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(120)));
@@ -1272,9 +1347,7 @@ public sealed partial class NotesWindow : Window
             var pick = kind;
             col.Children.Add(NotesMenu.Item(mark, Loc.T(key), null, () => { pop.IsOpen = false; _editor?.SetKind(pick); _editor?.Focus(); }, on: now == kind));
         }
-        pop.Closed += (_, _) => _popClosed = DateTime.UtcNow;
-        pop.IsOpen = true;
-        NotesMenu.Arrive(panel);
+        NotesMenu.Open(pop, () => _popClosed = DateTime.UtcNow);
     }
 
     /// <summary>The footer's "100%": the scales right above it.</summary>
@@ -1285,7 +1358,7 @@ public sealed partial class NotesWindow : Window
         _scalePop = new System.Windows.Controls.Primitives.Popup
         {
             PlacementTarget = _scaleText, Placement = System.Windows.Controls.Primitives.PlacementMode.Top, VerticalOffset = 10, HorizontalOffset = -12,
-            AllowsTransparency = true, StaysOpen = false, Child = NotesMenu.Panel(row),
+            AllowsTransparency = true, StaysOpen = false,
         };
         foreach (double s in Scales)
         {
@@ -1296,18 +1369,12 @@ public sealed partial class NotesWindow : Window
                 Background = on ? Frozen(Color.FromArgb(0x33, Accent.R, Accent.G, Accent.B)) : Clear,
                 Child = new TextBlock { Text = $"{s * 100:0}%", FontSize = 11.5, Foreground = on ? Frozen(Color.FromRgb(0xFA, 0xD6, 0xFF)) : T2 },
             };
-            if (!on)
-            {
-                item.MouseEnter += (_, _) => item.Background = Frozen(Color.FromArgb(0x26, Accent.R, Accent.G, Accent.B));
-                item.MouseLeave += (_, _) => item.Background = Clear;
-            }
             double pick = s;
             item.MouseLeftButtonUp += (_, e) => { e.Handled = true; _scalePop!.IsOpen = false; SetScale(pick); };
             row.Children.Add(item);
         }
-        _scalePop.Closed += (_, _) => _popClosed = DateTime.UtcNow;
-        _scalePop.IsOpen = true;
-        NotesMenu.Arrive((FrameworkElement)_scalePop.Child, drop: -6);
+        _scalePop.Child = NotesMenu.Panel(NotesMotion.Glide(row, new Size(double.PositiveInfinity, double.PositiveInfinity), 7, _ => Color.FromArgb(0x26, Accent.R, Accent.G, Accent.B)));
+        NotesMenu.Open(_scalePop, () => _popClosed = DateTime.UtcNow, drop: -6);
     }
 
     /// <summary>
@@ -1399,7 +1466,7 @@ public sealed partial class NotesWindow : Window
     {
         for (int i = 0; i < S.NotesRecent.Count; i++) if (Same(S.NotesRecent[i], from)) S.NotesRecent[i] = to;
         for (int i = 0; i < S.NotesPinned.Count; i++) if (Same(S.NotesPinned[i], from)) S.NotesPinned[i] = to;
-        S.NotesCardMoved(from, to);
+        S.NoteMoved(from, to);
         NoteDrafts.Delete(from);
         Commit();
     }
@@ -1553,13 +1620,11 @@ public sealed partial class NotesWindow : Window
 
     private static TextBlock FootText() => new() { FontSize = 10.5, Foreground = T3, Margin = new Thickness(0, 0, 14, 0), VerticalAlignment = VerticalAlignment.Center };
 
-    /// <summary>A button of the title bar (minimize, maximize, close: red under the mouse).</summary>
-    private static Border Caption(string glyph, Action click, bool close = false)
+    /// <summary>A button of the title bar (minimize, maximize, close); the background under the mouse is the row's (<see cref="NotesMotion.Glide"/>).</summary>
+    private static Border Caption(string glyph, Action click)
     {
         var b = new Border { Width = 46, Background = Clear, Child = Glyph(glyph, 10, T2) };
         WindowChrome.SetIsHitTestVisibleInChrome(b, true);
-        b.MouseEnter += (_, _) => b.Background = close ? Frozen(Color.FromRgb(0xC4, 0x2B, 0x1C)) : Pill;
-        b.MouseLeave += (_, _) => b.Background = Clear;
         b.MouseLeftButtonUp += (_, e) => { e.Handled = true; click(); };
         return b;
     }

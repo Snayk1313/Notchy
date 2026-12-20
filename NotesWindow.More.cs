@@ -92,9 +92,7 @@ public sealed partial class NotesWindow
                 });
             }, on: b != _mdBtn && b.Tag is true));
         }
-        pop.Closed += (_, _) => _popClosed = DateTime.UtcNow;
-        pop.IsOpen = true;
-        NotesMenu.Arrive(panel);
+        NotesMenu.Open(pop, () => _popClosed = DateTime.UtcNow);
 #if DEBUG
         TestMenu = panel;
 #endif

@@ -207,7 +207,7 @@ public partial class MainWindow
         }
         S.NotesPinned = S.NotesPinned.Select(p => moved.GetValueOrDefault(p, p)).ToList();
         S.NotesRecent = S.NotesRecent.Select(p => moved.GetValueOrDefault(p, p)).ToList();
-        S.NotesCard = moved.GetValueOrDefault(S.NotesCard, S.NotesCard);
+        foreach (var (from, to) in moved) S.NoteMoved(from, to);
         CommitNotesSettings();
         // a note left in the old folder gives its place to one of the new; a file from elsewhere stays open
         string? After(string path) => moved.TryGetValue(path, out var to) ? to
@@ -392,7 +392,7 @@ public partial class MainWindow
             if (File.Exists(now) && new FileInfo(now).Length == 0)
             {
                 File.Delete(now);
-                S.NotesPinned.Remove(now);
+                S.NoteGone(now);
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { App.Log(ex); }
@@ -411,7 +411,7 @@ public partial class MainWindow
             string now = _noteFile.Rename(want);
             int pin = S.NotesPinned.FindIndex(p => string.Equals(p, old, StringComparison.OrdinalIgnoreCase));
             if (pin >= 0) S.NotesPinned[pin] = now;
-            if (S.NotesCardMoved(old, now) | pin >= 0) CommitNotesSettings();
+            if (S.NoteMoved(old, now) | pin >= 0) CommitNotesSettings();
             if (string.Equals(_noteCreated, old, StringComparison.OrdinalIgnoreCase)) _noteCreated = now;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { App.Log(ex); }
@@ -486,6 +486,12 @@ public partial class MainWindow
             var ink = open || pinned ? Br(NotesColor) : White(0x78);
             var name = new TextBlock { Text = e.Title, FontSize = 11.5, Foreground = open ? Brushes.White : White(0xB3), VerticalAlignment = VerticalAlignment.Center };
             var row = NoteRow(pinned ? "" : e.IsList ? "" : "", name, ink);
+            if (NoteTags.Of(e.Path) is { } tag)
+            {
+                var inside = row.Child;
+                row.Child = null;
+                row.Child = new Grid { Children = { inside, NotesWindow.Ribbon(tag, -7, 0) } };
+            }
             row.ToolTip = e.Preview.Length > 0 ? e.Preview : null;
             row.Tag = e.Path;
             // (the open one's highlight is _notesSel, behind the list, so it can glide to the next one)

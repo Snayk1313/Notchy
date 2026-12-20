@@ -2724,6 +2724,18 @@ public partial class MainWindow : Window
             Application.Current.Shutdown();
             return;
         }
+        if (Environment.GetEnvironmentVariable("NOTCHY_NOTESMOTIONTEST") == "1")
+        {
+            await NotesMotionTestAsync(folder);
+            Application.Current.Shutdown();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("NOTCHY_NOTETAGSTEST") == "1")
+        {
+            await NoteTagsTestAsync(folder);
+            Application.Current.Shutdown();
+            return;
+        }
         if (Environment.GetEnvironmentVariable("NOTCHY_NOTECARDTEST") == "1")
         {
             await NoteCardTestAsync(folder);

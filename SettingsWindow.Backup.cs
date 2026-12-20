@@ -23,6 +23,7 @@ public sealed partial class SettingsWindow
     private int _bkDone = -1; // options changed by the last import (-1: none to undo)
     private readonly List<(string path, byte[] data)> _bkNotes = new(); // (the notes and pictures it brought)
     private bool _bkNotesFailed;
+    private int _bkTagged; // (notes that got their tag back)
 
     private void BackupSection(StackPanel page)
     {
@@ -229,11 +230,14 @@ public sealed partial class SettingsWindow
         if (newAlarms != null) Island?.ReplaceAlarms(newAlarms);
         _bkNotes.Clear();
         _bkNotesFailed = false;
+        _bkTagged = 0;
         if (_bkApply.Contains(SettingsBackup.NotesGroup))
         {
             Island?.SaveOpenNotes();
             try { _bkFile.Notes.Bring(NotesStore.Folder, _bkNotes); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { App.Log(ex); _bkNotesFailed = true; }
+            foreach (var (path, tag, color) in _bkFile.Notes.Tagging(NotesStore.Folder)) { NoteTags.Put(path, NoteTags.Named(tag, color)); _bkTagged++; }
+            if (_bkTagged > 0) AppSettings.Commit();
             Island?.RefreshNotes();
         }
         _bkFile = null;
@@ -295,8 +299,9 @@ public sealed partial class SettingsWindow
     {
         int notes = _bkNotes.Count(n => NotesStore.IsNote(n.path));
         var said = new List<string>();
-        if (_bkDone > 0 || _bkNotes.Count == 0 && !_bkNotesFailed) said.Add(_bkDone == 1 ? Loc.T("bk.done.one") : Loc.F("bk.done", _bkDone));
+        if (_bkDone > 0 || _bkNotes.Count == 0 && _bkTagged == 0 && !_bkNotesFailed) said.Add(_bkDone == 1 ? Loc.T("bk.done.one") : Loc.F("bk.done", _bkDone));
         if (_bkNotes.Count > 0) said.Add(notes > 0 ? Loc.F("bk.done.notes", notes) : Loc.F("bk.done.pics", _bkNotes.Count));
+        if (_bkTagged > 0) said.Add(Loc.F("bk.done.tags", _bkTagged));
         if (_bkNotesFailed) said.Add(Loc.T("bk.done.notesfail"));
         return (_bkNotesFailed ? "" : "✓  ") + string.Join(" ", said);
     }

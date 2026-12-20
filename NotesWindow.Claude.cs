@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
 using System.Windows;
@@ -68,9 +69,7 @@ public sealed partial class NotesWindow
         Add("\uF2B7", english ? "notes.ai.topt" : "notes.ai.toen", () => AskClaude(Loc.T(english ? "notes.ai.p.topt" : "notes.ai.p.toen")));
         col.Children.Add(NotesMenu.Line());
         Add("\uE8BD", "notes.ai.other", OpenClaudeAsk);
-        pop.Closed += (_, _) => _popClosed = DateTime.UtcNow;
-        pop.IsOpen = true;
-        NotesMenu.Arrive(panel);
+        NotesMenu.Open(pop, () => _popClosed = DateTime.UtcNow);
     }
 
     // ---------------------------------------------------------------- the card
@@ -140,11 +139,46 @@ public sealed partial class NotesWindow
         }
     }
 
+    private bool _cardNew; // (just shown: it opens at its size)
+    private double _cardTo;
+
+    /// <summary>The card takes the height of what's in it now, gliding there (asked again on the way: from where it is).</summary>
+    private void GrowCard()
+    {
+        var card = _card!;
+        card.UpdateLayout();
+        double to = ((StackPanel)card.Child).Children.Cast<UIElement>().Sum(c => c.DesiredSize.Height) + card.Padding.Top + card.Padding.Bottom + 2;
+        bool fresh = _cardNew;
+        _cardNew = false;
+        if (!fresh && Math.Abs(to - _cardTo) < 0.5) return;
+        _cardTo = to;
+        card.BeginAnimation(HeightProperty, fresh ? null : new DoubleAnimation(card.ActualHeight, to, TimeSpan.FromMilliseconds(260)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }, FillBehavior = FillBehavior.Stop });
+    }
+
+    private void Say(string text)
+    {
+        if (_cardState!.Text == text) return;
+        _cardState.Text = text;
+        _cardState.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(200)));
+    }
+
+    /// <summary>The card's buttons, popping in one by one.</summary>
+    private void PutActs(params Border[] acts)
+    {
+        _cardActs!.Children.Clear();
+        for (int i = 0; i < acts.Length; i++)
+        {
+            _cardActs.Children.Add(acts[i]);
+            NotesMotion.Pop(acts[i], 0.7, 120 + i * 60, fade: true);
+        }
+    }
+
     private void ShowCard()
     {
         var card = Card();
         if (card.Visibility == Visibility.Visible && !_cardClosing) return;
         _cardClosing = false;
+        _cardNew = true;
         card.Visibility = Visibility.Visible;
         NotesMenu.Arrive(card, 0.98, 8);
     }
@@ -156,12 +190,12 @@ public sealed partial class NotesWindow
         Stop();
         ShowCard();
         _cardOut!.Children.Clear();
-        _cardActs!.Children.Clear();
-        _cardActs.Children.Add(CardButton("notes.ai.discard", false, CloseClaude));
+        PutActs(CardButton("notes.ai.discard", false, CloseClaude));
         bool whole = _editor.ClaudeSource().Whole;
-        _cardState!.Text = Loc.T(whole ? "notes.ai.ask.all" : "notes.ai.ask.sel");
+        Say(Loc.T(whole ? "notes.ai.ask.all" : "notes.ai.ask.sel"));
         _cardAsk!.Text = "";
         _cardAsk.Visibility = Visibility.Visible;
+        GrowCard();
         Look("");
         Dispatcher.BeginInvoke(() => { _cardAsk.Focus(); Keyboard.Focus(_cardAsk); }, System.Windows.Threading.DispatcherPriority.Input);
     }
@@ -175,8 +209,7 @@ public sealed partial class NotesWindow
         ShowCard();
         _cardAsk!.Visibility = Visibility.Collapsed;
         _cardOut!.Children.Clear();
-        _cardActs!.Children.Clear();
-        _cardActs.Children.Add(CardButton("notes.ai.stop", false, CloseClaude));
+        PutActs(CardButton("notes.ai.stop", false, CloseClaude));
         _answer = "";
         _wholeNote = whole;
         if (text.Trim().Length == 0)
@@ -184,7 +217,8 @@ public sealed partial class NotesWindow
             Fail(Loc.T("notes.ai.empty"));
             return;
         }
-        _cardState!.Text = Loc.T("notes.ai.writing");
+        Say(Loc.T("notes.ai.writing"));
+        GrowCard();
         Look("think");
         var runner = _claude = NewRunner();
         runner.TextChanged += t => { if (runner == _claude) Render(_answer = Clean(t)); };
@@ -194,16 +228,18 @@ public sealed partial class NotesWindow
             if (error) { Fail(t); return; }
             _answer = Clean(t.Length > 0 ? t : _answer);
             Render(_answer);
-            _cardState!.Text = Loc.T("notes.ai.done");
+            Say(Loc.T("notes.ai.done"));
             Look("happy");
-            _cardActs!.Children.Clear();
+            var acts = new List<Border>();
             if (_file?.ReadOnly == false)
             {
-                _cardActs.Children.Add(CardButton("notes.ai.replace", false, () => Apply(true)));
-                _cardActs.Children.Add(CardButton("notes.ai.below", true, () => Apply(false)));
+                acts.Add(CardButton("notes.ai.replace", false, () => Apply(true)));
+                acts.Add(CardButton("notes.ai.below", true, () => Apply(false)));
             }
-            _cardActs.Children.Add(CardButton("notes.ai.copy", false, CopyAnswer));
-            _cardActs.Children.Add(CardButton("notes.ai.discard", false, CloseClaude));
+            acts.Add(CardButton("notes.ai.copy", false, CopyAnswer));
+            acts.Add(CardButton("notes.ai.discard", false, CloseClaude));
+            PutActs(acts.ToArray());
+            GrowCard();
         };
         string prompt = task + (_file?.IsMarkdown == false ? " " + Loc.T("notes.ai.p.plain") : "") + "\n\n" + Loc.T(whole ? "notes.ai.p.note" : "notes.ai.p.sel") + "\n<<<\n" + text + "\n>>>";
         runner.Run(prompt, Loc.T("notes.ai.sys"), false, null);
@@ -219,12 +255,12 @@ public sealed partial class NotesWindow
 
     private void Fail(string message)
     {
-        _cardState!.Text = Loc.T("notes.ai.failed");
+        Say(Loc.T("notes.ai.failed"));
         Look("");
         _cardOut!.Children.Clear();
         _cardOut.Children.Add(new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, FontSize = 12.5, Foreground = Frozen(Color.FromRgb(0xFF, 0x9A, 0x8A)) });
-        _cardActs!.Children.Clear();
-        _cardActs.Children.Add(CardButton("notes.ai.discard", false, CloseClaude));
+        PutActs(CardButton("notes.ai.discard", false, CloseClaude));
+        GrowCard();
     }
 
     /// <summary>An answer wrapped in a code fence loses it (it's text for the note).</summary>
@@ -239,10 +275,26 @@ public sealed partial class NotesWindow
     private void Render(string md)
     {
         if (_cardOut == null) return;
-        _cardOut.Children.Clear();
-        foreach (var raw in md.Split('\n'))
+        // (a line keeps its place as the answer comes: only what changed is made again, and a new one rises in)
+        var lines = md.Split('\n');
+        var rows = _cardOut.Children;
+        while (rows.Count > lines.Length) rows.RemoveAt(rows.Count - 1);
+        int before = rows.Count;
+        for (int i = 0; i < lines.Length; i++)
         {
-            string line = raw.TrimEnd();
+            string line = lines[i].TrimEnd();
+            if (i == rows.Count)
+            {
+                var rise = new TranslateTransform();
+                var added = new Border { RenderTransform = rise };
+                double wait = Math.Min(70, 350.0 / lines.Length) * (i - before);
+                rise.BeginAnimation(TranslateTransform.YProperty, NotesMotion.Later(10, 0, 240, wait));
+                added.BeginAnimation(OpacityProperty, NotesMotion.Later(0, 1, 240, wait));
+                rows.Add(added);
+            }
+            var holder = (Border)rows[i];
+            if (holder.Tag as string == line) continue;
+            holder.Tag = line;
             var row = new DockPanel { Margin = new Thickness(0, 1, 0, 1) };
             var m = Regex.Match(line, @"^(\s*)[-*+]\s+\[([ xX])\]\s*(.*)$");
             bool bold = false;
@@ -262,8 +314,9 @@ public sealed partial class NotesWindow
             text = Regex.Replace(text, @"\*\*(.+?)\*\*|__(.+?)__|~~(.+?)~~|\*(.+?)\*", x => x.Groups.Cast<Group>().Skip(1).First(g => g.Success).Value);
             text = Regex.Replace(text, @"\[(.+?)\]\((.+?)\)", "$1");
             row.Children.Add(new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, FontSize = bold ? 13.5 : 12.8, FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal, Foreground = T1, LineHeight = 20 });
-            _cardOut.Children.Add(row);
+            holder.Child = row;
         }
+        GrowCard();
     }
 
     private Border CardButton(string key, bool main, Action click)
@@ -291,7 +344,7 @@ public sealed partial class NotesWindow
     private void CopyAnswer()
     {
         try { Clipboard.SetText(_answer); } catch (System.Runtime.InteropServices.COMException) { return; }
-        _cardState!.Text = Loc.T("notes.ai.copied");
+        Say(Loc.T("notes.ai.copied"));
     }
 
     private void Stop()
