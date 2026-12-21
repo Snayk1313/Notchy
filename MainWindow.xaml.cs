@@ -2585,6 +2585,14 @@ public partial class MainWindow : Window
             await Task.Delay(2500); // (the hello wave at start holds the island closed)
             goto NoticeTests;
         }
+        // copying a code from its notification
+        if (Environment.GetEnvironmentVariable("NOTCHY_CODETEST") == "1")
+        {
+            await Task.Delay(2500); // (the hello wave at start holds the island closed)
+            await CodeTestAsync(folder);
+            Application.Current.Shutdown();
+            return;
+        }
         // the bell clicked with its page already open, and pages swapped quickly: the list must keep taking clicks; then every sound (quick)
         if (Environment.GetEnvironmentVariable("NOTCHY_BELLAGAINTEST") == "1")
         {

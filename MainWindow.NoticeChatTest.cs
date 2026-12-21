@@ -66,7 +66,7 @@ public partial class MainWindow
             for (int i = 0; i < Count && frames.Count > 0; i++)
             {
                 var (at, picture) = frames[Math.Min(frames.Count - 1, (int)Math.Round(i * (frames.Count - 1) / (Count - 1.0)))];
-                var part = new System.Windows.Media.Imaging.CroppedBitmap(picture, new Int32Rect((picture.PixelWidth - W) / 2, 0, W, Math.Min(H, picture.PixelHeight)));
+                var part = new System.Windows.Media.Imaging.CroppedBitmap(picture, new Int32Rect(OnSide ? PlaceRight ? picture.PixelWidth - W : 0 : (picture.PixelWidth - W) / 2, OnSide ? Math.Max(0, picture.PixelHeight - H) : 0, W, Math.Min(H, picture.PixelHeight)));
                 dc.DrawImage(part, new Rect(i % Cols * W, i / Cols * H, W, part.PixelHeight));
                 dc.DrawText(new FormattedText($"{at:0} ms", System.Globalization.CultureInfo.InvariantCulture, FlowDirection.LeftToRight, new Typeface("Segoe UI"), 14, Brushes.Yellow, 1), new Point(i % Cols * W + 6, i / Cols * H + H - 22));
             }

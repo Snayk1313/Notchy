@@ -72,6 +72,7 @@ public partial class MainWindow
         _noticePanel = new Grid { Height = NoticeHeight, VerticalAlignment = VerticalAlignment.Top, Opacity = 0, IsHitTestVisible = false, Cursor = Cursors.Hand };
         _noticePanel.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         _noticePanel.ColumnDefinitions.Add(new ColumnDefinition());
+        _noticePanel.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); // (the button that copies a code)
         _noticeAvatar = new Border { Width = 40, Height = 40, CornerRadius = new CornerRadius(20), Margin = new Thickness(20, 4, 12, 0), VerticalAlignment = VerticalAlignment.Center,
             Background = White(0x14) };
         _noticePanel.Children.Add(_noticeAvatar);
@@ -91,17 +92,22 @@ public partial class MainWindow
         _noticeMore = new TextBlock { FontSize = 10, FontWeight = FontWeights.Bold, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 6, 18, 0), Visibility = Visibility.Collapsed };
         Grid.SetColumn(_noticeMore, 1);
+        Grid.SetColumnSpan(_noticeMore, 2);
         _noticePanel.Children.Add(_noticeMore);
 
         var close = NoticeCloseButton();
         close.HorizontalAlignment = HorizontalAlignment.Right;
         close.Margin = new Thickness(0, 4, 16, 0);
         Grid.SetColumn(close, 1);
+        Grid.SetColumnSpan(close, 2);
         _noticePanel.Children.Add(close);
 
         // a click on the card opens the app; dragging it sideways dismisses it
         _noticePanel.RenderTransform = _noticeCardMove;
         MakeSwipeable(_noticePanel, _noticeCardMove, close, ClickNotice, pull: down => PullNotice(down, _noticeTitle, _noticeBody));
+        _cardCodeSlot = new Border { VerticalAlignment = VerticalAlignment.Center, Margin = CardCodeRest, Visibility = Visibility.Collapsed };
+        Grid.SetColumn(_cardCodeSlot, 2);
+        _noticePanel.Children.Add(_cardCodeSlot);
         ((Panel)CompactPanel.Parent).Children.Add(_noticePanel);
 
         BuildNoticePill();
@@ -320,7 +326,9 @@ public partial class MainWindow
         }
         var n = _noticeQueue.Dequeue();
         _noticeShown = n;
+        ShowNoticeCode(n);
         SetNoticeCardOpen(false);
+        _noticeTexts.Margin = NoticeTextsRest;
         _noticePulledShut = _noticeClosing = false;
         _noticeCloseVersion++; // (a pull still folding the one before doesn't touch this one)
         foreach (var t in new[] { _noticeTexts, (FrameworkElement)_pillTitle.Parent })
@@ -354,7 +362,7 @@ public partial class MainWindow
             ShowNoticePill(n);
             return;
         }
-        ShowTransient(CompactMode.Notice, "", "", NoticeSeconds);
+        ShowTransient(CompactMode.Notice, "", "", NoticeStays);
         if (_state == IslandState.Compact && _compactMode == CompactMode.Notice) Fade(_noticePanel, true); // (the one before may have been swiped away)
     }
 
@@ -441,8 +449,9 @@ public partial class MainWindow
         var pillTexts = (FrameworkElement)_pillTitle.Parent;
         var parts = new (FrameworkElement el, Thickness rest)[]
         {
-            (_noticeAvatar, new Thickness(20, 4, 12, 0)), (_noticeTexts, new Thickness(0, 4, 44, 0)),
+            (_noticeAvatar, new Thickness(20, 4, 12, 0)), (_noticeTexts, NoticeTextsRest),
             (_pillAvatar, new Thickness(0, 0, 12, 0)), (pillTexts, new Thickness(0)),
+            (_cardCodeSlot, CardCodeRest), (_pillCodeSlot, PillCodeRest), (_pillMore, new Thickness(8, 0, 0, 0)),
         };
         if (!open)
         {
@@ -479,7 +488,7 @@ public partial class MainWindow
             tb.TextWrapping = TextWrapping.Wrap;
             FitEmojiText(tb); // (with emojis: all of it, no longer cut)
         }
-        _noticeBody.MaxHeight = _pillText.MaxHeight = NoticeCardBodyLines * 16;
+        _noticeBody.MaxHeight = _pillText.MaxHeight = (_noticeCode != null ? CodeBodyLines : NoticeCardBodyLines) * 16;
         // where the text starts (it doesn't move) + all of it + the same room under it
         double Opened(FrameworkElement texts, FrameworkElement frame, double below, double least)
         {
@@ -550,7 +559,7 @@ public partial class MainWindow
         CheckCardStillFits();
         if (_noticeInPill)
         {
-            if (_noticePill.IsMouseOver || _noticeSwiping) _pillUntil = DateTime.UtcNow.AddSeconds(PillKeepSeconds);
+            if (_noticePill.IsMouseOver || _noticeSwiping) _pillUntil = KeepNotice(_pillUntil, PillKeepSeconds);
             HoverOpensNotice(_noticePill.IsMouseOver && !_pillMorphing && _noticeShown.Local == null, _pillTitle, _pillText);
             if (DateTime.UtcNow < _pillUntil)
             {
@@ -563,7 +572,7 @@ public partial class MainWindow
             return;
         }
         // reading it: it waits while the mouse is on it (and, after a moment there, shows all of its text)
-        if (_transient == CompactMode.Notice && (_noticePanel.IsMouseOver || _noticeSwiping)) _transientUntil = DateTime.UtcNow.AddSeconds(1.5);
+        if (_transient == CompactMode.Notice && (_noticePanel.IsMouseOver || _noticeSwiping)) _transientUntil = KeepNotice(_transientUntil, 1.5);
         HoverOpensNotice(_transient == CompactMode.Notice && _noticePanel.IsMouseOver, _noticeTitle, _noticeBody);
         if (_transient == CompactMode.Notice && DateTime.UtcNow < _transientUntil) return;
         _noticeShown = null;
@@ -2110,6 +2119,12 @@ public partial class MainWindow
             badge.VerticalAlignment = VerticalAlignment.Center;
             badge.Margin = new Thickness(0, 0, 6, 0);
             right.Children.Add(badge);
+        }
+        if (NoticeCode.Find(n.Title, n.Body) is { } code)
+        {
+            var copyCode = NoticeCodeButton(code);
+            copyCode.Margin = new Thickness(0, 0, 6, 0);
+            right.Children.Add(copyCode);
         }
         right.Children.Add(more);
         right.Children.Add(when);

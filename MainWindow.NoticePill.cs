@@ -61,6 +61,9 @@ public partial class MainWindow
         texts.Children.Add(_pillTitle);
         texts.Children.Add(_pillText);
         row.Children.Add(texts);
+        _pillCodeSlot = new Border { VerticalAlignment = VerticalAlignment.Center, Margin = PillCodeRest, Visibility = Visibility.Collapsed };
+        Grid.SetColumn(_pillCodeSlot, 2);
+        row.Children.Add(_pillCodeSlot);
         _pillMore = new TextBlock { FontSize = 10, FontWeight = FontWeights.Bold, Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0), Visibility = Visibility.Collapsed };
         Grid.SetColumn(_pillMore, 3);
         row.Children.Add(_pillMore);
@@ -406,7 +409,7 @@ public partial class MainWindow
     {
         ResetPillShape();
         _noticeInPill = true;
-        _pillUntil = DateTime.UtcNow.AddSeconds(NoticeSeconds);
+        _pillUntil = DateTime.UtcNow.AddSeconds(NoticeStays);
         FillNoticePill(n);
         _noticePill.Visibility = Visibility.Visible;
         _pillCenter = _pillTop = double.NaN; // (a new pill starts in its place, no glide from the last one's)

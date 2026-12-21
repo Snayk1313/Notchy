@@ -881,9 +881,9 @@ public static class ScreenContext
 
     /// <summary>
     /// Clipboard text that Windows' clipboard history (Win+V) and cloud clipboard skip: Notchy's temporary
-    /// pastes and the restore of what you had copied would otherwise pile up there.
+    /// pastes and the restore of what you had copied would otherwise pile up there. False when it couldn't copy.
     /// </summary>
-    public static void SetClipboardPrivately(string text)
+    public static bool SetClipboardPrivately(string text)
     {
         var data = new System.Windows.DataObject();
         data.SetData(System.Windows.DataFormats.UnicodeText, text);
@@ -896,13 +896,14 @@ public static class ScreenContext
             try
             {
                 System.Windows.Clipboard.SetDataObject(data, true);
-                return;
+                return true;
             }
             catch
             {
                 System.Threading.Thread.Sleep(50);
             }
         }
+        return false;
     }
 
     // ------------------------------------------------------------------ classic Win32 text boxes

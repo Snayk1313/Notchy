@@ -300,6 +300,7 @@ public partial class MainWindow
         double dx = p.X - center.X, dy = p.Y - center.Y;
         double tx = sleepy ? 0 : Math.Clamp(dx / 320, -1, 1) * 3.4;
         double ty = sleepy ? 1 : Math.Clamp(dy / 320, -1, 1) * 1.8;
+        if (_noticeInPill && _noticeCode != null) (tx, ty) = (0, 3); // (down, at the code under it)
         if (EyesLook.HasAnimatedProperties)
         {
             EyesLook.BeginAnimation(TranslateTransform.XProperty, null);
