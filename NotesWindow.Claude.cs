@@ -140,7 +140,8 @@ public sealed partial class NotesWindow
     {
         if (_editor == null) return;
         _editor.HoldSource();
-        var (text, whole) = _editor.ClaudeSource();
+        var ed = _editor;
+        var (text, whole) = ed.ClaudeSource();
         Stop();
         ShowCard();
         _cardOut!.Children.Clear();
@@ -158,21 +159,30 @@ public sealed partial class NotesWindow
         var runner = _claude = NewRunner();
         StarSpins(true);
         runner.TextChanged += t => { if (runner == _claude) Render(_answer = Clean(t)); };
-        runner.Finished += (t, error) =>
+        runner.Finished += async (t, error) =>
         {
             if (runner != _claude) return;
+            if (error) { _claude = null; StarSpins(false); Fail(t); return; }
+            _answer = Clean(t.Length > 0 ? t : _answer);
+            if (_answer.Contains("](foto:", StringComparison.OrdinalIgnoreCase))
+            {
+                // a photo of something new in the note: found now, so that the card's buttons put it in ready
+                Say(Loc.T("notes.new.photos"));
+                string withPhotos = await WithPhotos(_answer, ed.Folder);
+                if (runner != _claude) return;
+                _answer = withPhotos;
+            }
             _claude = null;
             StarSpins(false);
-            if (error) { Fail(t); return; }
-            _answer = Clean(t.Length > 0 ? t : _answer);
             Render(_answer);
             Say(Loc.T("notes.ai.done"));
             Look("happy");
             var acts = new List<Border>();
             if (_file?.ReadOnly == false)
             {
-                acts.Add(Hinted(CardButton("notes.ai.replace", false, () => Apply(true)), true));
-                acts.Add(Hinted(CardButton("notes.ai.below", true, () => Apply(false)), false));
+                bool changed = Continues(text, _answer);
+                acts.Add(Hinted(CardButton("notes.ai.replace", changed, () => Apply(true)), true));
+                acts.Add(Hinted(CardButton("notes.ai.below", !changed, () => Apply(false)), false));
             }
             acts.Add(CardButton("notes.ai.copy", false, CopyAnswer));
             acts.Add(CardButton("notes.ai.discard", false, CloseClaude));
@@ -180,7 +190,26 @@ public sealed partial class NotesWindow
             GrowCard();
         };
         string prompt = task + (_file?.IsMarkdown == false ? " " + Loc.T("notes.ai.p.plain") : "") + "\n\n" + Loc.T(whole ? "notes.ai.p.note" : "notes.ai.p.sel") + "\n<<<\n" + text + "\n>>>";
-        runner.Run(prompt, Loc.T("notes.ai.sys"), false, null);
+        runner.Run(prompt, Loc.T("notes.ai.sys") + (_file?.IsMarkdown == true ? Loc.T("notes.ai.sys.photos") : ""), false, null);
+    }
+
+    /// <summary>The answer is the same text with changes (most of its lines are still there): putting it below would repeat it all.</summary>
+    internal static bool Continues(string text, string answer)
+    {
+        static string[] Rows(string s) => s.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).ToArray();
+        var (had, has) = (Rows(text), Rows(answer).ToHashSet());
+        return had.Length >= 3 && had.Count(has.Contains) * 2 >= had.Length;
+    }
+
+    /// <summary>An answer with the photos it asks for in it; a line whose photo isn't found goes.</summary>
+    private static async System.Threading.Tasks.Task<string> WithPhotos(string text, string folder)
+    {
+        var lines = text.Split('\n');
+        var names = lines.Select(NotePhotos.AskedIn).Where(p => p != null).Select(p => p!.Value.Name).Distinct(StringComparer.OrdinalIgnoreCase).Take(NotePhotos.Most).ToList();
+        var photos = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        var found = await NotePhotos.FindAsync(names, default);
+        foreach (string name in names) photos[name] = found.TryGetValue(name, out var p) ? await NotePhotos.KeepAsync(folder, name, p, default) : null;
+        return string.Join('\n', lines.Select(l => WithPhoto(l, photos, null)).Where(l => l != null));
     }
 
     private IChatRunner NewRunner()
@@ -237,6 +266,16 @@ public sealed partial class NotesWindow
             var m = Regex.Match(line, @"^(\s*)[-*+]\s+\[([ xX])\]\s*(.*)$");
             bool bold = false;
             string text = line;
+            // a picture: just its caption, with a small frame
+            if (Regex.Match(line, @"^!\[([^\]]*)\]\(") is { Success: true } pic)
+            {
+                var frame = Glyph("\uEB9F", 12, Orange);
+                frame.Margin = new Thickness(0, 0, 8, 0);
+                row.Children.Add(frame);
+                row.Children.Add(new TextBlock { Text = new MdImage(pic.Groups[1].Value, "").Sized(null).Alt is { Length: > 0 } says ? says : Loc.T("notes.image"), FontSize = 13, Foreground = T3, LineHeight = 20, TextTrimming = TextTrimming.CharacterEllipsis });
+                holder.Child = row;
+                continue;
+            }
             if (m.Success)
             {
                 var box = new Border
@@ -342,9 +381,16 @@ public sealed partial class NotesWindow
 /// <summary>A pretend Claude for the tests: the answer comes a few letters at a time.</summary>
 internal sealed class FakeRunner : IChatRunner
 {
-    private readonly string _answer;
-    private System.Windows.Threading.DispatcherTimer? _timer;
-    public FakeRunner(string answer) => _answer = answer;
+    private string _answer;
+    /// <summary>What it answers when it isn't asked to look things up.</summary>
+    public string? Plain { get; init; }
+    private readonly string[] _looks;
+    private global::System.Windows.Threading.DispatcherTimer? _timer;
+    /// <summary>What it "looks up" first, 400 ms each; "erro: …" as the answer fails with that.</summary>
+    public FakeRunner(string answer, params string[] looks) => (_answer, _looks) = (answer, looks);
+    public event Action<string>? Searching;
+    public bool Research { get; set; }
+    public string System { get; private set; } = "";
     public event Action<string>? TextChanged;
     public event Action<string, bool>? Finished;
     public bool Busy => _timer != null;
@@ -352,12 +398,21 @@ internal sealed class FakeRunner : IChatRunner
     public void Cancel() { _timer?.Stop(); _timer = null; }
     public void Run(string prompt, string systemPrompt, bool followUp, string? imagePath)
     {
-        Prompt = prompt;
-        int at = 0;
-        _timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(30) };
+        (Prompt, System) = (prompt, systemPrompt);
+        int at = 0, look = Research ? 0 : _looks.Length, wait = 0;
+        if (!Research && Plain != null) _answer = Plain;
+        _timer = new global::System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(30) };
         _timer.Tick += (_, _) =>
         {
-            at = Math.Min(_answer.Length, at + 6);
+            if (look < _looks.Length || wait > 0)
+            {
+                if (wait-- > 0) return;
+                Searching?.Invoke(_looks[look++]);
+                wait = 13;
+                return;
+            }
+            if (_answer.StartsWith("erro: ")) { Cancel(); Finished?.Invoke(_answer[6..], true); return; }
+            at = Math.Min(_answer.Length, at + (Research || Plain != null ? 24 : 6));
             TextChanged?.Invoke(_answer[..at]);
             if (at < _answer.Length) return;
             Cancel();

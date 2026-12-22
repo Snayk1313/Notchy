@@ -28,6 +28,11 @@ public sealed class ClaudeRunner : IChatRunner
     /// <summary>Final text and whether it is an error (UI thread).</summary>
     public event Action<string, bool>? Finished;
 
+    public event Action<string>? Searching;
+
+    /// <summary>It may search the internet (and only that: what it reads there must not reach the PC's files), and only the answer's own message counts, not what it says between searches.</summary>
+    public bool Research { get; set; }
+
     public bool Busy { get; private set; }
 
     public ClaudeRunner(Dispatcher ui) => _ui = ui;
@@ -162,12 +167,22 @@ public sealed class ClaudeRunner : IChatRunner
         Busy = false;
     }
 
+    /// <summary>What a message of Claude's searches for; null when it doesn't.</summary>
+    private static string? LookedUp(JsonElement root)
+    {
+        if (!root.TryGetProperty("message", out var msg) || !msg.TryGetProperty("content", out var parts) || parts.ValueKind != JsonValueKind.Array) return null;
+        foreach (var part in parts.EnumerateArray())
+            if (part.TryGetProperty("type", out var t) && t.GetString() == "tool_use" && part.TryGetProperty("input", out var input) && input.TryGetProperty("query", out var q)) return q.GetString();
+        return null;
+    }
+
     /// <param name="followUp">Continue the previous conversation (claude --continue).</param>
     /// <param name="imagePath">Not used here: the prompt tells Claude to open the image with its Read tool.</param>
     public void Run(string prompt, string systemPrompt, bool followUp, string? imagePath)
     {
         Cancel();
         int id = ++_runId;
+        bool research = Research;
         Busy = true;
         void Fail(string message) => _ = _ui.InvokeAsync(() =>
         {
@@ -204,7 +219,7 @@ public sealed class ClaudeRunner : IChatRunner
             foreach (var a in new[]
                      {
                          "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-                         "--max-turns", "4", "--tools", "Read", "--allowedTools", "Read", "--append-system-prompt", systemPrompt,
+                         "--max-turns", research ? "10" : "4", "--tools", research ? "WebSearch" : "Read", "--allowedTools", research ? "WebSearch" : "Read", "--append-system-prompt", systemPrompt,
                          "--strict-mcp-config", "--disable-slash-commands", "--no-chrome",
                          "--setting-sources", UserSettingsNeeded() ? "user" : ""
                      })
@@ -276,11 +291,12 @@ public sealed class ClaudeRunner : IChatRunner
                                 if ((DateTime.Now - lastPush).TotalMilliseconds > 50)
                                 {
                                     lastPush = DateTime.Now;
-                                    string snapshot = text.ToString();
+                                    string snapshot = research ? text.ToString(messageStart, text.Length - messageStart) : text.ToString();
                                     _ = _ui.InvokeAsync(() => { if (id == _runId) TextChanged?.Invoke(snapshot); });
                                 }
                             }
                         }
+                        else if (research && type == "assistant" && LookedUp(root) is { } query) _ = _ui.InvokeAsync(() => { if (id == _runId) Searching?.Invoke(query); });
                         else if (type == "assistant" && text.Length == 0 && root.TryGetProperty("message", out var msg) &&
                                  msg.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Array)
                         {

@@ -234,8 +234,13 @@ public sealed partial class NotesWindow : Window
         };
         NotesMotion.Lift(newBtn, Accent, Color.FromArgb(0x26, Accent.R, Accent.G, Accent.B), Color.FromArgb(0x3D, Accent.R, Accent.G, Accent.B));
         newBtn.MouseLeftButtonUp += (_, e) => { e.Handled = true; NewNote(); };
-        DockPanel.SetDock(newBtn, Dock.Top);
-        side.Children.Add(newBtn);
+        var newLine = new DockPanel();
+        var askBtn = AskButton(); // (NotesWindow.ClaudeSheet.cs)
+        DockPanel.SetDock(askBtn, Dock.Right);
+        newLine.Children.Add(askBtn);
+        newLine.Children.Add(newBtn);
+        DockPanel.SetDock(newLine, Dock.Top);
+        side.Children.Add(newLine);
 
         _search = Box(Loc.T("notes.search"), out var searchBox, "");
         searchBox.Margin = new Thickness(0, 0, 0, 6);
@@ -340,7 +345,8 @@ public sealed partial class NotesWindow : Window
         var metaRow = BuildMetaRow(); // (NotesWindow.Tags.cs)
         DockPanel.SetDock(metaRow, Dock.Top);
         body.Children.Add(metaRow);
-        body.Children.Add(new Grid { Children = { _host, CardRoom() } });
+        _pen.RenderTransform = new TransformGroup { Children = { _penSize, _penTurn, _penAt } };
+        body.Children.Add(new Grid { Children = { _host, EmptyHint(), CardRoom(), _pen } });
 
         BuildFoot(page); // (NotesWindow.Foot.cs)
 
@@ -359,7 +365,7 @@ public sealed partial class NotesWindow : Window
             Zoom(_zoom + (e.Delta > 0 ? 0.1 : -0.1));
         };
         Activated += (_, _) => CheckDisk();
-        Closing += (_, _) => { LeaveFile(); DropEmptyCreated(null); SavePlace(); };
+        Closing += (_, _) => { EndJob(); LeaveFile(); DropEmptyCreated(null); SavePlace(); };
         // files dragged in open here (before the editor, which would paste them into the text)
         _root.AllowDrop = true;
         _root.PreviewDragOver += (_, e) =>
@@ -406,7 +412,7 @@ public sealed partial class NotesWindow : Window
         void Mark(string what) => marks.Add($"{what} {clock.ElapsedMilliseconds}");
         LeaveFile();
         Mark("deixar a anterior");
-        _memory.Keep(_file?.Path, _editor);
+        if (!JobHere) _memory.Keep(_file?.Path, _editor);
         DropEmptyCreated(keepCreated ? path : null);
         if (path != null && !File.Exists(path))
         {
@@ -434,6 +440,7 @@ public sealed partial class NotesWindow : Window
         var was = NotesMotion.Read(_list, _sel);
         int dir = _file != null && !Same(_file.Path, file.Path) && was.Rows.TryGetValue(file.Path, out double to) && was.Rows.TryGetValue(_file.Path, out double from) ? Math.Sign(to - from) : 0;
         if (dir == 0 && (_returning || _leaving == Leaving.Side)) dir = 1; // (deleted or brought back: it has no side to come from)
+        bool same = _file != null && Same(_file.Path, file.Path);
         _file = file;
         _dirty = _failed = false;
         if (!InFolder(file.Path)) Remember(file.Path);
@@ -443,9 +450,9 @@ public sealed partial class NotesWindow : Window
         // what was typed here and not saved last time comes back
         string? draft = NoteDrafts.Read(file.Path);
         string text = draft != null && !file.ReadOnly ? draft : file.Text;
-        var back = huge ? null : _memory.Take(file.Path, file.IsMarkdown, text);
+        var back = huge || JobHere ? null : _memory.Take(file.Path, file.IsMarkdown, text);
         var ed = back ?? NewEditor(file, huge);
-        ed.ReadOnly = file.ReadOnly;
+        ed.ReadOnly = file.ReadOnly || JobHere;
         ed.Wrap = _wrap;
         NotePeek.Drop(_grid);
         ed.LayoutTransform = new ScaleTransform(_zoom, _zoom);
@@ -469,12 +476,9 @@ public sealed partial class NotesWindow : Window
         _host.Child = ed;
         _host.Margin = new Thickness(file.IsMarkdown ? -6 : -2, 0, 0, 0); // (each editor's own inner gap: the text lines up with the title)
         _title.Text = TitleOf(file);
-        _title.IsReadOnly = !IsNote;
-        _format.Visibility = file.IsMarkdown && !file.ReadOnly ? Visibility.Visible : Visibility.Collapsed;
-        _wrapBtn.Visibility = file.IsMarkdown || huge ? Visibility.Collapsed : Visibility.Visible;
-        _mdBtn.Visibility = file.IsMarkdown || file.ReadOnly ? Visibility.Collapsed : Visibility.Visible;
-        _claudeBtn!.Visibility = file.ReadOnly || huge ? Visibility.Collapsed : Visibility.Visible;
+        ShowTools();
         CloseClaude(); // (its answer was about the other note)
+        ShowJob(same);
         FindSoon();
         NotesMotion.Enter(_body, dir, 22);
         Caption($"{TitleOf(file)} - {Loc.T("notes.window")}");
@@ -495,6 +499,18 @@ public sealed partial class NotesWindow : Window
         Dispatcher.InvokeAsync(() => { if (IsActive && !stay && !_search.IsKeyboardFocused) ed.Focus(); }, DispatcherPriority.Input);
     }
 
+    /// <summary>The tools this file can use (none while Claude is still writing it).</summary>
+    private void ShowTools()
+    {
+        if (_file is not { } file) return;
+        bool huge = file.Text.Length > NoteFile.MaxEditBytes, job = JobHere;
+        _title.IsReadOnly = !IsNote || job;
+        _format.Visibility = file.IsMarkdown && !file.ReadOnly && !job ? Visibility.Visible : Visibility.Collapsed;
+        _wrapBtn.Visibility = file.IsMarkdown || huge ? Visibility.Collapsed : Visibility.Visible;
+        _mdBtn.Visibility = file.IsMarkdown || file.ReadOnly ? Visibility.Collapsed : Visibility.Visible;
+        _claudeBtn!.Visibility = file.ReadOnly || huge || job ? Visibility.Collapsed : Visibility.Visible;
+    }
+
     private readonly NoteMemory _memory = new();
 
     private NoteEditor NewEditor(NoteFile file, bool huge)
@@ -502,6 +518,7 @@ public sealed partial class NotesWindow : Window
         var ed = huge ? NoteEditor.Viewer(file.Text, Accent, 14) : new NoteEditor(file.IsMarkdown, Accent, 14) { Folder = Path.GetDirectoryName(Path.GetFullPath(file.Path))! };
         ed.PictureOpened += (from, shown, picture) => NotePeek.Open(_grid, from, shown, picture, 12);
         ed.PictureInPlain += () => OfferMd(() => _editor?.PastePicture());
+        ed.PictureSwap += (row, i, pic) => ShowSwap(ed, row, i, pic);
         ed.PictureFailed += () => { ShowBar(Loc.T("notes.image.failed")); _barTimer.Start(); };
         ed.Changed += () =>
         {
@@ -512,6 +529,7 @@ public sealed partial class NotesWindow : Window
             _countTimer.Stop();
             _countTimer.Start();
             UpdateStatus();
+            ShowHint();
             ShowFormats(); // (a format applied keeps the caret where it was)
         };
         ed.HitsChanged += () => { if (ed == _editor) ShowHits(); };
@@ -540,7 +558,7 @@ public sealed partial class NotesWindow : Window
     }
 
     /// <summary>The app is closing: nothing typed is lost.</summary>
-    internal void SaveForExit() => LeaveFile();
+    internal void SaveForExit() { EndJob(); LeaveFile(); DropEmptyCreated(null); }
 
     /// <summary>A note saves itself (this runs a moment after typing stops); a file from elsewhere only on Ctrl+S.</summary>
     internal void Flush()
@@ -662,6 +680,7 @@ public sealed partial class NotesWindow : Window
     private void NewNote()
     {
         LeaveFile();
+        if (_job == null || !JobHere) CloseSheet();
         // the empty note you're already on is the new note
         if (IsNote && _editor != null && _editor.Text.Length == 0 && !File.Exists(_file!.Path)) { FocusTitle(); return; }
         string path;
@@ -693,7 +712,7 @@ public sealed partial class NotesWindow : Window
     /// <summary>The title box (notes only): renames the file; the name is the title, as in Obsidian.</summary>
     private void RenameNote()
     {
-        if (_file == null || !IsNote) return;
+        if (_file == null || !IsNote || JobHere) return;
         string want = _title.Text.Trim();
         if (want.Length == 0 || want == _file.Title) { _title.Text = _file.Title; return; }
         Flush();
@@ -701,15 +720,21 @@ public sealed partial class NotesWindow : Window
         try
         {
             string now = _file.Rename(want);
-            int pin = S.NotesPinned.FindIndex(p => string.Equals(p, old, StringComparison.OrdinalIgnoreCase));
-            if (pin >= 0) S.NotesPinned[pin] = now;
-            if (S.NoteMoved(old, now) | pin >= 0) Commit();
+            NoteHasMoved(old, now);
             if (string.Equals(_created, old, StringComparison.OrdinalIgnoreCase)) _created = now;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { App.Log(ex); }
         _title.Text = _file.Title;
         Title = $"{_file.Title} - {Loc.T("notes.window")}";
         RenderList();
+    }
+
+    /// <summary>A note's file has another name now: its pin and tag go along.</summary>
+    private static void NoteHasMoved(string old, string now)
+    {
+        int pin = S.NotesPinned.FindIndex(p => string.Equals(p, old, StringComparison.OrdinalIgnoreCase));
+        if (pin >= 0) S.NotesPinned[pin] = now;
+        if (S.NoteMoved(old, now) | pin >= 0) Commit();
     }
 
     private void TogglePin()
@@ -748,6 +773,8 @@ public sealed partial class NotesWindow : Window
     private void DeleteNote()
     {
         if (_file == null || !IsNote) return;
+        if (JobHere) DropJob(null, ask: false);
+        CloseSheet();
         string path = _file.Path;
         var color = NoteTags.Of(path)?.Ink ?? Accent; // (read now: it loses its tag below)
         Action? undo = null;
@@ -934,6 +961,7 @@ public sealed partial class NotesWindow : Window
     private bool Keyed(Key key, ModifierKeys mods, bool repeat)
     {
         bool ctrl = mods == ModifierKeys.Control, ctrlShift = mods == (ModifierKeys.Control | ModifierKeys.Shift);
+        if (ctrl && key == Key.V && _swap is { IsOpen: true } && _swapPaste!()) return true;
         if (key == Key.Escape && mods == ModifierKeys.None && ClaudeOpen && !NotePeek.IsOpen && !NotesMenu.IsFrom(_root)) { CloseClaude(); return true; }
         if (key == Key.Escape && mods == ModifierKeys.None && _footUp && !NotePeek.IsOpen && !NotesMenu.IsFrom(_root)) { CloseFoot(); return true; }
         if (key == Key.Escape && mods == ModifierKeys.None && Shown(_findBar) && !NotePeek.IsOpen && !NotesMenu.IsFrom(_root) && (InText || _findBar.IsAncestorOf(KeyAt!))) { CloseFind(); return true; }
@@ -1118,6 +1146,7 @@ public sealed partial class NotesWindow : Window
     }
 
     private Border NoteItem(NoteEntry e, bool pinned) =>
+        IsJob(e.Path) ? Item(e.Path, "✦", _job!.Writing ? _job.Title : e.Title, e.Modified.ToString("HH:mm"), Loc.T(_job.Writing ? "notes.new.row.write" : "notes.new.row.search"), pinned) :
         Item(e.Path, pinned ? "" : e.IsList ? "" : "", e.Title, e.Modified.Date == DateTime.Today ? e.Modified.ToString("HH:mm") : When(e.Modified, false), e.Preview, pinned);
 
     private Border FileItem(string path) =>
@@ -1177,6 +1206,14 @@ public sealed partial class NotesWindow : Window
         if (!open && !wasOpen && _keptBefore.Remove(path, out var kept) && kept.Says.Equals(says)) { _kept[path] = kept; return kept.Row; }
         var icon = Glyph(glyph, 10, accent || open ? Br(NoteTags.Of(path)?.Ink ?? Accent) : T3);
         icon.Width = 17;
+        if (glyph == "✦")
+        {
+            // Claude is making this one: its star goes round
+            var turn = new RotateTransform();
+            icon = new TextBlock { Text = glyph, FontSize = 11, Foreground = Orange, VerticalAlignment = VerticalAlignment.Center, RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = turn, Margin = new Thickness(1, 0, 6, 0) };
+            icon.Loaded += (_, _) => turn.BeginAnimation(RotateTransform.AngleProperty, new DoubleAnimation(0, 360, TimeSpan.FromMilliseconds(1300)) { RepeatBehavior = RepeatBehavior.Forever });
+            icon.Unloaded += (_, _) => turn.BeginAnimation(RotateTransform.AngleProperty, null);
+        }
         var head = new DockPanel();
         Border? x = null;
         if (remove != null)

@@ -22,6 +22,12 @@ public interface IChatRunner
     /// <summary>Final text and whether it is an error (UI thread).</summary>
     event Action<string, bool>? Finished;
 
+    /// <summary>What it's looking up on the internet now (UI thread); not every one tells.</summary>
+    event Action<string>? Searching;
+
+    /// <summary>May look things up on the internet before answering, and take its time.</summary>
+    bool Research { get; set; }
+
     bool Busy { get; }
     void Cancel();
     void Run(string prompt, string systemPrompt, bool followUp, string? imagePath);
@@ -87,7 +93,10 @@ public sealed class GeminiRunner : IChatRunner
 
     /// <summary>A quick job (spelling, translation): the light model goes first.</summary>
     public bool Quick { get; set; }
-    private const int MaxHistoryMessages = 12, PushEveryMs = 50, AnswerTimeoutSeconds = 120, CheckTimeoutSeconds = 12, FirstWordsTimeoutSeconds = 8, SlowModelMinutes = 30;
+    public bool Research { get; set; }
+    /// <summary>(Google doesn't say what it looks up.)</summary>
+    public event Action<string>? Searching { add { } remove { } }
+    private const int MaxHistoryMessages = 12, PushEveryMs = 50, AnswerTimeoutSeconds = 120, ResearchSeconds = 240, CheckTimeoutSeconds = 12, FirstWordsTimeoutSeconds = 8, SlowModelMinutes = 30;
 
     private static string BaseUrl =>
 #if DEBUG
@@ -242,7 +251,7 @@ public sealed class GeminiRunner : IChatRunner
             searching = body.ToJsonString();
         }
 
-        var cts = new CancellationTokenSource(TimeSpan.FromSeconds(AnswerTimeoutSeconds));
+        var cts = new CancellationTokenSource(TimeSpan.FromSeconds(Research ? ResearchSeconds : AnswerTimeoutSeconds));
         _cts = cts;
         bool quick = Quick;
         _ = Task.Run(() => StreamAsync(id, key, searching ?? plain, searching != null ? plain : null, question, cts, quick));
@@ -274,7 +283,7 @@ public sealed class GeminiRunner : IChatRunner
             {
                 bool last = model == order[^1];
                 using var attempt = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
-                attempt.CancelAfter(TimeSpan.FromSeconds(FirstWordsTimeoutSeconds)); // no first words in time: the other model gets a chance
+                attempt.CancelAfter(TimeSpan.FromSeconds(Research ? ResearchSeconds / 2 : FirstWordsTimeoutSeconds)); // no first words in time: the other model gets a chance
                 try
                 {
                     using var response = await SendAsync(model, key, json, attempt.Token) is var first && plain != null && (int)first.StatusCode is 400 or 403 or 429

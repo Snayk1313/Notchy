@@ -121,6 +121,7 @@ public sealed partial class NotesWindow
             if (buttons.Count > 0) all.Add((area, buttons));
         }
         Add(_newBtn);
+        Add(_askBtn);
         Add(_search);
         Add(_list);
         Add(_tools);
@@ -131,6 +132,9 @@ public sealed partial class NotesWindow
         Add(_card);
         if (_editor != null) all.Add((_editor, new()));
         if (Shown(_findBar)) { Add(_findRow); Add(_replacePart); }
+        foreach (var part in _sheetKeys) Add(part);
+        Add(_hint.IsHitTestVisible ? _hint : null);
+        Add(_stopBtn);
         Add(_foot);
         if (_footUp) Add(_footPanel);
         if (_panelOpen) Add(_panel); // shortcut: only its own buttons; the settings' switches and sliders need keys in SettingsWindow first
@@ -287,7 +291,7 @@ public sealed partial class NotesWindow
     }
 
     private Color KeyInk(FrameworkElement on) =>
-        on == _claudeBtn || _card?.IsAncestorOf(on) == true ? ClaudeOrange
+        on == _claudeBtn || on == _askBtn || on == _stopBtn || _sheet.IsAncestorOf(on) || _hint.IsAncestorOf(on) || _card?.IsAncestorOf(on) == true ? ClaudeOrange
         : _gone?.IsAncestorOf(on) == true ? _goneLeaf!.Color
         : !_list.IsAncestorOf(on) || on.Tag is not string tag ? Accent
         : on is KeyHead ? NoteTags.All.FirstOrDefault(t => "#" + t.Name == tag)?.Ink ?? Accent

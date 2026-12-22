@@ -96,12 +96,7 @@ public sealed partial class NotesWindow
         }
 
         // ---- anything else
-        var box = new TextBox
-        {
-            Background = Clear, BorderThickness = new Thickness(0), Foreground = T1, CaretBrush = Orange, SelectionBrush = Orange, FontSize = 12.5, Padding = new Thickness(0),
-            VerticalContentAlignment = VerticalAlignment.Center, FocusVisualStyle = null, Margin = new Thickness(11, 0, 36, 0),
-        };
-        AutomationProperties.SetName(box, Loc.T("notes.ai.field"));
+        var field = ClaudeField(Loc.T("notes.ai.field"), 35, 12.5, Run, out var box);
         void Rest()
         {
             if (box.Text.Trim().Length > 0) Show(-1, "notes.ai.c.other", new Vector(-3, 4));
@@ -111,43 +106,13 @@ public sealed partial class NotesWindow
         // (the same background as the window's own buttons, going up and down)
         var list = NotesMotion.Glide(rows, items, new Size(double.PositiveInfinity, double.PositiveInfinity), 9, _ => Color.FromArgb(0x2C, ClaudeOrange.R, ClaudeOrange.G, ClaudeOrange.B), down: true);
 
-        var hint = new TextBlock { Text = Loc.T("notes.ai.field"), FontSize = 12.5, Foreground = T2, Margin = new Thickness(13, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false };
-        var send = new KeyButton
-        {
-            LitBrush = Brushes.White, Width = 26, Height = 26, CornerRadius = new CornerRadius(8), Background = Orange, Cursor = Cursors.Hand, Visibility = Visibility.Collapsed,
-            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 0),
-            Child = new Path
-            {
-                Data = Geometry.Parse("M5 9.5V.8M.8 5 5 .8 9.2 5"), Stroke = OrangeInk, StrokeThickness = 1.8, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
-                StrokeLineJoin = PenLineJoin.Round, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
-            },
-        };
-        AutomationProperties.SetName(send, Loc.T("notes.ai.send"));
-        Color dim = Color.FromArgb(0x24, 255, 255, 255), lit = Color.FromArgb(0xA0, ClaudeOrange.R, ClaudeOrange.G, ClaudeOrange.B);
-        var edge = new SolidColorBrush(dim);
-        var field = new Border
-        {
-            Height = 35, CornerRadius = new CornerRadius(10), Background = W(0x12), BorderBrush = edge, BorderThickness = new Thickness(1), Margin = new Thickness(0, 6, 0, 0),
-            Child = new Grid { Children = { hint, box, send } },
-        };
-        void Send() { if (box.Text.Trim() is { Length: > 0 } what) Run(what); }
-        bool had = false;
+        field.Margin = new Thickness(0, 6, 0, 0);
         box.TextChanged += (_, _) =>
         {
             bool has = box.Text.Trim().Length > 0;
-            hint.Visibility = box.Text.Length > 0 ? Visibility.Collapsed : Visibility.Visible;
-            if (has != had)
-            {
-                send.Visibility = has ? Visibility.Visible : Visibility.Collapsed;
-                if (has) NotesMotion.Pop(send, 0.4, fade: true);
-                list.BeginAnimation(OpacityProperty, new DoubleAnimation(has ? 0.5 : 1, TimeSpan.FromMilliseconds(160)));
-            }
-            had = has;
+            if (has == list.Opacity > 0.75) list.BeginAnimation(OpacityProperty, new DoubleAnimation(has ? 0.5 : 1, TimeSpan.FromMilliseconds(160)));
             Rest();
         };
-        box.IsKeyboardFocusedChanged += (_, e) => edge.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation((bool)e.NewValue ? lit : dim, TimeSpan.FromMilliseconds(150)));
-        box.PreviewKeyDown += (_, e) => { if (e.Key == Key.Enter) { e.Handled = true; Send(); } };
-        send.MouseLeftButtonUp += (_, e) => { e.Handled = true; Send(); };
 
         // ---- together
         var head = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(11, 4, 0, 8) };
@@ -192,26 +157,104 @@ public sealed partial class NotesWindow
 #endif
     }
 
-    /// <summary>A line of light with a tail over the menu's edge; <paramref name="go"/> sends it once around.</summary>
-    private static Canvas Sweep(out Action go)
+    /// <summary>Where Claude is asked for something: a field whose edge lights up, with a send button that pops in once there's something to send.</summary>
+    internal static Border ClaudeField(string says, double height, double size, Action<string> send, out TextBox box, bool grows = false)
     {
-        const double Thick = 1.5, Radius = 12;
-        var over = new Canvas { IsHitTestVisible = false, Margin = new Thickness(-6) }; // (over the panel's own edge: its padding and border)
+        var text = box = new TextBox
+        {
+            Background = Clear, BorderThickness = new Thickness(0), Foreground = T1, CaretBrush = Orange, SelectionBrush = Orange, FontSize = size, Padding = new Thickness(0),
+            VerticalContentAlignment = VerticalAlignment.Center, FocusVisualStyle = null, Margin = new Thickness(11, 0, height + 1, 0), MaxLength = 2000,
+        };
+        AutomationProperties.SetName(text, says);
+        var hint = new TextBlock { Text = says, FontSize = size, Foreground = T2, Margin = new Thickness(13, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false };
+        var go = new KeyButton
+        {
+            LitBrush = Brushes.White, Width = height - 9, Height = height - 9, CornerRadius = new CornerRadius(8), Background = Orange, Cursor = Cursors.Hand, Visibility = Visibility.Collapsed,
+            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 0),
+            Child = new Path
+            {
+                Data = Geometry.Parse("M5 9.5V.8M.8 5 5 .8 9.2 5"), Stroke = OrangeInk, StrokeThickness = 1.8, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
+                StrokeLineJoin = PenLineJoin.Round, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+            },
+        };
+        AutomationProperties.SetName(go, Loc.T("notes.ai.send"));
+        Color dim = Color.FromArgb(0x24, 255, 255, 255), lit = Color.FromArgb(0xA0, ClaudeOrange.R, ClaudeOrange.G, ClaudeOrange.B);
+        var edge = new SolidColorBrush(dim);
+        var inside = new Grid { Children = { hint, text, go } };
+        var field = new Border
+        {
+            Height = height, CornerRadius = new CornerRadius(height > 40 ? 13 : 10), Background = W(0x12), BorderBrush = edge, BorderThickness = new Thickness(1),
+            Child = inside,
+        };
+        if (grows)
+        {
+            const double Room = 12, Most = 128;
+            text.TextWrapping = TextWrapping.Wrap;
+            text.VerticalContentAlignment = VerticalAlignment.Top;
+            text.Margin = new Thickness(11, Room, height + 1, Room);
+            go.VerticalAlignment = VerticalAlignment.Bottom;
+            go.Margin = new Thickness(0, 0, 4, 3.5);
+            double tall = height;
+            // (once its lines are laid out: how tall they are together)
+            void Fit() => text.Dispatcher.BeginInvoke(() =>
+            {
+                double to = Math.Clamp(text.ExtentHeight + 2 * Room + 2, height, Most);
+                if (Math.Abs(to - tall) < 1) return;
+                tall = to;
+                field.BeginAnimation(HeightProperty, new DoubleAnimation(to, TimeSpan.FromMilliseconds(200)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+            }, System.Windows.Threading.DispatcherPriority.Loaded);
+            text.TextChanged += (_, _) => Fit();
+            text.SizeChanged += (_, e) => { if (e.WidthChanged) Fit(); };
+            // a light once around its edge, when it appears and when it's gone into
+            inside.Children.Add(Sweep(out var around, 13, 1));
+            long last = 0;
+            void Around() { if (Environment.TickCount64 - last < 1200) return; last = Environment.TickCount64; around(); }
+            field.Loaded += (_, _) => Around();
+            text.GotKeyboardFocus += (_, _) => { if (field.IsLoaded) Around(); };
+        }
+        void Send() { if (text.Text.Trim() is { Length: > 0 } what) send(what); }
+        text.TextChanged += (_, _) =>
+        {
+            bool has = text.Text.Trim().Length > 0;
+            hint.Visibility = text.Text.Length > 0 ? Visibility.Collapsed : Visibility.Visible;
+            if (has == (go.Visibility == Visibility.Visible)) return;
+            go.Visibility = has ? Visibility.Visible : Visibility.Collapsed;
+            if (has) NotesMotion.Pop(go, 0.4, fade: true);
+        };
+        text.IsKeyboardFocusedChanged += (_, e) => edge.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation((bool)e.NewValue ? lit : dim, TimeSpan.FromMilliseconds(150)));
+        text.PreviewKeyDown += (_, e) => { if (e.Key == Key.Enter) { e.Handled = true; Send(); } };
+        go.MouseLeftButtonUp += (_, e) => { e.Handled = true; Send(); };
+        return field;
+    }
+
+    /// <summary>A line of light with a tail over an edge that is <paramref name="beyond"/> outside of where it's put; <paramref name="go"/> sends it once around, or, with <paramref name="lap"/> (ms), round and round.</summary>
+    private static Canvas Sweep(out Action go, double radius = 12, double beyond = 6, int lap = 0)
+    {
+        const double Thick = 1.5;
+        var over = new Canvas { IsHitTestVisible = false, Margin = new Thickness(-beyond) }; // (over the panel's own edge: its padding and border)
         var lines = new (double Part, double Light)[] { (0.24, 0.25), (0.13, 0.4), (0.05, 0.9) }.Select(x => (x.Part, Line: new Rectangle
         {
-            RadiusX = Radius, RadiusY = Radius, StrokeThickness = Thick, StrokeDashCap = PenLineCap.Round, Opacity = 0,
-            Stroke = new SolidColorBrush(Color.FromRgb(0xFF, 0xC9, 0xAF)) { Opacity = x.Light },
+            RadiusX = radius, RadiusY = radius, StrokeThickness = Thick, StrokeDashCap = PenLineCap.Round, Opacity = 0,
+            Stroke = new SolidColorBrush(lap > 0 ? Color.FromRgb(0xFF, 0x9E, 0x78) : Color.FromRgb(0xFF, 0xC9, 0xAF)) { Opacity = x.Light },
         })).ToList();
         foreach (var l in lines) over.Children.Add(l.Line);
         go = () =>
         {
             over.UpdateLayout();
-            double w = over.ActualWidth, h = over.ActualHeight, round = (2 * (w + h) - 8 * Radius + 2 * Math.PI * Radius) / Thick; // (dashes are counted in line widths)
+            double w = over.ActualWidth, h = over.ActualHeight, round = (2 * (w + h) - 8 * radius + 2 * Math.PI * radius) / Thick; // (dashes are counted in line widths)
             if (w < 40 || h < 40) return;
             foreach (var (part, line) in lines)
             {
                 (line.Width, line.Height) = (w, h);
-                line.StrokeDashArray = new DoubleCollection { part * round, round };
+                line.StrokeDashArray = new DoubleCollection { part * round, lap > 0 ? (1 - part) * round : round };
+                if (lap > 0)
+                {
+                    var turns = new DoubleAnimation(part * round, (part - 1) * round, TimeSpan.FromMilliseconds(lap)) { RepeatBehavior = RepeatBehavior.Forever };
+                    Timeline.SetDesiredFrameRate(turns, 30); // (it's as big as the note: half the frames, half the work)
+                    line.BeginAnimation(Shape.StrokeDashOffsetProperty, turns);
+                    line.Opacity = 1;
+                    continue;
+                }
                 line.BeginAnimation(Shape.StrokeDashOffsetProperty, new DoubleAnimation(part * round, (part - 1) * round, TimeSpan.FromMilliseconds(950)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
                 line.BeginAnimation(OpacityProperty, NotesMotion.Later(1, 0, 420, 480));
             }

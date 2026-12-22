@@ -27,6 +27,8 @@ public sealed class NoteImages : FrameworkElement
         public Border Pic = null!;
         public FrameworkElement Root = null!;
         public Border Ring = null!;
+        /// <summary>The dark a photo that just came comes out of.</summary>
+        public Border? Veil;
         public StackPanel? Bar;
         public Size? Size;
         public BitmapSource? Shown;
@@ -101,7 +103,79 @@ public sealed class NoteImages : FrameworkElement
         if (!first) { ((ImageBrush)cell.Pic.Background).ImageSource = bmp; return; }
         var brush = new ImageBrush(bmp) { Stretch = Stretch.UniformToFill };
         cell.Pic.Background = brush;
+        if (_develops) { Reveal(cell, brush); return; }
         brush.BeginAnimation(Brush.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(160)));
+    }
+
+    private bool _develops, _soft;
+
+    /// <summary>A photo that just came: from its frame's height (<paramref name="from"/>) to its own, coming out of the dark into its colours; <paramref name="soft"/>: just a quick fade (one put in another's place).</summary>
+    internal void Develop(double from, bool soft = false)
+    {
+        (_develops, _soft) = (true, soft);
+        if (!soft)
+            foreach (var c in _cells)
+                if (c.Size != null && c.Root is Grid root && c.Veil == null)
+                {
+                    // (as its frame was, until it's read)
+                    c.Veil = new Border { CornerRadius = c.Pic.CornerRadius, Background = new SolidColorBrush(PhotoHole.Dark), IsHitTestVisible = false, Child = PhotoHole.Picture(out _) };
+                    root.Children.Insert(1, c.Veil);
+                }
+        if (from <= 0 || _cells.Count != 1 || _cells[0].Pic is not { Height: > 0 } pic) return;
+        // (after its first layout, when it has its real room)
+        pic.BeginAnimation(HeightProperty, new DoubleAnimation(Math.Max(24, from - 8), pic.Height, TimeSpan.FromMilliseconds(340)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }, FillBehavior = FillBehavior.Stop });
+    }
+
+    private void Reveal(Cell cell, ImageBrush brush)
+    {
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        if (_soft || cell.Veil is not { } veil)
+        {
+            brush.BeginAnimation(Brush.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(200)));
+            cell.Ring.BorderBrush = B(0xFF, 0xE8, 0x82, 0x5F);
+            cell.Ring.BeginAnimation(OpacityProperty, new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(900)));
+            return;
+        }
+        var blur = new BlurEffect { Radius = 14, RenderingBias = RenderingBias.Performance };
+        cell.Pic.Effect = blur;
+        // (the blur would shine past its edges)
+        var pic = cell.Pic;
+        void Cut(object? s, SizeChangedEventArgs? e) => pic.Clip = new RectangleGeometry(new Rect(0, 0, pic.ActualWidth, pic.ActualHeight), pic.CornerRadius.TopLeft, pic.CornerRadius.TopLeft);
+        Cut(null, null);
+        pic.SizeChanged += Cut;
+        var span = TimeSpan.FromMilliseconds(1300);
+        var clear = new DoubleAnimation(0, span) { EasingFunction = ease };
+        clear.Completed += (_, _) => { pic.Effect = null; pic.SizeChanged -= Cut; pic.Clip = null; ((Grid)cell.Root).Children.Remove(veil); cell.Veil = null; }; // (an effect costs while it's there)
+        blur.BeginAnimation(BlurEffect.RadiusProperty, clear);
+        var size = new ScaleTransform(1.08, 1.08, 0.5, 0.5);
+        brush.RelativeTransform = size;
+        var settle = new DoubleAnimation(1, span) { EasingFunction = ease };
+        size.BeginAnimation(ScaleTransform.ScaleXProperty, settle);
+        size.BeginAnimation(ScaleTransform.ScaleYProperty, settle);
+        ((SolidColorBrush)veil.Background).BeginAnimation(Brush.OpacityProperty, new DoubleAnimation(1, 0, span) { EasingFunction = ease });
+        var icon = veil.Child;
+        var grow = new ScaleTransform(1, 1);
+        icon.RenderTransformOrigin = new Point(0.5, 0.5);
+        icon.RenderTransform = grow;
+        var up = new DoubleAnimation(1.5, TimeSpan.FromMilliseconds(380)) { EasingFunction = ease };
+        grow.BeginAnimation(ScaleTransform.ScaleXProperty, up);
+        grow.BeginAnimation(ScaleTransform.ScaleYProperty, up);
+        icon.BeginAnimation(OpacityProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(320)));
+    }
+
+    /// <summary>Another photo seen in this one's place while it's being chosen; null: itself again.</summary>
+    internal void Try(int i, BitmapSource? other)
+    {
+        var pic = _cells[i].Pic;
+        if ((other ?? _cells[i].Shown) is not { } show || pic.Background is ImageBrush now && now.ImageSource == show) { if (_cells[i].Size != null) pic.Child = null; return; }
+        // (over the one it takes the place of, so there's no gap between them)
+        var was = pic.Background;
+        var brush = new ImageBrush(show) { Stretch = Stretch.UniformToFill };
+        var over = new Border { CornerRadius = pic.CornerRadius, Background = brush, IsHitTestVisible = false };
+        pic.Child = over;
+        var fade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(160));
+        fade.Completed += (_, _) => { if (pic.Child == over) { pic.Background = brush; pic.Child = null; } };
+        over.BeginAnimation(OpacityProperty, fade);
     }
 
     /// <summary>The whole picture, with the outline and the little bar it shows when clicked.</summary>
@@ -278,6 +352,7 @@ public sealed class NoteImages : FrameworkElement
             var c = _cells[i];
             bool on = i == picked;
             if (_host.SmallPictures) { c.Ring.BorderBrush = on ? PinkAt(0x88) : B(0x18); continue; }
+            if (on) c.Ring.BorderBrush = PinkAt(255);
             c.Ring.BeginAnimation(OpacityProperty, new DoubleAnimation(on ? 1 : 0, TimeSpan.FromMilliseconds(130)));
             Panel.SetZIndex(c.Root, on ? 6 : 0); // (its bar may be wider than it)
             if (on && bar && c.Bar == null) AddBar(c, i);
@@ -301,8 +376,18 @@ public sealed class NoteImages : FrameworkElement
                 b.Tag = w;
                 c.Bar.Children.Add(b);
             }
+        if (edit && c.Size != null)
+        {
+            var swap = Button("", Loc.T("notes.photo.swap"), () => _host.AskSwap(this, i, c.Pic), over: B(0x40, 0xE8, 0x82, 0x5F));
+            swap.Child = new System.Windows.Shapes.Path
+            {
+                Data = Geometry.Parse("M2 5h9.5L9 2.5M12.5 9H3l2.5 2.5"), Stroke = B(0xFF, 0xF0, 0xA1, 0x84), StrokeThickness = 1.5, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round,
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+            };
+            c.Bar.Children.Add(swap);
+        }
         if (c.Size != null) c.Bar.Children.Add(Button("\uE740", Loc.T("notes.image.open"), () => Peek(i)));
-        if (edit) c.Bar.Children.Add(Button("\uE74D", Loc.T("notes.image.remove"), () => _host.RemovePicture(this, i)));
+        if (edit) c.Bar.Children.Add(Button("\uE74D", Loc.T("notes.image.remove"), () => _host.RemovePicture(this, i), over: B(0xFF, 0xF0, 0x40, 0x5A)));
         var shell = new Border
         {
             Child = c.Bar, CornerRadius = new CornerRadius(10), Padding = new Thickness(3), Background = B(0xF2, 0x1A, 0x14, 0x24), BorderBrush = B(0x22), BorderThickness = new Thickness(1),
@@ -340,12 +425,12 @@ public sealed class NoteImages : FrameworkElement
         }
     }
 
-    private static Border Button(string text, string tip, Action click, bool glyph = true)
+    private static Border Button(string text, string tip, Action click, bool glyph = true, Brush? over = null)
     {
         var t = new TextBlock { Text = text, FontSize = 11.5, FontWeight = glyph ? FontWeights.Normal : FontWeights.SemiBold, Foreground = B(0xD9), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         if (glyph) t.SetResourceReference(TextBlock.FontFamilyProperty, "IconFont");
         var b = new Border { MinWidth = 26, Height = 24, CornerRadius = new CornerRadius(7), Background = Brushes.Transparent, Cursor = Cursors.Hand, Child = t, ToolTip = tip, VerticalAlignment = VerticalAlignment.Center };
-        var over = B(0x20);
+        over ??= B(0x20);
         b.MouseEnter += (_, _) => { if (b.Background == Brushes.Transparent) b.Background = over; };
         b.MouseLeave += (_, _) => { if (b.Background == over) b.Background = Brushes.Transparent; };
         b.MouseLeftButtonDown += (_, e) => e.Handled = true;

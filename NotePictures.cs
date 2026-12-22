@@ -51,8 +51,14 @@ public static class NotePictures
     /// <summary>A pasted picture (already a PNG) saved in "Anexos"; its address for the note.</summary>
     public static string Save(string folder, byte[] png)
     {
-        string to = Free(folder, $"imagem-{DateTime.Now:yyyy-MM-dd-HHmmss}", ".png");
-        File.WriteAllBytes(to, png);
+        return Save(folder, png, $"imagem-{DateTime.Now:yyyy-MM-dd-HHmmss}", ".png");
+    }
+
+    /// <summary>A picture's bytes saved in "Anexos" by that name (or "name-2"…); its address for the note.</summary>
+    public static string Save(string folder, byte[] picture, string name, string ext)
+    {
+        string to = Free(folder, name, ext);
+        File.WriteAllBytes(to, picture);
         return Address(FolderName + "\\" + Path.GetFileName(to));
     }
 

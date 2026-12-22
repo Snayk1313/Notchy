@@ -122,6 +122,7 @@ public sealed partial class NoteEditor : Border
             _rich.Document = NewDocument();
             _rich.TextChanged += (_, e) =>
             {
+                if (_growing) return;
                 if (e.UndoAction is UndoAction.Undo or UndoAction.Redo)
                     foreach (var p in Lines) if (p.GetValue(TagStepProperty) is LineTag tag) p.Tag = tag;
                 if (!_tabbing) _tabs = 0;
@@ -144,6 +145,7 @@ public sealed partial class NoteEditor : Border
             };
             _rich.TextChanged += (_, e) =>
             {
+                if (_growing) return;
                 // a space or a mark that came in without a text-input event (Windows' typing help): the Markdown shortcut and the fixes still apply
                 bool seen = _inputSeen;
                 _inputSeen = false;

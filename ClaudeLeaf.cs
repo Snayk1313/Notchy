@@ -28,12 +28,20 @@ internal sealed class ClaudeLeaf : FrameworkElement
     private static Brush Solid(Color c) => Frozen(new SolidColorBrush(c));
     private static Pen Round(Brush ink, double thick) => new(ink, thick) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round };
 
+    private static readonly Pen Smile = Frozen(Round(Eye, 3.6)), Handle = Frozen(Round(Solid(Color.FromRgb(0xE8, 0x82, 0x5F)), 5.5)), Rim = Frozen(new Pen(Solid(Color.FromRgb(0xE8, 0x82, 0x5F)), 4));
+    private static readonly Brush Glass = Solid(Color.FromArgb(0x50, 255, 255, 255));
+
     private readonly DispatcherTimer _blink = new() { Interval = TimeSpan.FromSeconds(4.2) };
+    private const int Reads = 5;
+    private const double ReadMs = 1700;
     private int _was = -1;
+    private bool _hops, _lens;
     private Vector _look, _lookFrom;
 
     /// <summary>The language the translation goes to, as written on the page.</summary>
     internal string To { get; init; } = "EN";
+    /// <summary>Its eyes smile (a note is ready).</summary>
+    internal bool Happy { get; init; }
     /// <summary>The action it shows (0–4, the menu's order), or -1: just its lines.</summary>
     internal int Now { get; private set; } = -1;
 
@@ -47,18 +55,40 @@ internal sealed class ClaudeLeaf : FrameworkElement
         Unloaded += (_, _) => _blink.Stop();
     }
 
+    /// <summary>Reading (while Claude looks things up): its lines write themselves over and over under its eyes. The one thing here that goes on, until Show or it leaves the screen.</summary>
+    public void Read(bool lens = false)
+    {
+        _lens = lens;
+        if (Reading) return;
+        _was = Now;
+        Now = Reads;
+        BeginAnimation(ClockProperty, new DoubleAnimation(0, ReadMs, TimeSpan.FromMilliseconds(ReadMs)) { RepeatBehavior = RepeatBehavior.Forever });
+    }
+    internal bool Reading => Now == Reads;
+
+    /// <summary>A small hop, as when it's given an answer.</summary>
+    public void Hop()
+    {
+        if (Reading) return;
+        _lookFrom = LookNow;
+        _was = Now;
+        _hops = true;
+        BeginAnimation(ClockProperty, new DoubleAnimation(0, PlayMs, TimeSpan.FromMilliseconds(PlayMs)));
+    }
+
     /// <summary>Acts out <paramref name="action"/>, its eyes turning to <paramref name="look"/>.</summary>
     public void Show(int action, Vector look)
     {
         if (action == Now && look == _look) return;
         _lookFrom = LookNow;
         _look = look;
-        _was = Now;
+        _was = Reading ? -1 : Now;
+        _hops = false;
         Now = action;
         BeginAnimation(ClockProperty, new DoubleAnimation(0, PlayMs, TimeSpan.FromMilliseconds(PlayMs)));
     }
 
-    private Vector LookNow => _lookFrom + (_look - _lookFrom) * Out(Part((double)GetValue(ClockProperty), 0, 160));
+    private Vector LookNow => Reading ? new(1.5 - 4.5 * Math.Cos(2 * Math.PI * (double)GetValue(ClockProperty) / ReadMs), 3) : _lookFrom + (_look - _lookFrom) * Out(Part((double)GetValue(ClockProperty), 0, 160));
 
     private static double Part(double t, double wait, double ms) => Math.Clamp((t - wait) / ms, 0, 1);
     private static double Out(double p) => 1 - Math.Pow(1 - p, 3);
@@ -70,7 +100,7 @@ internal sealed class ClaudeLeaf : FrameworkElement
         double t = (double)GetValue(ClockProperty);
         dc.DrawEllipse(Glow, null, new Point(76, 70), 76, 72);
         // a small hop when it changes to an action
-        double hop = Now >= 0 && Now != _was ? Math.Sin(Math.PI * Out(Part(t, 0, 420))) : 0;
+        double hop = !Reading && (_hops || Now >= 0 && Now != _was) ? Math.Sin(Math.PI * Out(Part(t, 0, 420))) : 0;
         dc.PushTransform(new TranslateTransform(27, 16 - 5 * hop));
         dc.PushTransform(new RotateTransform(-3 + 5 * hop, 49, 116));
         dc.PushTransform(new TranslateTransform(0, 4));
@@ -80,9 +110,11 @@ internal sealed class ClaudeLeaf : FrameworkElement
         dc.DrawGeometry(FoldInk, null, Fold);
 
         double turn = Out(Part(t, 0, 160));
-        double tall = Mix(_was >= 0 ? 6 : 13, Now >= 0 ? 6 : 13, turn) * (double)GetValue(BlinkProperty);
+        double tall = Mix(_was >= 0 ? 6 : 13, Now >= 0 && !Reading ? 6 : 13, Reading ? 1 : turn) * (double)GetValue(BlinkProperty);
         var look = LookNow;
-        foreach (double x in new[] { 18.0, 28 }) dc.DrawRoundedRectangle(Eye, null, new Rect(x + look.X, 25 - tall / 2 + look.Y, 6, tall), 3, Math.Min(3, tall / 2));
+        foreach (double x in Happy ? new[] { 16.0, 30 } : new[] { 18.0, 28 })
+            if (Happy) dc.DrawGeometry(null, Smile, new PathGeometry(new[] { new PathFigure(new Point(x - 0.5, 28), new PathSegment[] { new QuadraticBezierSegment(new Point(x + 3, 19), new Point(x + 6.5, 28), true) }, false) }));
+            else dc.DrawRoundedRectangle(Eye, null, new Rect(x + look.X, 25 - tall / 2 + look.Y, 6, tall), 3, Math.Min(3, tall / 2));
 
         dc.PushTransform(new TranslateTransform(8, 44));
         dc.PushTransform(new ScaleTransform(2.733, 2.733));
@@ -95,7 +127,17 @@ internal sealed class ClaudeLeaf : FrameworkElement
         }
         dc.PushOpacity(back);
         Scene(dc, Now, t);
-        for (int i = 0; i < 5; i++) dc.Pop();
+        for (int i = 0; i < 3; i++) dc.Pop();
+        if (Reading && _lens)
+        {
+            // (it goes where the eyes go)
+            double a = 2 * Math.PI * t / ReadMs;
+            var at = new Point(47 - 22 * Math.Cos(a), 72 + 13 * Math.Sin(a));
+            dc.DrawLine(Handle, at + new Vector(9.5, 9.5), at + new Vector(19, 19));
+            dc.DrawEllipse(Glass, Rim, at, 13, 13);
+        }
+        dc.Pop();
+        dc.Pop();
     }
 
     private static readonly double[] LineY = { 4, 10, 16 }, LineW = { 24, 24, 17 }, TopicW = { 17, 14, 16 };
@@ -186,6 +228,11 @@ internal sealed class ClaudeLeaf : FrameworkElement
                 dc.Pop();
                 break;
             }
+            case Reads:
+                dc.PushOpacity(1 - Part(t, ReadMs - 260, 260));
+                for (int i = 0; i < 3; i++) if (P(i * 270, 520) is > 0.05 and var p) Line(dc, 3, LineY[i], LineW[i] * p, Ink);
+                dc.Pop();
+                break;
             default:
                 for (int i = 0; i < 3; i++) Line(dc, 3, LineY[i], LineW[i], Ink);
                 break;

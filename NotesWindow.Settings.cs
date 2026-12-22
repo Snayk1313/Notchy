@@ -60,8 +60,9 @@ public sealed partial class NotesWindow
             Child = new DockPanel { Children = { head, _panelScroll } }, BorderBrush = Line, BorderThickness = new Thickness(1, 0, 0, 0), CornerRadius = new CornerRadius(0, 15, 15, 0),
             HorizontalAlignment = HorizontalAlignment.Right, Visibility = Visibility.Collapsed, RenderTransform = new TranslateTransform(),
         };
+        SetupSheet(page);
         _doc.Child = null;
-        _doc.Child = new Grid { ClipToBounds = true, Children = { page, _panel } };
+        _doc.Child = new Grid { ClipToBounds = true, Children = { page, _sheet, _stopBtn, _panel } };
         _doc.SizeChanged += (_, _) => { if (_panelOpen) MakeRoom(animate: false); };
         // (bubbling: what Esc closes first, such as a menu or the find bar, has already taken it)
         _root.KeyDown += (_, e) =>

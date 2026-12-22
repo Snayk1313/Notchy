@@ -134,7 +134,7 @@ public sealed partial class NoteEditor
 
     private void RefitPictures() { foreach (var p in Lines) Pictures(p)?.Refit(); }
 
-    private static IDataObject? OnClipboard()
+    internal static IDataObject? OnClipboard()
     {
 #if DEBUG
         if (TestClipboard != null) return TestClipboard;
