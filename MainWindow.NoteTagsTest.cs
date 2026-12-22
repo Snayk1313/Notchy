@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 
 namespace Notchy;
 
@@ -66,6 +67,12 @@ public partial class MainWindow
         await Make("Curso de edição", "Estudo", 3);
         Check("grupos por etiqueta", w.TestList == "#Trabalho, Reunião de segunda, Roteiro do vídeo, #Casa, Compras, Receita de pão, #Estudo, Curso de edição, SEM ETIQUETA, Ideias soltas", w.TestList);
         Check("etiqueta embaixo do título", w.TestTagChip == "Estudo", w.TestTagChip);
+        Check("data na cor da etiqueta, texto inteiro", w.TestMetaInk == NoteTags.All[2].Ink && w.TestMeta.StartsWith("Editada ") && w.TestMeta.Contains("  ·  Criada "), w.TestMeta);
+        w.TestHoverDate(true);
+        await Task.Delay(500);
+        Check("criação aparece ao passar o mouse na data", w.TestCreatedShown);
+        await ShotAsync(folder, "e_1b_data_mouse", 0, w.TestRoot);
+        w.TestHoverDate(false);
         await ShotAsync(folder, "e_2_grupos", 300, w.TestRoot);
         w.TestTags();
         await ShotAsync(folder, "e_3_menu", 500, w.TestTagCol);
@@ -83,6 +90,7 @@ public partial class MainWindow
         await Task.Delay(300);
         Click(w.TestPart("Sem etiqueta")!);
         await Task.Delay(500);
+        Check("sem etiqueta: a data volta ao rosa", w.TestMetaInk == Color.FromRgb(0xF0, 0x8C, 0xFF), $"{w.TestMetaInk}");
         Check("Sem etiqueta: tira", w.TestTagChip == "" && NoteTags.Of(P("Curso de edição")) == null);
 
         // ---- folded, searched, pinned
@@ -91,12 +99,19 @@ public partial class MainWindow
         Check("grupo fechado", w.TestList.StartsWith("#Trabalho, #Casa"), w.TestList);
         await ShotAsync(folder, "e_4_fechado", 0, w.TestRoot);
         w.TestFold(NoteTags.All[0]);
-        w.OpenFile(P("Compras"));
+        w.OpenFile(P("Receita de pão"));
         await Task.Delay(500);
         w.TestPin();
         await Task.Delay(900);
-        Check("fixada fica em cima e não repete", w.TestList.StartsWith("FIXADAS, Compras, #Trabalho") && w.TestList.Split("Compras").Length == 2, w.TestList);
+        Check("fixada sobe no grupo da etiqueta e não repete", w.TestList.Contains("#Casa, Receita de pão, Compras") && !w.TestList.Contains("FIXADAS") && w.TestList.Split("Receita").Length == 2, w.TestList);
         await ShotAsync(folder, "e_5_fixada", 0, w.TestRoot);
+        w.TestFold(NoteTags.All[1]);
+        await Task.Delay(400);
+        Check("grupo fechado ainda mostra a fixada", w.TestList.Contains("#Casa, Receita de pão, SEM ETIQUETA") && !w.TestList.Contains("Compras"), w.TestList);
+        w.TestFold(NoteTags.All[1]);
+        w.TestPin();
+        w.OpenFile(P("Compras"));
+        await Task.Delay(500);
 
         // ---- renamed, in the window and in the island
         w.TestTitle.Text = "Mercado";
@@ -151,18 +166,18 @@ public partial class MainWindow
         Check("apagar com um clique deixa as notas", NoteTags.All.Count == 2 && File.Exists(P("Roteiro do vídeo")) && !w.TestList.Contains("#Trabalho") && w.TestList.Contains("Roteiro do vídeo"), w.TestList);
         await ShotAsync(folder, "e_8_apagada", 0, w.TestRoot);
         NoteTags.Put(had[0], NoteTags.All[0]); // (another tag meanwhile: it keeps that one)
-        Click(w.TestPart("Desfazer", w.TestTagGone!)!);
+        Click(w.TestPart("Desfazer", w.TestGone!)!);
         await Task.Delay(400);
-        Check("desfazer traz de volta no lugar", NoteTags.All[0].Name == "Trabalho" && NoteTags.All[0].Notes.SequenceEqual(had.Skip(1)) && NoteTags.Of(had[0])?.Name == "Mercadinho" && w.TestTagGone == null);
+        Check("desfazer traz de volta no lugar", NoteTags.All[0].Name == "Trabalho" && NoteTags.All[0].Notes.SequenceEqual(had.Skip(1)) && NoteTags.Of(had[0])?.Name == "Mercadinho" && w.TestGone == null);
         Click(w.TestPart("Pronto")!);
         await ShotAsync(folder, "e_9_pronto", 500, w.TestTagCol);
         Click(w.TestPart("Editar etiquetas")!);
         while (NoteTags.All.Count > 0) { Click(w.TestPart("Apagar etiqueta")!); await Task.Delay(600); }
         Check("sem nenhuma: volta o de criar", w.TestPart("Criar e usar") != null && w.TestPart("Voltar") == null);
-        Click(w.TestPart("Desfazer", w.TestTagGone!)!);
+        Click(w.TestPart("Desfazer", w.TestGone!)!);
         w.TestCloseTags();
         await Task.Delay(6800);
-        Check("aviso some sozinho", w.TestTagGone == null);
+        Check("aviso some sozinho", w.TestGone == null);
 
         // ---- the island: the ribbon, and a rename there
         w.Close();

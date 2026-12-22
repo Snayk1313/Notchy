@@ -19,6 +19,8 @@ public sealed partial class NotesWindow
 
     private static void SetTip(UIElement e, string? text) => e.SetValue(TipProperty, string.IsNullOrEmpty(text) ? null : text);
 
+    internal static string? TipOf(DependencyObject? e) => e?.GetValue(TipProperty) as string;
+
     private readonly Canvas _tipLayer = new() { IsHitTestVisible = false };
     private readonly DispatcherTimer _tipWait = new() { Interval = TimeSpan.FromMilliseconds(500) };
     private Border? _tip;

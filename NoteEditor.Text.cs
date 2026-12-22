@@ -126,8 +126,13 @@ public sealed partial class NoteEditor
     private Paragraph Replace(Paragraph p, MdLine l)
     {
         var np = Build(l);
-        _rich!.Document.Blocks.InsertBefore(p, np);
-        _rich.Document.Blocks.Remove(p);
+        _rich!.BeginChange(); // (one step for Ctrl+Z)
+        try
+        {
+            _rich.Document.Blocks.InsertBefore(p, np);
+            _rich.Document.Blocks.Remove(p);
+        }
+        finally { _rich.EndChange(); }
         return np;
     }
 
@@ -157,6 +162,7 @@ public sealed partial class NoteEditor
         var sel = _rich.Selection;
         var lines = SelectedLines();
         if (lines.Count == 0) return;
+        using var step = _rich.DeclareChangeBlock(); // (one step for Ctrl+Z)
         int from = sel.IsEmpty ? 0 : Col(lines[0], sel.Start), to = sel.IsEmpty ? int.MaxValue : Col(lines[^1], sel.End);
         var made = new List<Paragraph>();
         for (int i = 0; i < lines.Count; i++)
@@ -308,12 +314,16 @@ public sealed partial class NoteEditor
         }
     }
 
-    /// <summary>Tab / Shift+Tab on list lines: one level in or out. False when the caret isn't on a list.</summary>
+    /// <summary>Tab / Shift+Tab on list lines: one level in or out, at most one deeper than the item above; one step for Ctrl+Z. False when the caret isn't on a list.</summary>
     private bool Nest(bool outdent)
     {
         var lines = SelectedLines().Where(IsItem).ToList();
         if (lines.Count == 0) return false;
-        _building = true;
+        int above = lines[0].PreviousBlock is Paragraph prev && IsItem(prev) ? Depth(((LineTag)prev.Tag!).Indent) : 0;
+        if (!outdent && Depth(((LineTag)lines[0].Tag!).Indent) > above) return true;
+        var caret = lines.Count == 1 && _rich!.Selection.IsEmpty ? _rich.CaretPosition : null;
+        int col = caret == null ? 0 : Col(lines[0], caret);
+        _rich!.BeginChange();
         try
         {
             foreach (var p in lines)
@@ -323,17 +333,100 @@ public sealed partial class NoteEditor
                 string indent = !outdent ? "\t" + tag.Indent
                     : tag.Indent.StartsWith('\t') ? tag.Indent[1..] : tag.Indent[Math.Min(spaces, 4)..];
                 if (indent == tag.Indent) continue;
-                var was = p.Margin;
-                tag.Indent = indent;
-                if (!outdent && tag.Kind == LineKind.Numbered) tag.Number = 1; // (a list inside starts at 1)
-                Restyle(p, tag);
-                p.BeginAnimation(Block.MarginProperty, new ThicknessAnimation(was, p.Margin, Ms(160)) { FillBehavior = FillBehavior.Stop, EasingFunction = Out });
+                double was = p.Margin.Left;
+                // (a tag of its own: WPF's undo puts the old one back, with the old indent and number)
+                Restyle(p, new LineTag
+                {
+                    Kind = tag.Kind, Checked = tag.Checked, Indent = indent, Marker = tag.Marker, Tick = tag.Tick, Dim = tag.Dim,
+                    Number = !outdent && tag.Kind == LineKind.Numbered ? 1 : tag.Number, // (a list inside starts at 1)
+                });
+                // (only the mark slides: each frame of an animated paragraph margin would be one more step for Ctrl+Z)
+                if (p.Inlines.FirstInline is InlineUIContainer { Child: FrameworkElement m })
+                {
+                    var slide = new TranslateTransform();
+                    m.RenderTransform = slide;
+                    slide.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(was - p.Margin.Left, 0, Ms(120)) { EasingFunction = Out });
+                }
             }
             Renumber(lines[0]);
+            if (caret != null) _rich.CaretPosition = At(lines[0], col);
         }
-        finally { _building = false; }
-        Changed?.Invoke();
+        finally { _rich.EndChange(); }
         return true;
+    }
+
+    /// <summary>
+    /// Backspace at the start of a list line's text: one level out, then the mark goes. (WPF's own only drew the line further left: the note still
+    /// had the indent, and the next lines took it.)
+    /// </summary>
+    private bool BackOut()
+    {
+        if (!_rich!.Selection.IsEmpty || _rich.CaretPosition.Paragraph is not { } p || !IsItem(p) || Col(p, _rich.CaretPosition) > 0) return false;
+        if (((LineTag)p.Tag!).Indent.Length > 0) return Nest(outdent: true);
+        Unlist(p);
+        return true;
+    }
+
+    /// <summary>The line stops being a list item, in one step for Ctrl+Z.</summary>
+    private void Unlist(Paragraph p)
+    {
+        _rich!.BeginChange();
+        try
+        {
+            Restyle(p, new LineTag());
+            _rich.CaretPosition = p.ContentStart;
+            Renumber(p);
+        }
+        finally { _rich.EndChange(); }
+    }
+
+    /// <summary>Tabs just put in with nothing else typed since, and where the caret was left.</summary>
+    private int _tabs, _tabEnd;
+    private bool _tabbing;
+
+    /// <summary>
+    /// Tab / Shift+Tab on other lines: a tab in the text, at the caret or at the start of each selected line. (WPF's own Tab at a line's start only
+    /// pushed the line aside, a step at a time for Ctrl+Z, and that isn't in the file: it was gone when the note opened again.)
+    /// </summary>
+    private void Indent(bool outdent)
+    {
+        var lines = SelectedLines().Where(p => Pictures(p) == null).ToList();
+        if (lines.Count == 0) return;
+        if (!outdent && lines.Count == 1)
+        {
+            // (tabs one after the other are put in again together: one Ctrl+Z takes them all)
+            int caret = _rich!.Document.ContentStart.GetOffsetToPosition(_rich.CaretPosition);
+            _tabbing = true;
+            try
+            {
+                if (_tabs > 0 && caret == _tabEnd && _rich.Selection.IsEmpty && _rich.CanUndo) _rich.Undo(); else _tabs = 0;
+                _rich.BeginChange();
+                try
+                {
+                    if (!_rich.Selection.IsEmpty) _rich.Selection.Text = "";
+                    var at = _rich.CaretPosition.GetPositionAtOffset(0, LogicalDirection.Forward);
+                    at.InsertTextInRun(new string('\t', ++_tabs));
+                    _rich.CaretPosition = at;
+                }
+                finally { _rich.EndChange(); }
+            }
+            finally { _tabbing = false; }
+            _tabEnd = _rich.Document.ContentStart.GetOffsetToPosition(_rich.CaretPosition);
+            return;
+        }
+        _rich!.BeginChange();
+        try
+        {
+            foreach (var p in lines)
+            {
+                if (!outdent) { p.ContentStart.InsertTextInRun("\t"); continue; }
+                var start = p.ContentStart.GetInsertionPosition(LogicalDirection.Forward);
+                string text = start.GetTextInRun(LogicalDirection.Forward);
+                int cut = text.StartsWith('\t') ? 1 : Math.Min(4, text.Length - text.TrimStart(' ').Length);
+                if (cut > 0) start.DeleteTextInRun(cut);
+            }
+        }
+        finally { _rich.EndChange(); }
     }
 
     private static readonly IEasingFunction Out = new CubicEase { EasingMode = EasingMode.EaseOut };
@@ -534,59 +627,6 @@ public sealed partial class NoteEditor
         return lines;
     }
 
-    // ---------------------------------------------------------------- find: every match marked
-
-    private string _markQuery = "";
-    private readonly List<UIElement> _marks = new();
-
-    /// <summary>Every <paramref name="q"/> in the text gets a soft mark while the find bar is open ("" takes them away).</summary>
-    public void MarkAll(string q)
-    {
-        _markQuery = q;
-        DrawMarks();
-    }
-
-    private void RedrawMarks()
-    {
-        if (_markQuery.Length > 0) Dispatcher.BeginInvoke(DrawMarks, System.Windows.Threading.DispatcherPriority.Background);
-    }
-
-    private void DrawMarks()
-    {
-        foreach (var m in _marks) _layer.Children.Remove(m);
-        _marks.Clear();
-        string q = _markQuery;
-        if (q.Length == 0 || _view != null) return;
-        var boxes = new List<Rect>();
-        if (_plain != null)
-        {
-            string t = _plain.Text;
-            for (int at = 0, n = 0; n < 300 && at < t.Length && (at = t.IndexOf(q, at, StringComparison.CurrentCultureIgnoreCase)) >= 0; at += q.Length, n++)
-                boxes.AddRange(PlainBoxes(at, q.Length));
-        }
-        else
-        {
-            var from = _rich!.Document.ContentStart;
-            for (int n = 0; n < 300 && Find(q, from) is { } hit; n++)
-            {
-                boxes.AddRange(Boxes(hit.Start, hit.End));
-                from = hit.End;
-            }
-        }
-        var c = ((SolidColorBrush)_accent).Color;
-        var paint = Frozen(Color.FromArgb(0x38, c.R, c.G, c.B));
-        double height = ActualHeight;
-        foreach (var r in ByLine(boxes))
-        {
-            if (r.Bottom < 0 || r.Top > height) continue;
-            var mark = new Border { Width = r.Width + 2, Height = r.Height, CornerRadius = new CornerRadius(3), Background = paint, IsHitTestVisible = false };
-            Canvas.SetLeft(mark, r.Left - 1);
-            Canvas.SetTop(mark, r.Top);
-            _layer.Children.Insert(0, mark);
-            _marks.Add(mark);
-        }
-    }
-
     private void Glow(List<Rect> boxes, Color? color = null)
     {
         // letters side by side on one line are one glow
@@ -683,7 +723,6 @@ public sealed partial class NoteEditor
     internal void TestMenu() => ShowMenu(((TextBoxBase?)_rich ?? _plain)!, atCaret: true);
     internal Popup? TestMenuPopup => _menu;
     internal void TestMenuOpen() => ShowMenu((TextBoxBase?)_rich ?? _plain!, atCaret: true);
-    internal int TestMarks => _marks.Count;
     internal TextBox? TestAskField => _ask != null ? _askField : null;
     /// <summary>Tests: would Ctrl+click open this address (without opening it)?</summary>
     internal static bool TestOpenable(string url) => Regex.IsMatch(url.Trim(), @"^(https?|mailto):", RegexOptions.IgnoreCase) || !(url.Contains(':') || url.Contains('\\') || !url.Contains('.'));
@@ -738,9 +777,10 @@ public sealed partial class NoteEditor
     }
 
     /// <summary>Scrolls smoothly (380 ms, slowing down at the end), then <paramref name="done"/>.</summary>
-    private static void ScrollTo(TextBoxBase box, double target, Action done)
+    private void ScrollTo(TextBoxBase box, double target, Action done)
     {
         double from = box.VerticalOffset;
+        int run = ++_scrollRun; // (another place asked for meanwhile: that one)
         target = Math.Clamp(target, 0, Math.Max(0, box.ExtentHeight - box.ViewportHeight));
         if (Math.Abs(target - from) < 1) { done(); return; }
         var clock = Stopwatch.StartNew();
@@ -748,6 +788,7 @@ public sealed partial class NoteEditor
         EventHandler? frame = null;
         frame = (_, _) =>
         {
+            if (run != _scrollRun) { CompositionTarget.Rendering -= frame; return; }
             double t = Math.Min(1, clock.ElapsedMilliseconds / ms), eased = 1 - Math.Pow(1 - t, 3);
             box.ScrollToVerticalOffset(from + (target - from) * eased);
             if (t < 1) return;
@@ -806,17 +847,6 @@ public sealed partial class NoteEditor
 
     // ---------------------------------------------------------------- spelling
 
-    /// <summary>Windows' own speller on the text (a .txt too big for it goes without).</summary>
-    public void UseSpell(bool on)
-    {
-        var box = (TextBoxBase?)_rich ?? _plain;
-        if (box == null || !_spellReady) return;
-        on &= _plain == null || _plain.Text.Length < 100_000;
-        // (no CustomDictionaries: WPF loads them again for every text box and in its idle checks, 0.3-1 s each;
-        // words added go to Windows' own user dictionary, which its speller already reads)
-        box.SpellCheck.IsEnabled = on;
-    }
-
     private bool _spellReady;
 
     /// <summary>
@@ -842,7 +872,7 @@ public sealed partial class NoteEditor
             wait.Stop();
             if (Parent != null) return; // (only hidden, as when the island closes: still the open note)
             _spellReady = false;
-            if (((TextBoxBase?)_rich ?? _plain) is { } box) box.SpellCheck.IsEnabled = false;
+            UseSpell(false);
         };
     }
 
@@ -860,22 +890,8 @@ public sealed partial class NoteEditor
 
     private void ShowMenu(TextBoxBase box, bool atCaret)
     {
-        SpellingError? error = null;
-        string word = "";
-        if (_rich != null)
-        {
-            var at = _rich.CaretPosition;
-            error = _rich.GetSpellingError(at);
-            if (error == null && at.GetNextInsertionPosition(LogicalDirection.Backward) is { } back && (error = _rich.GetSpellingError(back)) != null) at = back;
-            if (error != null) word = _rich.GetSpellingErrorRange(at)?.Text ?? "";
-        }
-        else if (_plain != null)
-        {
-            int i = _plain.CaretIndex;
-            error = _plain.GetSpellingError(i);
-            if (error == null && i > 0 && (error = _plain.GetSpellingError(i - 1)) != null) i--;
-            if (error != null) word = _plain.Text.Substring(_plain.GetSpellingErrorStart(i), _plain.GetSpellingErrorLength(i));
-        }
+        var error = WrongAtCaret();
+        string word = error?.Word ?? "", tag = SpellTag;
         var col = new StackPanel { MinWidth = 210 };
         var pop = _menu = new Popup { AllowsTransparency = true, StaysOpen = false, PlacementTarget = box, Placement = PlacementMode.MousePoint, HorizontalOffset = -12, VerticalOffset = -6 };
         if (atCaret)
@@ -910,7 +926,7 @@ public sealed partial class NoteEditor
         if (error != null)
         {
             col.Children.Add(new Border { Height = 1, Margin = new Thickness(2, 4, 2, 4), Background = Frozen(Color.FromArgb(0x1A, 255, 255, 255)) });
-            var suggestions = error.Suggestions.Take(5).ToList();
+            var suggestions = Spelling.Suggest(word, tag);
             col.Children.Add(new TextBlock { Text = Loc.T(suggestions.Count > 0 ? "notes.spell.meant" : "notes.spell.none"), FontSize = 10.5, Foreground = NotesMenu.Faint, Margin = new Thickness(10, 4, 10, 4) });
             var pills = new WrapPanel { Margin = new Thickness(6, 0, 6, 4), MaxWidth = 260 };
             var c = ((SolidColorBrush)_accent).Color;
@@ -925,32 +941,16 @@ public sealed partial class NoteEditor
                 pill.MouseEnter += (_, _) => back.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(Color.FromArgb(0x44, c.R, c.G, c.B), TimeSpan.FromMilliseconds(110)));
                 pill.MouseLeave += (_, _) => back.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(Color.FromArgb(0x22, c.R, c.G, c.B), TimeSpan.FromMilliseconds(160)));
                 string fix = s;
-                pill.MouseLeftButtonUp += (_, a) => { a.Handled = true; Close(); error.Correct(fix); };
+                pill.MouseLeftButtonUp += (_, a) => { a.Handled = true; Close(); Correct(error, fix); };
                 pills.Children.Add(pill);
             }
             if (pills.Children.Count > 0) col.Children.Add(pills);
-            col.Children.Add(NotesMenu.Item("\uE711", Loc.T("notes.spell.ignore"), null, () => { Close(); error.IgnoreAll(); }, tint: false));
-            if (word.Length > 0) col.Children.Add(NotesMenu.Item("\uE710", Loc.T("notes.spell.add"), null, () => { Close(); AddWord(box, word); error.IgnoreAll(); }, tint: false));
+            col.Children.Add(NotesMenu.Item("\uE711", Loc.T("notes.spell.ignore"), null, async () => { Close(); await Spelling.Ignore(word, tag); SpellNow(); }, tint: false));
+            col.Children.Add(NotesMenu.Item("\uE710", Loc.T("notes.spell.add"), null, async () => { Close(); await Spelling.Add(word, tag); SpellNow(); }, tint: false));
         }
         var panel = NotesMenu.Panel(col, plain: true);
         pop.Child = panel;
         NotesMenu.Open(pop, from: 0.94, drop: 0);
-    }
-
-    /// <summary>The word into the speller's own list (a file of ours); the box reads it again so its line goes away.</summary>
-    /// <summary>
-    /// Into Windows' user dictionary for the text's language (%APPDATA%\Microsoft\Spelling\pt-BR\default.dic, one word a
-    /// line in UTF-16): the speller knows it from then on, here and in other apps (what "Adicionar ao dicionário" does in Edge).
-    /// </summary>
-    private static void AddWord(TextBoxBase box, string word)
-    {
-        try
-        {
-            string dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Microsoft", "Spelling", box.Language.IetfLanguageTag);
-            Directory.CreateDirectory(dir);
-            File.AppendAllText(System.IO.Path.Combine(dir, "default.dic"), word.Trim() + "\r\n", System.Text.Encoding.Unicode);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { App.Log(ex); }
     }
 
     // ---------------------------------------------------------------- the note's language
@@ -996,6 +996,7 @@ public sealed partial class NoteEditor
         if (LooksEnglish(text) is not { } english || english == _english && ((TextBoxBase?)_rich ?? _plain)?.Language.IetfLanguageTag.Equals(english ? "en-US" : "pt-BR", StringComparison.OrdinalIgnoreCase) == true) return;
         _english = english;
         if (((TextBoxBase?)_rich ?? _plain) is { } box) box.Language = System.Windows.Markup.XmlLanguage.GetLanguage(english ? "en-US" : "pt-BR");
+        if (_spellOn) SpellNow();
     }
 
     /// <summary>After typing stops for a moment: the language looked at again (the speller checks the whole note anew when it changes).</summary>

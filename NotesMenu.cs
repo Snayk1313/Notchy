@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
@@ -84,7 +85,7 @@ internal static class NotesMenu
         }
         row.Children.Add(name);
         var back = new SolidColorBrush(Colors.Transparent);
-        var item = new Border { CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 7, 12, 7), Background = back, Child = row, Cursor = System.Windows.Input.Cursors.Hand };
+        var item = new KeyButton { LitBrush = lit, CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 7, 12, 7), Background = back, Child = row, Cursor = System.Windows.Input.Cursors.Hand };
         var hover = tint ? Color.FromArgb(0x26, tone.R, tone.G, tone.B) : Color.FromArgb(0x20, 255, 255, 255);
         item.MouseEnter += (_, _) =>
         {
@@ -111,6 +112,63 @@ internal static class NotesMenu
         return menu;
     }
 
+    // ---- by keyboard: the keys stay with the window (it gives them here) and the item the arrows are on is lit
+
+    private static System.Windows.Controls.Primitives.Popup? _open;
+    private static FrameworkElement? _at;
+    /// <summary>The menu about to open was asked for with a key: its first item comes lit.</summary>
+    internal static bool ByKey;
+
+    /// <summary>A menu of something in <paramref name="area"/> is open.</summary>
+    internal static bool IsFrom(Visual area) => _open is { IsOpen: true, PlacementTarget: { } from } && area.IsAncestorOf(from);
+
+    private static void Light(FrameworkElement? to)
+    {
+        if (_at is KeyButton was) was.Lit = false;
+        _at = to;
+        if (to is KeyButton b) b.Lit = true;
+        else if (to is TextBox box) { box.Focus(); box.SelectAll(); }
+    }
+
+    /// <summary>The arrows let go of what they were on.</summary>
+    internal static void Unlight() => Light(null);
+
+    internal static bool Key(System.Windows.Input.Key key, ModifierKeys mods)
+    {
+        if (_open is not { IsOpen: true, Child: FrameworkElement panel } pop || (mods & ~ModifierKeys.Shift) != 0) return false;
+        var items = KeyButton.In(panel);
+        var box = Keyboard.FocusedElement as TextBox;
+        bool typing = box != null && items.Contains(box);
+        int step = key switch
+        {
+            System.Windows.Input.Key.Tab => mods == 0 ? 1 : -1,
+            System.Windows.Input.Key.Down => 1,
+            System.Windows.Input.Key.Up => -1,
+            System.Windows.Input.Key.Right when !typing => 1,
+            System.Windows.Input.Key.Left when !typing => -1,
+            _ => 0,
+        };
+        if (step != 0 && items.Count > 0)
+        {
+            int now = _at != null ? items.IndexOf(_at) : typing ? items.IndexOf(box!) : -1;
+            Light(items[now < 0 ? step > 0 ? 0 : items.Count - 1 : (now + step + items.Count) % items.Count]);
+            return true;
+        }
+        if (key == System.Windows.Input.Key.Escape) { pop.IsOpen = false; return true; }
+        if (_at is KeyButton { IsVisible: true } lit && (key == System.Windows.Input.Key.Enter || key == System.Windows.Input.Key.Space && !typing))
+        {
+            KeyButton.Click(lit);
+            return true;
+        }
+        if (typing && key is not (System.Windows.Input.Key.LeftShift or System.Windows.Input.Key.RightShift)) Light(null); // (writing again: Enter is the box's)
+        return false;
+    }
+
+#if DEBUG
+    internal static string TestLit => _open is { IsOpen: true } && _at != null ? new KeyPeer(_at).GetName() : "";
+    internal static FrameworkElement? TestOpen => _open is { IsOpen: true } ? _open.Child as FrameworkElement : null;
+#endif
+
     public static Border Line() => new() { Height = 1, Margin = new Thickness(6, 4, 6, 4), Background = Frozen(Color.FromArgb(0x1F, 255, 255, 255)) };
 
     /// <summary>
@@ -121,6 +179,10 @@ internal static class NotesMenu
     {
         var panel = (FrameworkElement)pop.Child;
         pop.IsOpen = true;
+        _open = pop;
+        _at = null;
+        if (ByKey) Light(KeyButton.In(panel).FirstOrDefault());
+        panel.PreviewKeyDown += (_, e) => { if (Key(e.Key, Keyboard.Modifiers)) e.Handled = true; }; // (typing in the menu itself: a tag's name)
         pop.PopupAnimation = System.Windows.Controls.Primitives.PopupAnimation.Fade; // (from now on: the opening is ours)
         Arrive(panel, from, drop);
         var open = System.ComponentModel.DependencyPropertyDescriptor.FromProperty(System.Windows.Controls.Primitives.Popup.IsOpenProperty, typeof(System.Windows.Controls.Primitives.Popup));
@@ -128,6 +190,7 @@ internal static class NotesMenu
         {
             if (pop.IsOpen) return;
             open.RemoveValueChanged(pop, Changed);
+            if (_open == pop) _open = null;
             closed?.Invoke();
             var span = TimeSpan.FromMilliseconds(130);
             var ease = new CubicEase { EasingMode = EasingMode.EaseIn };

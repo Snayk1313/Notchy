@@ -209,6 +209,66 @@ public static class NotesStore
     }
     private static string? _folder;
 
+    /// <summary>Where a search is in a text (-1: it isn't) and how long it is there: capitals and accents don't matter.</summary>
+    internal static (int At, int Length) Find(string text, string q)
+    {
+        int at = CultureInfo.CurrentCulture.CompareInfo.IndexOf(text, q, CompareOptions.IgnoreCase | CompareOptions.IgnoreNonSpace, out int length);
+        return (at, length);
+    }
+
+    /// <summary>Every <paramref name="q"/> in one line. Exact: accents count too, only capitals don't.</summary>
+    internal static IEnumerable<(int At, int Length)> Every(string line, string q, bool exact = false)
+    {
+        for (int from = 0; from < line.Length;)
+        {
+            int length = q.Length;
+            int at = exact ? line.AsSpan(from).IndexOf(q, StringComparison.OrdinalIgnoreCase)
+                : CultureInfo.CurrentCulture.CompareInfo.IndexOf(line.AsSpan(from), q, CompareOptions.IgnoreCase | CompareOptions.IgnoreNonSpace, out length);
+            if (at < 0 || length == 0) yield break;
+            yield return (from + at, length);
+            from += at + length;
+        }
+    }
+
+    /// <summary>What a search found in a note: how many times, and the first lines it's in (N: the line's number; Text: a piece of it, as it's read).</summary>
+    internal sealed record Found(int Count, List<(int N, string Text)> Lines);
+
+    /// <summary>Null: <paramref name="q"/> isn't in the text (the file's). In a note only what is read counts, no "**" nor a link's address.</summary>
+    internal static Found? Look(string text, string q, bool markdown, int keep)
+    {
+        if (Find(text, q).At < 0) return null;
+        text = text.Replace("\r\n", "\n");
+        var found = new Found(0, new());
+        int n = 0, count = 0;
+        foreach (string line in markdown ? MarkdownLite.ParseDoc(text).Select(l => l.Kind == LineKind.Raw ? l.RawText : string.Concat(l.Spans.Select(s => s.Text))) : text.Split('\n'))
+        {
+            int first = -1;
+            foreach (var (at, _) in Every(line, q)) { count++; if (first < 0) first = at; }
+            if (first >= 0 && found.Lines.Count < keep) found.Lines.Add((n, Piece(line, first)));
+            n++;
+        }
+        return found with { Count = count };
+    }
+
+    /// <summary>The line from a little before the word on, starting at a whole word.</summary>
+    private static string Piece(string line, int at)
+    {
+        int from = 0;
+        if (at > 14)
+        {
+            int space = line.IndexOf(' ', at - 14, 14);
+            from = space < 0 ? at : space + 1;
+        }
+        return (from > 0 ? "…" : "") + line[from..Math.Min(line.Length, at + 90)].Trim();
+    }
+
+    /// <summary>A file's text for the search; null when it can't be read or is over 1 MB.</summary>
+    internal static string? Read(string path)
+    {
+        try { return new FileInfo(path).Length < 1_000_000 ? File.ReadAllText(path) : null; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+    }
+
     /// <summary>Another folder, chosen in the settings.</summary>
     internal static void Choose(string folder)
     {
@@ -262,25 +322,115 @@ public static class NotesStore
     public static bool SamePath(string a, string b) =>
         string.Equals(System.IO.Path.GetFullPath(a), System.IO.Path.GetFullPath(b), StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>The notes, newest first. shortcut: only the folder's top level, not subfolders; go deeper if people use them.</summary>
+    /// <summary>What is known of a file while it doesn't change. Text and Name: for the search, small letters without accents (null: over 1 MB).
+    /// shortcut: about one byte of memory per letter of the folder; an index on disk if folders reach hundreds of MB.</summary>
+    private sealed record Known(long Size, NoteEntry Note, byte[]? Text, byte[] Name);
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Known> Seen = new(StringComparer.OrdinalIgnoreCase);
+    private static volatile string? _filling;
+
+    /// <summary>More of a big folder was read (from another thread): lists and searches have more to show.</summary>
+    internal static event Action? Filled;
+    internal static bool Filling => _filling != null;
+
+    /// <summary>
+    /// The notes, newest first. Only files that changed are read; in a big folder only the newest right away, the others in the background
+    /// (<see cref="Filled"/>). shortcut: only the folder's top level, not subfolders; go deeper if people use them.
+    /// </summary>
     public static List<NoteEntry> List(string? folder = null)
     {
         folder ??= Folder;
         var list = new List<NoteEntry>();
         if (!Directory.Exists(folder)) return list;
-        IEnumerable<string> files;
-        try { files = Directory.EnumerateFiles(folder).Where(IsNote).ToList(); }
+        List<FileInfo> files;
+        // (size and date come with the names: asking file by file took seconds in a big folder)
+        try { files = new DirectoryInfo(folder).EnumerateFiles().Where(f => IsNote(f.Name)).OrderByDescending(f => f.LastWriteTime).ToList(); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { App.Log(ex); return list; }
-        foreach (var p in files)
+        List<string>? later = null;
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        for (int i = 0; i < files.Count; i++)
         {
-            try
+            var f = files[i];
+            string p = System.IO.Path.Combine(folder, f.Name);
+            if (Seen.TryGetValue(p, out var seen) && seen.Size == f.Length && seen.Note.Modified == f.LastWriteTime) list.Add(seen.Note);
+            else if (i < 60 || files.Count <= 400 && clock.ElapsedMilliseconds < 150) { if (Learn(p) is { } now) list.Add(now.Note); }
+            else
             {
-                var (preview, isList) = Peek(p);
-                list.Add(new NoteEntry(p, System.IO.Path.GetFileNameWithoutExtension(p), File.GetLastWriteTime(p), preview, isList));
+                (later ??= new()).Add(p);
+                list.Add(seen?.Note ?? new NoteEntry(p, System.IO.Path.GetFileNameWithoutExtension(p), f.LastWriteTime, "", false));
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
-        return list.OrderByDescending(e => e.Modified).ToList();
+        if (later != null) Fill(folder, later);
+        return list;
+    }
+
+    private static void Fill(string folder, List<string> files)
+    {
+        if (_filling == folder) return; // (what it doesn't get to is asked for again when it ends)
+        _filling = folder;
+        int next = -1, busy = 4;
+        long told = Environment.TickCount64;
+        // (four at a time: most of it is waiting for the disk and the antivirus; at the lowest priority nobody notices)
+        void Work()
+        {
+            for (int i; _filling == folder && (i = System.Threading.Interlocked.Increment(ref next)) < files.Count;)
+            {
+                Learn(files[i]);
+                long was = System.Threading.Interlocked.Read(ref told), now = Environment.TickCount64;
+                if (now - was > 700 && System.Threading.Interlocked.CompareExchange(ref told, now, was) == was) Filled?.Invoke();
+            }
+            if (System.Threading.Interlocked.Decrement(ref busy) > 0 || _filling != folder) return;
+            _filling = null;
+            Filled?.Invoke();
+        }
+        for (int k = busy; k > 0; k--) new System.Threading.Thread(Work) { IsBackground = true, Priority = System.Threading.ThreadPriority.Lowest, Name = "Notas" }.Start();
+    }
+
+    private static Known? Learn(string path)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            bool whole = info.Length < 1_000_000;
+            string text;
+            if (whole) text = File.ReadAllText(path);
+            else
+            {
+                using var reader = new StreamReader(path, detectEncodingFromByteOrderMarks: true);
+                var buf = new char[4096];
+                text = new string(buf, 0, reader.ReadBlock(buf, 0, buf.Length));
+            }
+            var (preview, isList) = Peek(text.Length > 4096 ? text[..4096] : text);
+            string title = System.IO.Path.GetFileNameWithoutExtension(path);
+            return Seen[path] = new(info.Length, new NoteEntry(path, title, info.LastWriteTime, preview, isList), whole ? Fold(text) : null, Fold(System.IO.Path.GetFileName(path)));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    /// <summary>For the search: small letters, no accents.</summary>
+    internal static byte[] Fold(string text)
+    {
+        if (System.Text.Ascii.IsValid(text)) return System.Text.Encoding.UTF8.GetBytes(text.ToLowerInvariant());
+        var plain = new System.Text.StringBuilder(text.Length);
+        string apart;
+        try { apart = text.Normalize(System.Text.NormalizationForm.FormD); }
+        catch (ArgumentException) { apart = text; } // (half an emoji, a broken file)
+        foreach (char c in apart) if (c < 0x300 || CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark) plain.Append(char.ToLowerInvariant(c));
+        return System.Text.Encoding.UTF8.GetBytes(plain.ToString());
+    }
+
+    internal static bool In(byte[] text, byte[] q) => q.Length > 0 && text.AsSpan().IndexOf(q) >= 0;
+
+    /// <summary>Whether a note from <see cref="List"/> has it, in its name or in its text (<paramref name="q"/>: <see cref="Fold"/>); no file is opened.</summary>
+    internal static bool Has(NoteEntry note, byte[] q) =>
+        In(Fold(note.Title), q) || Seen.TryGetValue(note.Path, out var known) && known.Text is { } text && In(text, q);
+
+    /// <summary>The same for a file from anywhere (read again when it changed).</summary>
+    internal static bool FileHas(string path, byte[] q)
+    {
+        var info = new FileInfo(path);
+        if (!info.Exists) return false;
+        if (!Seen.TryGetValue(path, out var known) || known.Size != info.Length || known.Note.Modified != info.LastWriteTime) known = Learn(path);
+        return known != null && (In(known.Name, q) || known.Text is { } text && In(text, q));
     }
 
     public static bool IsNote(string path)
@@ -291,12 +441,9 @@ public static class NotesStore
     }
 
     /// <summary>The first line of real text (no frontmatter, no title marks), and whether the note is mostly a to-do list.</summary>
-    private static (string preview, bool isList) Peek(string path)
+    private static (string preview, bool isList) Peek(string head)
     {
-        using var reader = new StreamReader(path, detectEncodingFromByteOrderMarks: true);
-        var buf = new char[4096];
-        int n = reader.ReadBlock(buf, 0, buf.Length);
-        var lines = new string(buf, 0, n).Replace("\r\n", "\n").Split('\n');
+        var lines = head.Replace("\r\n", "\n").Split('\n');
         int start = 0;
         if (lines.Length > 0 && lines[0] == "---")
         {

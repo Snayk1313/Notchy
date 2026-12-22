@@ -157,7 +157,7 @@ public partial class NotesWindow
         await Task.Delay(400);
         var openers = new (string Name, Action Open, Func<Popup?> Pop)[]
         {
-            ("etiquetas", () => ShowTags(_tagBtn), () => _tagPop), ("Claude", ShowClaudeMenu, () => _claudeMenu), ("tamanho", ShowScales, () => _scalePop),
+            ("etiquetas", () => ShowTags(_tagBtn), () => _tagPop), ("Claude", ShowClaudeMenu, () => _claudeMenu),
             ("botão direito", () => _editor!.TestMenuOpen(), () => _editor!.TestMenuPopup),
         };
         foreach (var (name, open, pop) in openers)
@@ -229,19 +229,16 @@ public partial class NotesWindow
         TestRunner = () => new FakeRunner(answer);
         double Natural() { var c = _card!; return ((StackPanel)c.Child).Children.Cast<UIElement>().Sum(x => x.DesiredSize.Height) + c.Padding.Top + c.Padding.Bottom + 2; }
         bool CardStill() => _card!.IsVisible && Near(_card.ActualHeight, Natural()) && _cardActs!.Children.OfType<FrameworkElement>().All(Still) && _cardOut!.Children.OfType<FrameworkElement>().All(Still) && _cardState!.Opacity > 0.99;
-        OpenClaudeAsk();
-        await Task.Delay(500);
-        Check("4 pergunta inteira", CardStill() && _cardAsk!.IsVisible, $"{_card!.ActualHeight:0} de {Natural():0}");
-        double h0 = _card!.ActualHeight;
         AskClaude("resuma");
         await shot("m4a_escrevendo", 120);
+        double h0 = _card!.ActualHeight;
         await Task.Delay(300);
         await shot("m4b_crescendo", 0);
         double h1 = _card.ActualHeight;
         await Task.Delay(2500);
         await shot("m4c_pronto", 0);
         Check("4 resposta inteira, com todos os botões", CardStill() && _cardActs!.Children.Count == 4 && _cardOut!.Children.Count == 9 && _card.ActualHeight > h1 && h1 != h0, $"{h0:0} → {h1:0} → {_card.ActualHeight:0} de {Natural():0}");
-        for (int i = 0; i < 10; i++) { if (i % 3 == 0) OpenClaudeAsk(); else if (i % 3 == 1) AskClaude("de novo"); else CloseClaude(); await Task.Delay(rnd.Next(0, 130)); }
+        for (int i = 0; i < 10; i++) { if (i % 3 == 2) CloseClaude(); else AskClaude("de novo"); await Task.Delay(rnd.Next(0, 130)); }
         AskClaude("por fim");
         await Task.Delay(3000);
         Check("4 pedir, parar e pedir 10 vezes: termina certo", CardStill() && _cardActs!.Children.Count == 4 && _cardOut!.Children.Count == 9, $"{_card.ActualHeight:0} de {Natural():0}, linhas {_cardOut!.Children.Count}");
@@ -262,17 +259,20 @@ public partial class NotesWindow
         // ---- 5. the footer
         OpenFile(P("Nota 5"));
         await Task.Delay(400);
+        await Task.Delay(1800);
         double Dot() => _dot.TranslatePoint(new Point(), _root).X;
         double x0 = Dot();
         _dirty = true; UpdateStatus();
         await Task.Delay(70);
-        double half = _statusOld.Opacity, x1 = Dot();
-        await Task.Delay(400);
-        Check("5 Salvo → Editando: esmaece sem mexer a bolinha", half is > 0.05 and < 0.95 && Near(x0, x1) && Near(x0, Dot()) && _status.Opacity > 0.99 && _statusOld.Opacity < 0.01, $"meio {half:0.00}, bolinha {x0:0.0}/{x1:0.0}/{Dot():0.0}");
+        double half = _statusRoom.ActualWidth;
+        await Task.Delay(500);
+        Check("5 Salvo → Editando: abre aos poucos", half > 0 && half < _statusRoom.ActualWidth - 1 && _statusRoom.Opacity > 0.99 && _status.Opacity > 0.99, $"meio {half:0.0} de {_statusRoom.ActualWidth:0.0}");
         for (int i = 0; i < 40; i++) { _dirty = i % 2 == 0; UpdateStatus(); await Task.Delay(rnd.Next(0, 40)); }
         _dirty = false; UpdateStatus();
         await Task.Delay(500);
-        Check("5 trocando 40 vezes: termina em Salvo, verde", _status.Text == Loc.T("notes.saved") && _status.Opacity > 0.99 && _statusOld.Opacity < 0.01 && ((SolidColorBrush)_dot.Background).Color is var dot && Looks(dot, Green), $"{_status.Text} {_status.Opacity:0.00} {_statusOld.Opacity:0.00} {((SolidColorBrush)_dot.Background).Color}");
+        Check("5 trocando 40 vezes: termina em Salvo, verde", _status.Text == Loc.T("notes.saved") && _status.Opacity > 0.99 && ((SolidColorBrush)_dot.Background).Color is var dot && Looks(dot, Green), $"{_status.Text} {_status.Opacity:0.00} {((SolidColorBrush)_dot.Background).Color}");
+        await Task.Delay(2000);
+        Check("5 depois de salvo: só o ponto, no mesmo lugar", !_statusRoom.IsVisible && Near(x0, Dot()) && _dot.Effect == null, $"{x0:0.0} → {Dot():0.0}");
 
         // ---- 6. pin
         Color Back() => ((SolidColorBrush)_pinBtn.Background).Color;
@@ -387,12 +387,6 @@ public partial class NotesWindow
         MHover(_caps, false);
         await Task.Delay(300);
         await Follow("minimizar/maximizar/fechar", _caps, 36);
-        _popClosed = default;
-        ShowScales();
-        await Task.Delay(350);
-        await Follow("tamanho da letra", (Panel)((Grid)((Border)_scalePop!.Child).Child).Children[1], double.PositiveInfinity);
-        _scalePop.IsOpen = false;
-        await Task.Delay(300);
 
         // ---- everything at once, at random
         TestRunner = () => new FakeRunner(answer);

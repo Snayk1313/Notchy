@@ -2720,6 +2720,48 @@ public partial class MainWindow : Window
             Application.Current.Shutdown();
             return;
         }
+        if (int.TryParse(Environment.GetEnvironmentVariable("NOTCHY_NOTESMANYTEST"), out int manyNotes))
+        {
+            await NotesManyTestAsync(folder, manyNotes);
+            Application.Current.Shutdown();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("NOTCHY_NOTESLANGTEST") == "1")
+        {
+            await NotesLangTestAsync(folder);
+            Application.Current.Shutdown();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("NOTCHY_NOTESSPELLTEST") == "1")
+        {
+            await NotesSpellTestAsync(folder);
+            Application.Current.Shutdown();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("NOTCHY_NOTESFINDTEST") == "1")
+        {
+            await NotesFindTestAsync(folder);
+            Application.Current.Shutdown();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("NOTCHY_NOTESFOOTTEST") == "1")
+        {
+            await NotesFootTestAsync(folder);
+            Application.Current.Shutdown();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("NOTCHY_NOTESAIMENUTEST") == "1")
+        {
+            await NotesAiMenuTestAsync(folder);
+            Application.Current.Shutdown();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("NOTCHY_NOTESROOMTEST") == "1")
+        {
+            await NotesRoomTestAsync(folder);
+            Application.Current.Shutdown();
+            return;
+        }
         if (Environment.GetEnvironmentVariable("NOTCHY_NOTESCLAUDETEST") == "1")
         {
             await NotesClaudeTestAsync(folder);
@@ -2744,6 +2786,24 @@ public partial class MainWindow : Window
             Application.Current.Shutdown();
             return;
         }
+        if (Environment.GetEnvironmentVariable("NOTCHY_NOTEKBTEST") == "1")
+        {
+            await NoteKeysTestAsync(folder);
+            Application.Current.Shutdown();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("NOTCHY_NOTEKBHARDTEST") is "1" or "2" or "3" or "4" or "5")
+        {
+            await NoteKeysHardTestAsync(folder);
+            Application.Current.Shutdown();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("NOTCHY_NOTEUNDOTEST") == "1")
+        {
+            await NoteUndoTestAsync(folder);
+            Application.Current.Shutdown();
+            return;
+        }
         if (Environment.GetEnvironmentVariable("NOTCHY_NOTETAGSTEST") == "1")
         {
             await NoteTagsTestAsync(folder);
@@ -2759,6 +2819,12 @@ public partial class MainWindow : Window
         if (Environment.GetEnvironmentVariable("NOTCHY_NOTESMEMORYTEST") == "1")
         {
             await NotesMemoryTestAsync(folder);
+            Application.Current.Shutdown();
+            return;
+        }
+        if (Environment.GetEnvironmentVariable("NOTCHY_NOTESFLASHTEST") == "1")
+        {
+            await NotesFlashTestAsync(folder);
             Application.Current.Shutdown();
             return;
         }

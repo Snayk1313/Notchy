@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Windows.Documents;
 using System.Windows.Media;
@@ -18,14 +19,19 @@ public sealed partial class NoteEditor
         return sel.Trim().Length > 0 ? (sel, false) : (Text, true);
     }
 
+    private const int PutMs = 320;
+
     /// <summary>
     /// Claude's answer (Markdown) in place of what it worked on (<paramref name="replace"/>) or on new lines below it; the
-    /// new text glows in <paramref name="glow"/> and Ctrl+Z takes it all back at once.
+    /// new text glows in <paramref name="glow"/> and Ctrl+Z takes it all back at once. <paramref name="from"/>: where its lines were
+    /// drawn until now (they glide from there).
     /// </summary>
-    internal void PutMarkdown(string md, bool replace, Color glow)
+    internal void PutMarkdown(string md, bool replace, Color glow, List<double>? from = null)
     {
         if (IsReadOnly || _view != null) return;
         md = md.Replace("\r\n", "\n").Trim('\n');
+        // (what was held is what goes, whatever is selected now; erased meanwhile, nothing goes)
+        if (!SelectSource()) replace = false;
         if (_plain != null)
         {
             if (replace)
@@ -48,8 +54,13 @@ public sealed partial class NoteEditor
         var blocks = rich.Document.Blocks;
         var sel = rich.Selection;
         bool whole = sel.Text.Trim().Length == 0;
-        var first = whole ? blocks.FirstBlock : sel.Start.Paragraph;
-        var last = whole ? blocks.LastBlock : sel.End.Paragraph;
+        var (head, tail) = LinesOf(sel.Start, sel.End);
+        var first = whole ? blocks.FirstBlock : head;
+        var last = whole ? blocks.LastBlock : tail;
+        if (from != null) Note(last?.NextBlock, double.NaN);
+        _holdLines = true;
+        DropSource();
+        Paragraph? top = null, bottom = null;
         (TextPointer From, TextPointer To)? lit = null;
         rich.BeginChange();
         try
@@ -79,7 +90,6 @@ public sealed partial class NoteEditor
                     b = next;
                 }
             }
-            Paragraph? top = null, bottom = null;
             foreach (var l in lines)
             {
                 var np = Build(l);
@@ -99,6 +109,9 @@ public sealed partial class NoteEditor
         finally
         {
             rich.EndChange();
+            LinesDone(PutMs);
+            for (var (p, i) = (top as Block, 0); from != null && p != null && i < from.Count; p = p == bottom ? null : p.NextBlock, i++)
+                Slide(p, from[i] - p.ContentStart.GetCharacterRect(LogicalDirection.Forward).Top, PutMs);
             // (after the change: the glow lays the text out)
             if (lit is { } g) Glow(g.From, g.To, glow);
         }

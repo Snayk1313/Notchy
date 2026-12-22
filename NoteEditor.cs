@@ -120,7 +120,15 @@ public sealed partial class NoteEditor : Border
             };
             _rich.SetResourceReference(Control.FontFamilyProperty, "UiFont");
             _rich.Document = NewDocument();
-            _rich.TextChanged += (_, _) => { if (!_building) { _ticks.Clear(); Changed?.Invoke(); LanguageLater(); } RedrawMarks(); };
+            _rich.TextChanged += (_, e) =>
+            {
+                if (e.UndoAction is UndoAction.Undo or UndoAction.Redo)
+                    foreach (var p in Lines) if (p.GetValue(TagStepProperty) is LineTag tag) p.Tag = tag;
+                if (!_tabbing) _tabs = 0;
+                if (!_building) { _ticks.Clear(); Changed?.Invoke(); LanguageLater(); }
+                RedrawMarks();
+                SpellEdited(e);
+            };
             _rich.PreviewKeyDown += OnPictureKey; // (first: what it handles isn't an edit of the text)
             _rich.PreviewKeyDown += BeforeEdit; // (before OnRichKey: it handles Enter)
             _rich.PreviewKeyDown += OnRichKey;
@@ -157,8 +165,7 @@ public sealed partial class NoteEditor : Border
             {
                 if (e.Command != ApplicationCommands.Undo || _ticks.Count == 0) return;
                 e.Handled = true;
-                var p = _ticks.Pop();
-                if (p.Parent != null) ToggleCheck(p, undoing: true);
+                _ticks.Pop()();
             });
             _rich.SelectionChanged += (_, _) => CaretMoved?.Invoke();
             Child = new Grid { Children = { _rich, (Caret = new NoteCaret(_rich, caret)), _layer } };
@@ -183,6 +190,7 @@ public sealed partial class NoteEditor : Border
                     Dispatcher.BeginInvoke(() => AutoFix(c.ToString(), added.Offset), System.Windows.Threading.DispatcherPriority.Input);
                 if (!_building) { Changed?.Invoke(); LanguageLater(); }
                 RedrawMarks();
+                SpellEdited(e);
             };
             _plain.PreviewTextInput += (_, e) => { _inputSeen = true; AutoFix(e.Text); };
             _plain.SelectionChanged += (_, _) => CaretMoved?.Invoke();
@@ -197,7 +205,7 @@ public sealed partial class NoteEditor : Border
         box.ContextMenuOpening += OnMenu;
         SpellLater();
         PreviewKeyDown += OnTextKey;
-        AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, _) => { if (_markQuery.Length > 0) DrawMarks(); }));
+        AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, e) => { MarksScrolled(e.ExtentHeightChange != 0 || e.ViewportWidthChange != 0); SquigglesScrolled(e.ExtentHeightChange != 0 || e.ViewportWidthChange != 0); }));
     }
 
     /// <summary>Kept free at the text's right for the scroll bar, shown or not.</summary>
@@ -283,6 +291,7 @@ public sealed partial class NoteEditor : Border
                 }
             }
             finally { _building = false; }
+            SpellAgain();
             FollowLanguage(value);
         }
     }
@@ -291,7 +300,7 @@ public sealed partial class NoteEditor : Border
     {
         PagePadding = new Thickness(0), FontSize = BaseSize, Foreground = Ink,
         // (a paragraph's own margin would put a gap after every line: lines here are file lines)
-        Resources = { [typeof(Paragraph)] = new Style(typeof(Paragraph)) { Setters = { new Setter(Block.MarginProperty, new Thickness(0, 1, 0, 1)) } } },
+        Resources = { [typeof(Paragraph)] = new Style(typeof(Paragraph)) { Setters = { new Setter(Block.MarginProperty, new Thickness(0, 1, 0, 1)), RoomSetter } }, [RoomKey] = new Thickness() },
     };
 
     // ---------------------------------------------------------------- lines <-> paragraphs
@@ -319,6 +328,7 @@ public sealed partial class NoteEditor : Border
             }
         }
         Restyle(p, tag);
+        foreach (var r in Flatten(p.Inlines).OfType<Run>()) r.TextEffects = new TextEffectCollection(); // (made later, by the first glide, it would be one more step for Ctrl+Z)
         return p;
     }
 
@@ -353,19 +363,27 @@ public sealed partial class NoteEditor : Border
         }
     }
 
+    /// <summary>The line's tag again, in a property WPF's undo keeps (only those that change the look): Ctrl+Z brings the right one back.</summary>
+    private static readonly DependencyProperty TagStepProperty = DependencyProperty.RegisterAttached("TagStep", typeof(object), typeof(NoteEditor),
+        new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
+
+    /// <summary>A title's size, from a style: set on the line itself, each frame of its growing (Arrive) would be one more step for Ctrl+Z.</summary>
+    private static Style Sized(double size) => new(typeof(Paragraph)) { Setters = { new Setter(TextElement.FontSizeProperty, size), RoomSetter } };
+
     /// <summary>The look of a line from its kind; puts the list mark / to-do box in front when it's missing.</summary>
     private void Restyle(Paragraph p, LineTag tag)
     {
         p.Tag = tag;
-        p.ClearValue(TextElement.FontSizeProperty);
+        p.SetValue(TagStepProperty, tag);
+        p.ClearValue(StyleProperty);
         p.ClearValue(TextElement.FontWeightProperty);
         p.ClearValue(Block.MarginProperty);
         p.Foreground = tag.Dim ? Faint : Ink;
         switch (tag.Kind)
         {
-            case LineKind.H1: p.FontSize = BaseSize + 7; p.FontWeight = FontWeights.Bold; p.Margin = new Thickness(0, 6, 0, 2); break;
-            case LineKind.H2: p.FontSize = BaseSize + 3; p.FontWeight = FontWeights.Bold; p.Margin = new Thickness(0, 5, 0, 2); break;
-            case LineKind.H3: p.FontSize = BaseSize + 1; p.FontWeight = FontWeights.SemiBold; p.Margin = new Thickness(0, 4, 0, 1); break;
+            case LineKind.H1: p.Style = Sized(BaseSize + 7); p.FontWeight = FontWeights.Bold; p.Margin = new Thickness(0, 6, 0, 2); break;
+            case LineKind.H2: p.Style = Sized(BaseSize + 3); p.FontWeight = FontWeights.Bold; p.Margin = new Thickness(0, 5, 0, 2); break;
+            case LineKind.H3: p.Style = Sized(BaseSize + 1); p.FontWeight = FontWeights.SemiBold; p.Margin = new Thickness(0, 4, 0, 1); break;
         }
         bool list = MarkdownLite.IsList(tag.Kind);
         if (list)
@@ -450,8 +468,8 @@ public sealed partial class NoteEditor : Border
         ToggleCheck(p, undoing: false);
     }
 
-    /// <summary>To-dos ticked since the last edit of the text: Ctrl+Z unticks them first, the last one first.</summary>
-    private readonly Stack<Paragraph> _ticks = new();
+    /// <summary>What WPF's undo doesn't know of since the last edit of the text (to-dos ticked): Ctrl+Z takes these back first, the last one first.</summary>
+    private readonly Stack<Action> _ticks = new();
 
     private void ToggleCheck(Paragraph p, bool undoing)
     {
@@ -468,7 +486,7 @@ public sealed partial class NoteEditor : Border
         finally { _building = false; }
         SoundService.Play(Sfx.Click);
         Tick(p, tag);
-        if (!undoing) _ticks.Push(p);
+        if (!undoing) _ticks.Push(() => { if (p.Parent != null) ToggleCheck(p, undoing: true); });
         Changed?.Invoke();
     }
 
@@ -486,6 +504,7 @@ public sealed partial class NoteEditor : Border
         if (lines.Count == 0) return;
         bool all = lines.All(p => Read(p).Kind == kind);
         Paragraph? last = null;
+        using var step = _rich.DeclareChangeBlock(); // (one step for Ctrl+Z)
         int n = 1;
         foreach (var p in lines)
         {
@@ -509,98 +528,6 @@ public sealed partial class NoteEditor : Border
         Changed?.Invoke();
     }
 
-    // ---------------------------------------------------------------- find and replace (Ctrl+F / Ctrl+H in the window)
-
-    /// <summary>
-    /// Selects the next <paramref name="q"/> after the selection (case ignored), going round to the start once.
-    /// shortcut: in a formatted note a word split between two styles (half bold) isn't found; match across runs if it matters.
-    /// </summary>
-    public bool FindNext(string q)
-    {
-        if (q.Length == 0) return false;
-        if (_view != null)
-        {
-            int from = _view.SelectedIndex + 1, n = _viewLines!.Length;
-            for (int k = 0; k < n; k++)
-            {
-                int i = (from + k) % n;
-                if (!_viewLines[i].T.Contains(q, StringComparison.CurrentCultureIgnoreCase)) continue;
-                _view.SelectedIndex = i;
-                _view.ScrollIntoView(_viewLines[i]);
-                return true;
-            }
-            return false;
-        }
-        if (_plain != null)
-        {
-            string t = _plain.Text;
-            int from = _plain.SelectionStart + _plain.SelectionLength;
-            int at = t.IndexOf(q, Math.Min(from, t.Length), StringComparison.CurrentCultureIgnoreCase);
-            if (at < 0) at = t.IndexOf(q, StringComparison.CurrentCultureIgnoreCase);
-            if (at < 0) return false;
-            _plain.Select(at, q.Length);
-            _plain.ScrollToLine(_plain.GetLineIndexFromCharacterIndex(at));
-            return true;
-        }
-        var hit = Find(q, _rich!.Selection.End) ?? Find(q, _rich.Document.ContentStart);
-        if (hit == null) return false;
-        _rich.Selection.Select(hit.Start, hit.End);
-        (hit.Start.Parent as FrameworkContentElement)?.BringIntoView();
-        return true;
-    }
-
-    private TextRange? Find(string q, TextPointer from)
-    {
-        for (var p = from; p != null && p.CompareTo(_rich!.Document.ContentEnd) < 0; p = p.GetNextContextPosition(LogicalDirection.Forward))
-        {
-            if (p.GetPointerContext(LogicalDirection.Forward) != TextPointerContext.Text) continue;
-            string run = p.GetTextInRun(LogicalDirection.Forward);
-            int at = run.IndexOf(q, StringComparison.CurrentCultureIgnoreCase);
-            if (at >= 0) return new TextRange(p.GetPositionAtOffset(at)!, p.GetPositionAtOffset(at + q.Length)!);
-        }
-        return null;
-    }
-
-    /// <summary>Replaces the selection when it's <paramref name="q"/>, then finds the next one.</summary>
-    public bool ReplaceNext(string q, string with)
-    {
-        if (q.Length == 0 || _view != null) return false;
-        if (_plain != null)
-        {
-            if (string.Equals(_plain.SelectedText, q, StringComparison.CurrentCultureIgnoreCase)) _plain.SelectedText = with;
-        }
-        else if (string.Equals(_rich!.Selection.Text, q, StringComparison.CurrentCultureIgnoreCase))
-        {
-            _rich.Selection.Text = with;
-            _rich.Selection.Select(_rich.Selection.End, _rich.Selection.End);
-        }
-        return FindNext(q);
-    }
-
-    /// <summary>Every <paramref name="q"/> becomes <paramref name="with"/>; how many.</summary>
-    public int ReplaceAll(string q, string with)
-    {
-        if (q.Length == 0 || _view != null) return 0;
-        int n = 0;
-        if (_plain != null)
-        {
-            string t = _plain.Text;
-            var sb = new System.Text.StringBuilder();
-            int at = 0;
-            for (int i; (i = t.IndexOf(q, at, StringComparison.CurrentCultureIgnoreCase)) >= 0; at = i + q.Length, n++) sb.Append(t, at, i - at).Append(with);
-            if (n > 0) _plain.Text = sb.Append(t, at, t.Length - at).ToString();
-            return n;
-        }
-        var from = _rich!.Document.ContentStart;
-        while (Find(q, from) is { } hit)
-        {
-            hit.Text = with;
-            from = hit.End;
-            n++;
-        }
-        return n;
-    }
-
     /// <summary>Words, and to-dos done of all (for the window's footer).</summary>
     public static (int words, int chars, int done, int tasks) Count(string text, bool markdown)
     {
@@ -622,10 +549,17 @@ public sealed partial class NoteEditor : Border
     {
         // underline has no Markdown: Ctrl+U would show something the file can't keep
         if (e.Key == Key.U && Keyboard.Modifiers == ModifierKeys.Control) { e.Handled = true; return; }
-        if (e.Key == Key.Tab && (Keyboard.Modifiers & ~ModifierKeys.Shift) == 0 && Nest(Keyboard.Modifiers == ModifierKeys.Shift)) { e.Handled = true; return; }
+        if (e.Key == Key.Tab && (Keyboard.Modifiers & ~ModifierKeys.Shift) == 0 && !_rich!.IsReadOnly)
+        {
+            e.Handled = true;
+            bool back = Keyboard.Modifiers == ModifierKeys.Shift;
+            if (!Nest(back)) Indent(back);
+            return;
+        }
+        if (e.Key == Key.Back && !_rich!.IsReadOnly && BackOut()) { e.Handled = true; return; }
         if (e.Key == Key.Enter && (Keyboard.Modifiers & ModifierKeys.Shift) == 0)
         {
-            BreakLine();
+            using (_rich!.DeclareChangeBlock()) BreakLine(); // (one step for Ctrl+Z)
             LinesDone(); // (the new line is styled only at the end of BreakLine: glide after it)
             e.Handled = true;
         }
@@ -648,7 +582,7 @@ public sealed partial class NoteEditor : Border
         var tag = p?.Tag as LineTag;
         if (p != null && tag != null && MarkdownLite.IsList(tag.Kind) && Read(p) is { } item && MarkdownLite.IsList(item.Kind) && MarkdownLite.EmitSpans(item.Spans).Length == 0)
         {
-            Restyle(p, new LineTag()); // (the empty item stops being one: the list ends here)
+            Unlist(p); // (the empty item stops being one: the list ends here)
             Changed?.Invoke();
             return;
         }

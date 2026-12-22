@@ -84,8 +84,9 @@ internal static class NotesMotion
     /// <summary>
     /// One soft background for a row of buttons, gliding to the one under the mouse (as the island's tabs do) and fading out when
     /// the mouse leaves them. <paramref name="row"/> holds the buttons, at any depth. <paramref name="max"/>: its size at most, centred on the button.
+    /// <paramref name="down"/>: a column (a menu), where the arrows move it too, quicker and with no spring.
     /// </summary>
-    public static Grid Glide(Panel row, IEnumerable<FrameworkElement> buttons, Size max, double radius, Func<FrameworkElement, Color> color)
+    public static Grid Glide(Panel row, IEnumerable<FrameworkElement> buttons, Size max, double radius, Func<FrameworkElement, Color> color, bool down = false)
     {
         var t = new TranslateTransform();
         var ink = new SolidColorBrush();
@@ -101,7 +102,7 @@ internal static class NotesMotion
                 if (b.ActualWidth <= 0) return;
                 on = b;
                 var (x, y, w, h) = At(b);
-                t.Y = y;
+                if (!down) t.Y = y;
                 glow.Height = h;
                 if (glow.Opacity < 0.05)
                 {
@@ -109,12 +110,14 @@ internal static class NotesMotion
                     t.BeginAnimation(TranslateTransform.XProperty, null);
                     glow.BeginAnimation(FrameworkElement.WidthProperty, null);
                     ink.BeginAnimation(SolidColorBrush.ColorProperty, null);
+                    if (down) { t.BeginAnimation(TranslateTransform.YProperty, null); t.Y = y; }
                     t.X = x;
                     glow.Width = w;
                     ink.Color = color(b);
                 }
                 else
                 {
+                    if (down) t.BeginAnimation(TranslateTransform.YProperty, b is KeyButton { Lit: true } ? new DoubleAnimation(y, TimeSpan.FromMilliseconds(90)) { EasingFunction = Ease } : new DoubleAnimation(y, span) { EasingFunction = back });
                     t.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(x, span) { EasingFunction = back });
                     glow.BeginAnimation(FrameworkElement.WidthProperty, new DoubleAnimation(w, span) { EasingFunction = Ease });
                     ink.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(color(b), Quick));
@@ -131,7 +134,9 @@ internal static class NotesMotion
             };
         }
         // (a moment's wait: the gap between two buttons isn't leaving)
-        row.MouseLeave += (_, _) => { on = null; glow.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(160)) { BeginTime = TimeSpan.FromMilliseconds(60) }); };
+        void Out(object s, EventArgs e) { on = null; glow.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(160)) { BeginTime = TimeSpan.FromMilliseconds(60) }); }
+        row.MouseLeave += Out;
+        if (down) foreach (var b in buttons) b.MouseLeave += Out; // (the arrows only tell the button)
         return host;
 
         (double X, double Y, double W, double H) At(FrameworkElement b)
@@ -155,11 +160,26 @@ internal static class NotesMotion
         return new(rows, y, sel.ActualHeight);
     }
 
+    /// <summary>The list shows <paramref name="next"/>: what's already in it stays (its layout too), only the rest goes in and out.</summary>
+    public static void Swap(Panel list, IReadOnlyList<FrameworkElement> next)
+    {
+        var c = list.Children;
+        var stays = next.ToHashSet();
+        for (int i = c.Count - 1; i >= 0; i--) if (!stays.Contains((FrameworkElement)c[i])) c.RemoveAt(i);
+        for (int i = 0; i < next.Count; i++)
+        {
+            if (i < c.Count && c[i] == next[i]) continue;
+            if (i + 1 < c.Count && c[i + 1] == next[i]) { c.RemoveAt(i); continue; } // (one that moved down: put back when its turn comes)
+            if (next[i].Parent != null) c.Remove(next[i]);
+            c.Insert(i, next[i]);
+        }
+    }
+
     /// <summary>
     /// After the list was redrawn: each row slides from where it was, the highlight (a box behind the list, in the same
     /// grid cell) glides to the open row and takes its size. Returns where the open row was before (null: it wasn't shown).
     /// </summary>
-    public static double? Settle(Panel list, Border sel, Places was, string? open, double wait = 0)
+    public static double? Settle(Panel list, Border sel, Places was, string? open, double wait = 0, IEasingFunction? ease = null)
     {
         list.UpdateLayout();
         var rows = list.Children.OfType<FrameworkElement>().Where(r => r.Tag is string).ToList();
@@ -169,7 +189,7 @@ internal static class NotesMotion
         {
             double y = openRow.TranslatePoint(new Point(), list).Y, h = openRow.ActualHeight;
             sel.Margin = new Thickness(openRow.Margin.Left, 0, openRow.Margin.Right, 0);
-            var t = sel.RenderTransform as TranslateTransform ?? new TranslateTransform();
+            var t = new TranslateTransform(); // (a new one: moved twice in the same instant, the old one stayed drawn at its first place)
             sel.RenderTransform = t;
             bool glide = was.Sel != null && sel.Visibility == Visibility.Visible && list.IsVisible;
             sel.Visibility = Visibility.Visible;
@@ -186,9 +206,34 @@ internal static class NotesMotion
             if (Math.Abs(d) < 0.5) continue;
             var t = new TranslateTransform();
             r.RenderTransform = t;
-            t.BeginAnimation(TranslateTransform.YProperty, Later(d, 0, 320, wait));
+            t.BeginAnimation(TranslateTransform.YProperty, Later(d, 0, ease == null ? 320 : 380, wait, ease));
         }
         return open != null && was.Rows.TryGetValue(open, out double o) ? o : null;
+    }
+
+    /// <summary>The spring of what comes back: a little past its place, then to it.</summary>
+    public static readonly IEasingFunction Spring = Springy();
+    private static IEasingFunction Springy() { var e = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.5 }; e.Freeze(); return e; }
+
+    /// <summary>A deleted note brought back: its row and the highlight come in together from the left, in an outline of light that goes out slowly.</summary>
+    public static void Return(FrameworkElement row, Border sel, Color accent)
+    {
+        var t = new TranslateTransform();
+        row.RenderTransform = t;
+        t.BeginAnimation(TranslateTransform.XProperty, Later(-24, 0, 380, 0, Spring));
+        row.BeginAnimation(UIElement.OpacityProperty, Later(0, 1, 260, 0));
+        if (sel.RenderTransform is TranslateTransform { IsFrozen: false } at) at.BeginAnimation(TranslateTransform.XProperty, Later(-24, 0, 380, 0, Spring));
+        sel.BeginAnimation(UIElement.OpacityProperty, Later(0, 1, 200, 0));
+        var rest = sel.BorderBrush;
+        var line = new SolidColorBrush(accent);
+        var glow = new DropShadowEffect { Color = accent, BlurRadius = 18, ShadowDepth = 2, Direction = 270, Opacity = 0.85 };
+        sel.BorderBrush = line;
+        sel.Effect = glow;
+        var span = TimeSpan.FromMilliseconds(950);
+        line.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(rest is SolidColorBrush s ? s.Color : Colors.Transparent, span));
+        var fade = new DoubleAnimation(0, span);
+        fade.Completed += (_, _) => { if (sel.Effect == glow) sel.Effect = null; if (sel.BorderBrush == line) sel.BorderBrush = rest; };
+        glow.BeginAnimation(DropShadowEffect.OpacityProperty, fade);
     }
 
     /// <summary>The open note's text comes in from below (picked lower in the list) or from above.</summary>

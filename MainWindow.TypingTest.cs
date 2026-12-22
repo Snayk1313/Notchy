@@ -102,6 +102,7 @@ public partial class MainWindow
         await Task.Delay(900);
         Check("texto .txt", w.TestEditor!.Plain is { } plain && Press(plain, Key.A) == 1);
         Check("título da ilha", Press(_noteTitle, Key.A) == 1);
+        Check("busca da ilha", Press(_notesSearch, Key.A) == 1);
         w.Close();
 
         var set = new SettingsWindow { Left = -4000, Top = 100, ShowActivated = false, WindowStartupLocation = WindowStartupLocation.Manual };

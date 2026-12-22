@@ -239,7 +239,54 @@ public partial class MainWindow
         Check("fixar", IsPinned(mercado) && _notesList.Children.Count == 4, $"{_notesList.Children.Count} na lista");
         await ShotAsync(folder, "nt6_fixada", 300);
 
-        // leaving the tab gives the keyboard back
+        // the search: title and text, without accents; the "+" gives its room; a new note ends it
+        string Names() => string.Join("|", _notesList.Children.OfType<Border>().Select(r => Path.GetFileNameWithoutExtension((string)r.Tag)));
+        string everything = Names();
+        double narrow = _notesSearch.ActualWidth;
+        _notesSearch.Focus();
+        _notesSearch.Text = "reuniao";
+        await ShotAsync(folder, "nt8_busca", 600);
+        Check("busca sem acento", Names() == "Reunião sexta", Names());
+        Check("a parte achada acende", _notesList.Children.OfType<Border>().First().Child is DockPanel d && d.Children.OfType<TextBlock>().Last().Inlines.OfType<System.Windows.Documents.Run>().Any(r => r.Text == "Reunião" && r.FontWeight == FontWeights.SemiBold));
+        Check("campo cresce, + sai", _notesSearch.ActualWidth > narrow + 30 && _newNoteSlot.Opacity < 0.01 && !_newNoteSlot.IsHitTestVisible, $"{narrow:0} → {_notesSearch.ActualWidth:0}");
+        Check("nota aberta fora da busca: sem destaque", !_notesSel.IsVisible && _noteTitle.Text == "Mercado");
+        _notesSearch.Text = "prints";
+        Check("busca no texto", Names() == "Reunião sexta", Names());
+        _notesSearch.Text = "zzz";
+        await ShotAsync(folder, "nt9_nada", 500);
+        Check("nada encontrado", _notesList.Children.Count == 1 && _notesList.Children[0] is TextBlock no && no.Text == Loc.T("notes.notfound"));
+        EndNotesSearch();
+        await Task.Delay(600);
+        Check("limpar traz tudo", Names() == everything && !_notesSearch.IsKeyboardFocused && _notesSel.IsVisible, Names());
+        Check("+ volta", Math.Abs(_notesSearch.ActualWidth - narrow) < 1 && _newNoteSlot.Opacity > 0.99 && _newNoteSlot.IsHitTestVisible, $"{_notesSearch.ActualWidth:0}");
+        _notesSearch.Text = "prints";
+        NewNote();
+        await ShotAsync(folder, "nt10_nova_chega", 120);
+        Check("nota nova limpa a busca", _notesSearch.Text == "" && Names().Contains(Loc.T("notes.new")), Names());
+        await Task.Delay(1300);
+        Check("a luz da nova apaga", _notesSel.Effect == null && _notesSel.Opacity > 0.99);
+
+        // the open note's color is its tag's
+        OpenNote(mercado);
+        await Task.Delay(500);
+        Check("sem etiqueta: rosa", ((SolidColorBrush)_notesSel.Background).Color == Color.FromArgb(0x42, NotesColor.R, NotesColor.G, NotesColor.B), ((SolidColorBrush)_notesSel.Background).Color.ToString());
+        var tag = NoteTags.Named("Casa de teste", 4); // (in this process only)
+        NoteTags.Put(mercado, tag);
+        RefreshNotes();
+        await ShotAsync(folder, "nt11_etiqueta", 500);
+        var ink = tag.Ink;
+        Check("destaque na cor da etiqueta", Color.AreClose(((SolidColorBrush)_notesSel.Background).Color, Color.FromArgb(0x42, ink.R, ink.G, ink.B)), ((SolidColorBrush)_notesSel.Background).Color.ToString());
+        Check("data na cor da etiqueta", ((SolidColorBrush)_noteMeta.Inlines.First().Foreground).Color == NotesWindow.Pale(ink));
+        double Right(FrameworkElement el) => el.TranslatePoint(new Point(el.ActualWidth, 0), _notesTab).X;
+        Check("lista acaba onde o + acaba", Math.Abs(Right(_notesSel) - Right(_newNote)) < 1, $"{Right(_notesSel):0.0} e {Right(_newNote):0.0}");
+        Check("data sem 'Fixada'", _noteMeta.Inlines.OfType<System.Windows.Documents.Run>().First().Text.Length > 0 && !_noteMeta.Text.Contains(Loc.T("notes.pinned")), _noteMeta.Text);
+
+        // leaving the tab gives the keyboard back and forgets the search
+        _notesSearch.Text = "prints";
+        _notesSearch.Focus();
+        SelectTab(Tab.Home, false);
+        Check("sair da aba limpa a busca", _notesSearch.Text == "" && !_notesSearch.IsKeyboardFocused);
+        SelectTab(Tab.Notes, false);
         FocusNote();
         SelectTab(Tab.Home, false);
         Check("sair da aba devolve o teclado", _noteEditor?.IsKeyboardFocusWithin != true);
@@ -305,8 +352,8 @@ public partial class MainWindow
             return;
         }
         Check("abre na fixada", w.TestFile?.Path == ideias, w.TestFile?.Path ?? "nada");
-        Check("rodapé", w.TestFoot.StartsWith("29 palavras | 1 de 3 feitas | UTF-8 · LF"), w.TestFoot);
-        Check("editada/criada", w.TestMeta.StartsWith("Editada hoje, ") && w.TestMeta.Contains("Criada hoje"), w.TestMeta);
+        Check("rodapé", w.TestFoot.StartsWith("29 palavras | 1 de 3 feitas | Markdown · UTF-8 · LF"), w.TestFoot);
+        Check("editada/criada", w.TestMeta.StartsWith("Editada hoje, ") && w.TestMeta.Contains("Criada hoje") && !w.TestCreatedShown, w.TestMeta);
         Check("barra de formatação na nota", w.TestFormat);
         await ShotAsync(folder, "nw1_janela", 200, w.TestRoot);
         GrabWindow(w, Path.Combine(folder, "nw1_vidro.png"));
@@ -323,7 +370,7 @@ public partial class MainWindow
 
         // find and replace
         w.TestFind("vidro", null);
-        Check("buscar acha", ed.SelectedText == "vidro", ed.SelectedText);
+        Check("buscar acha", string.Equals(ed.TestHit, "vidro", StringComparison.OrdinalIgnoreCase), ed.TestHit);
         w.TestFind("ilha", "Ilha");
         Check("substituir todas", w.TestFindInfo == Loc.F("notes.replaced", 3), w.TestFindInfo);
         await ShotAsync(folder, "nw2_buscar", 300, w.TestRoot);
@@ -646,9 +693,11 @@ public partial class MainWindow
         // the light viewer: find goes to the line, the picked line is what Ctrl+C copies, nothing to replace
         var ed = w.TestEditor!;
         Check("arquivo grande no visualizador leve", ed.TestBox is ListBox, ed.TestBox.GetType().Name);
-        bool found = ed.FindNext("comprida");
+        ed.MarkAll("comprida");
+        ed.GoHit(0);
+        bool found = ed.HitCount > 0;
         Check("buscar no arquivo grande", found && ed.SelectedText.Contains("comprida"), ed.SelectedText);
-        Check("nada a substituir no arquivo grande", !ed.ReplaceNext("comprida", "x") && ed.ReplaceAll("comprida", "x") == 0);
+        Check("nada a substituir no arquivo grande", !ed.ReplaceHit("x") && ed.ReplaceAll("x") == 0);
         // none: just the window
         _hangStep = "fechar a janela";
         w.Close();
@@ -1614,9 +1663,9 @@ public partial class MainWindow
         await Task.Delay(200);
         Check("Enter continua a lista de dentro", ed.Text == "# Lista\n\n1. Comprar café\n\t1. Revisar\n\t2. Agenda\n2. Ligar", ed.Text);
         rich.Selection.Select(Line(3).ContentStart, Line(4).ContentEnd);
-        ed.TestNest(false); // (Tab again: two levels)
+        ed.TestNest(false); // (Tab again: already one deeper than the item above)
         await Task.Delay(200);
-        Check("Tab de novo, mais um nível", ed.Text.Contains("\t\t1. Revisar\n\t\t2. Agenda"), ed.Text);
+        Check("Tab de novo não passa de um nível abaixo do item de cima", ed.Text.Contains("café\n\t1. Revisar\n\t2. Agenda"), ed.Text);
 
         // struck and a link (the little box under the word)
         Pick(2, "Comprar");
@@ -1733,7 +1782,7 @@ public partial class MainWindow
         ed.MarkAll("");
         Check("e tira ao fechar", ed.TestMarks == 0);
         Check("Ctrl+G foi para a linha 40", ed.Where().line == 40 && rich.VerticalOffset > 100, $"{ed.Where()} rolagem {rich.VerticalOffset:0}");
-        Check("rodapé", w.TestFooter.Contains("Ln 40, Col 1") && w.TestFooter.Contains("caracteres"), w.TestFooter);
+        Check("rodapé", w.TestFooter.Contains("Linha 40, coluna 1") && w.TestFooter.Contains("caracteres"), w.TestFooter);
         rich.CaretPosition = Line(39).ContentEnd;
         Type(" ");
         await Task.Delay(50);
@@ -1753,8 +1802,8 @@ public partial class MainWindow
         ed.Text = "Isso aqui esta erradu mesmo";
         await Task.Delay(1500);
         var wrong = Line(0).ContentStart.GetPositionAtOffset(18)!;
-        var err = rich.GetSpellingError(wrong);
-        Check("corretor marca a palavra errada", rich.SpellCheck.IsEnabled && err != null, err == null ? "sem erro" : string.Join(", ", err.Suggestions.Take(3)));
+        Check("corretor marca a palavra errada", ed.TestSpellOn && ed.TestWrong("erradu") && ed.TestSquiggles > 0,
+            $"ligado={ed.TestSpellOn} marcada={ed.TestWrong("erradu")} linhas={ed.TestSquiggles} sugestões={string.Join(", ", Spelling.Suggest("erradu", "pt-BR", 3))}");
         rich.CaretPosition = wrong.GetPositionAtOffset(2)!;
         await Task.Delay(100);
         ed.TestMenu();
@@ -1777,16 +1826,17 @@ public partial class MainWindow
         }
         ed.TestMenuPopup!.IsOpen = false;
         Shot("nt10_corretor");
+        Check("sugestão troca a palavra", ed.TestCorrect("errado") && ed.Text == "Isso aqui esta errado mesmo", ed.Text);
+        await Task.Delay(1000);
+        Check("e a linha vermelha sai", !ed.TestWrong("erradu") && ed.TestSquiggles == 0, $"linhas={ed.TestSquiggles}");
 
         // a note in English: the speller in English (its words aren't red), a typo still is
         ed.Text = "This is a beautiful note about the things I need to do tomorrow, with one mistakke";
         await Task.Delay(1500);
-        var good = Line(0).ContentStart.GetPositionAtOffset(12)!;
-        var typo = Line(0).ContentStart.GetPositionAtOffset(ed.Text.IndexOf("mistakke") + 3)!;
-        Check("nota em inglês: corretor em inglês", ed.TestEnglish && rich.Language.IetfLanguageTag.Equals("en-US", StringComparison.OrdinalIgnoreCase) && rich.GetSpellingError(good) == null,
-            $"inglês={ed.TestEnglish} idioma={rich.Language.IetfLanguageTag} bom={(rich.GetSpellingError(good) == null ? "ok" : "marcado")} erro={(rich.GetSpellingError(typo) != null ? "marcado" : "não")}");
+        Check("nota em inglês: corretor em inglês", ed.TestEnglish && rich.Language.IetfLanguageTag.Equals("en-US", StringComparison.OrdinalIgnoreCase) && !ed.TestWrong("beautiful"),
+            $"inglês={ed.TestEnglish} idioma={rich.Language.IetfLanguageTag} bom={(ed.TestWrong("beautiful") ? "marcado" : "ok")} erro={(ed.TestWrong("mistakke") ? "marcado" : "não")}");
         // (the typo is only marked where Windows has English spelling: Settings > Idioma > English, "Digitação básica")
-        File.AppendAllText(log, $"      erro em inglês marcado: {rich.GetSpellingError(typo) != null}" + Environment.NewLine);
+        File.AppendAllText(log, $"      erro em inglês marcado: {ed.TestWrong("mistakke")}" + Environment.NewLine);
         Shot("nt10b_corretor_ingles");
         ed.Text = "Isso aqui é uma nota em português de novo, com o que eu preciso fazer";
         await Task.Delay(300);

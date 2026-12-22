@@ -83,6 +83,9 @@ public partial class MainWindow
             string what = Name(m);
             // an await's continuation: the method it came back to
             if (m is System.Threading.SendOrPostCallback || what.Contains("Callback")) what += " → " + Name(arg);
+            // a timer's tick: whose (the job itself only says "DispatcherTimer")
+            if (arg is System.Windows.Threading.DispatcherTimer timer && typeof(System.Windows.Threading.DispatcherTimer).GetField("Tick", flags)?.GetValue(timer) is Delegate tick)
+                what = $"relógio de {timer.Interval.TotalMilliseconds:0} ms → " + string.Join(", ", tick.GetInvocationList().Select(Name));
             PerfWrite($"{DateTime.Now:HH:mm:ss} UI PRESA {ms:0} ms [{e.Operation.Priority}]: {what}");
         };
     }

@@ -28,7 +28,7 @@ public sealed partial class NotesWindow
         var icon = Glyph("\uE713", 13, T2);
         icon.RenderTransformOrigin = new Point(0.5, 0.5);
         icon.RenderTransform = turn;
-        var b = new Border
+        var b = new KeyButton
         {
             Width = 32, Height = 28, CornerRadius = new CornerRadius(9), Margin = new Thickness(0, 0, 4, 0), VerticalAlignment = VerticalAlignment.Center,
             Background = new SolidColorBrush(Colors.Transparent), Child = icon,
@@ -181,7 +181,7 @@ public sealed partial class NotesWindow
         DockPanel.SetDock(eyes, Dock.Left);
         Border Pick(string key, bool main, Action act)
         {
-            var b = new Border
+            var b = new KeyButton
             {
                 CornerRadius = new CornerRadius(10), Padding = new Thickness(12, 6, 12, 6), Margin = new Thickness(6, 0, 0, 0), Cursor = Cursors.Hand,
                 Background = main ? Br(Accent) : Pill, Child = new TextBlock { Text = Loc.T(key), FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = main ? Br(Color.FromRgb(0x14, 0x0E, 0x1E)) : T1 },

@@ -15,8 +15,8 @@ namespace Notchy;
 /// <summary>Notchy Notas' tags in the window: the list's groups, the tag under the title and the menu that puts, makes and deletes them.</summary>
 public partial class NotesWindow
 {
-    private readonly Border _tagChip = new() { CornerRadius = new CornerRadius(11), Height = 22, Padding = new Thickness(10, 0, 10, 0), Margin = new Thickness(8, 0, 0, 0), Cursor = Cursors.Hand, RenderTransformOrigin = new Point(0.5, 0.5) };
-    private readonly Border _tagBtn = new() { CornerRadius = new CornerRadius(11), Height = 22, Padding = new Thickness(9, 0, 10, 0), Margin = new Thickness(8, 0, 0, 0), Cursor = Cursors.Hand };
+    private readonly Border _tagChip = new KeyButton() { CornerRadius = new CornerRadius(11), Height = 22, Padding = new Thickness(10, 0, 10, 0), Margin = new Thickness(8, 0, 0, 0), Cursor = Cursors.Hand, RenderTransformOrigin = new Point(0.5, 0.5) };
+    private readonly Border _tagBtn = new KeyButton() { CornerRadius = new CornerRadius(11), Height = 22, Padding = new Thickness(9, 0, 10, 0), Margin = new Thickness(8, 0, 0, 0), Cursor = Cursors.Hand };
     private readonly TextBlock _tagBtnText = new() { FontSize = 11, VerticalAlignment = VerticalAlignment.Center };
     private Popup? _tagPop;
 
@@ -37,13 +37,31 @@ public partial class NotesWindow
         _tagChip.MouseLeftButtonUp += (_, e) => { e.Handled = true; ShowTags(_tagChip); };
         _meta.Margin = new Thickness(0);
         _meta.VerticalAlignment = VerticalAlignment.Center;
+        _createdBox.Child = _createdText;
+        var dateBack = new SolidColorBrush(Colors.Transparent);
+        var date = new DockPanel { VerticalAlignment = VerticalAlignment.Center };
+        DockPanel.SetDock(_createdBox, Dock.Right);
+        date.Children.Add(_createdBox);
+        date.Children.Add(_meta);
+        var dateBox = new Border { Child = date, Background = dateBack, CornerRadius = new CornerRadius(8), Padding = new Thickness(6, 3, 6, 3), Margin = new Thickness(-6, 0, 4, 0), VerticalAlignment = VerticalAlignment.Center };
+        dateBox.MouseEnter += (_, _) =>
+        {
+            if (_createdWidth == 0) return;
+            dateBack.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(Color.FromArgb(0x10, 255, 255, 255), TimeSpan.FromMilliseconds(110)));
+            SlideCreated(true);
+        };
+        dateBox.MouseLeave += (_, _) =>
+        {
+            dateBack.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(Colors.Transparent, TimeSpan.FromMilliseconds(160)));
+            SlideCreated(false);
+        };
         // (as wide as what's in it: the tag sits right after the words, which are cut first)
         var row = new DockPanel { Height = 24, Margin = new Thickness(0, 2, 0, 10), HorizontalAlignment = HorizontalAlignment.Left };
         DockPanel.SetDock(_tagBtn, Dock.Right);
         DockPanel.SetDock(_tagChip, Dock.Right);
         row.Children.Add(_tagBtn);
         row.Children.Add(_tagChip);
-        row.Children.Add(_meta);
+        row.Children.Add(dateBox);
         return row;
     }
 
@@ -54,6 +72,17 @@ public partial class NotesWindow
         _tagBtn.Visibility = can ? Visibility.Visible : Visibility.Collapsed;
         _tagBtnText.Text = Loc.T(tag == null ? "notes.tag" : "notes.tag.change");
         _tagChip.Visibility = tag == null ? Visibility.Collapsed : Visibility.Visible;
+        // "Editada hoje, 14:32": when it was edited in the tag's color, as in the list
+        string words = _meta.Text;
+        int from = words.IndexOf(' ') + 1, to = words.IndexOf("  ·  ", StringComparison.Ordinal);
+        if (to < 0) to = words.Length;
+        if (can && from > 0 && to > from)
+        {
+            _meta.Inlines.Clear();
+            _meta.Inlines.Add(new System.Windows.Documents.Run(words[..from]));
+            _meta.Inlines.Add(new System.Windows.Documents.Run(words[from..to]) { Foreground = Br(tag?.Ink ?? Accent), FontWeight = FontWeights.SemiBold });
+            _meta.Inlines.Add(new System.Windows.Documents.Run(words[to..]));
+        }
         if (tag == null) return;
         _tagChip.Background = Tint(tag.Ink, 0x33);
         _tagChip.Child = new TextBlock { Text = tag.Name, FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = Br(tag.Ink), VerticalAlignment = VerticalAlignment.Center };
@@ -67,14 +96,45 @@ public partial class NotesWindow
         var rest = notes;
         foreach (var tag in NoteTags.All)
         {
-            var mine = rest.Where(e => tag.Notes.Any(p => Same(p, e.Path))).ToList();
-            if (mine.Count == 0) continue;
-            rest = rest.Except(mine).ToList();
+            var its = tag.Notes.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var mine = rest.Where(e => its.Contains(e.Path)).ToList();
+            if (mine.Count == 0 || _fit <= 0) continue;
+            rest = rest.Where(e => !its.Contains(e.Path)).ToList();
             bool folded = tag.Folded && !searching;
-            _list.Children.Add(TagHead(tag, mine.Count, folded));
-            if (!folded) foreach (var e in mine) _list.Children.Add(NoteItem(e, false));
+            _next.Add(TagHead(tag, mine.Count, folded));
+            if (folded) _folded += mine.Count;
+            // (pinned: first in its tag's group, and still there when the group is folded)
+            var rows = folded ? mine.Where(e => IsPinned(e.Path)).ToList() : PinsFirst(mine);
+            if (folded) _folded += mine.Count - rows.Count;
+            foreach (var e in Fit(PinsFirst(rows))) _next.AddRange(WithLines(e.Path, NoteItem(e, IsPinned(e.Path))));
         }
-        Section(Loc.T(rest.Count == notes.Count ? "notes.sec.all" : "notes.sec.untagged"), rest.Select(e => NoteItem(e, false)));
+        Section(Loc.T(rest.Count == notes.Count ? "notes.sec.all" : "notes.sec.untagged"), Fit(PinsFirst(rest)).SelectMany(e => WithLines(e.Path, NoteItem(e, IsPinned(e.Path)))));
+    }
+
+    private List<NoteEntry> PinsFirst(List<NoteEntry> notes) =>
+        notes.Where(e => IsPinned(e.Path)).OrderBy(e => S.NotesPinned.FindIndex(p => Same(p, e.Path))).Concat(notes.Where(e => !IsPinned(e.Path))).ToList();
+
+    // ---------------------------------------------------------------- when it was made, on hover
+
+    private readonly TextBlock _createdText = new() { FontSize = 11, Foreground = T3, VerticalAlignment = VerticalAlignment.Center };
+    private readonly Border _createdBox = new() { Width = 0, ClipToBounds = true, Opacity = 0 };
+    private double _createdWidth;
+
+    /// <summary>"  ·  Criada ontem": hidden next to when it was edited, it slides out while the mouse is on the date.</summary>
+    private void ShowCreated(string created)
+    {
+        _createdText.Text = created.Length > 0 ? "  ·  " + created : "";
+        _createdWidth = created.Length == 0 ? 0 : new FormattedText(_createdText.Text, Loc.Culture, FlowDirection.LeftToRight,
+            new Typeface(_meta.FontFamily, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal), _createdText.FontSize, T3, VisualTreeHelper.GetDpi(this).PixelsPerDip).WidthIncludingTrailingWhitespace + 1;
+        if (_createdBox.Width > 0) SlideCreated(_createdBox.IsMouseOver || _meta.IsMouseOver);
+    }
+
+    private void SlideCreated(bool open)
+    {
+        var to = open ? _createdWidth : 0;
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        _createdBox.BeginAnimation(WidthProperty, new DoubleAnimation(to, TimeSpan.FromMilliseconds(open ? 380 : 220)) { EasingFunction = ease });
+        _createdBox.BeginAnimation(OpacityProperty, new DoubleAnimation(open && to > 0 ? 1 : 0, TimeSpan.FromMilliseconds(open ? 260 : 160)));
     }
 
     private DockPanel TagHead(NoteTag tag, int count, bool folded)
@@ -85,7 +145,7 @@ public partial class NotesWindow
         arrow.Width = 12;
         arrow.RenderTransformOrigin = new Point(0.5, 0.5);
         arrow.RenderTransform = new RotateTransform(folded ? -90 : 0);
-        var head = new DockPanel { Background = Clear, Cursor = Cursors.Hand, Height = 22, Margin = new Thickness(4, _list.Children.Count == 0 ? 2 : 8, 6, 1), Tag = "#" + tag.Name }; // (a Tag: it slides like the rows)
+        var head = new KeyHead { Background = Clear, Cursor = Cursors.Hand, Height = 22, Margin = new Thickness(4, _next.Count == 0 ? 2 : 8, 6, 1), Tag = "#" + tag.Name }; // (a Tag: it slides like the rows)
         DockPanel.SetDock(dot, Dock.Left);
         DockPanel.SetDock(arrow, Dock.Right);
         head.Children.Add(dot);
@@ -183,7 +243,7 @@ public partial class NotesWindow
     /// <summary>A small square button of the menu: the hover is a light square (or a tint).</summary>
     private static Border TagButton(UIElement inside, string tip, Action click, Color? hover = null)
     {
-        var b = new Border { Width = 28, Height = 28, CornerRadius = new CornerRadius(8), Background = Clear, Cursor = Cursors.Hand, Child = inside };
+        var b = new KeyButton { Width = 28, Height = 28, CornerRadius = new CornerRadius(8), Background = Clear, Cursor = Cursors.Hand, Child = inside };
         SetTip(b, tip);
         b.MouseEnter += (_, _) => b.Background = Tint(hover ?? Color.FromRgb(255, 255, 255), 0x24);
         b.MouseLeave += (_, _) => b.Background = Clear;
@@ -193,7 +253,7 @@ public partial class NotesWindow
 
     private static Border TagAction(string text, Action click)
     {
-        var b = new Border { CornerRadius = new CornerRadius(9), Background = Br(Accent), Padding = new Thickness(13, 5, 13, 6), Cursor = Cursors.Hand, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right,
+        var b = new KeyButton { CornerRadius = new CornerRadius(9), Background = Br(Accent), Padding = new Thickness(13, 5, 13, 6), Cursor = Cursors.Hand, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right,
             Child = new TextBlock { Text = text, FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Br(Color.FromRgb(0x2A, 0x0B, 0x33)) } };
         b.MouseLeftButtonUp += (_, e) => { e.Handled = true; click(); };
         return b;
@@ -419,7 +479,7 @@ public partial class NotesWindow
         for (int i = 0; i < NoteTags.Colors.Length; i++)
         {
             int c = i;
-            var ring = new Border { Width = 26, Height = 26, CornerRadius = new CornerRadius(13), BorderThickness = new Thickness(1.6), BorderBrush = i == now ? Brushes.White : Clear, Background = Clear, Cursor = Cursors.Hand,
+            var ring = new KeyButton { Width = 26, Height = 26, CornerRadius = new CornerRadius(13), BorderThickness = new Thickness(1.6), BorderBrush = i == now ? Brushes.White : Clear, Background = Clear, Cursor = Cursors.Hand,
                 Child = new Border { Width = 18, Height = 18, CornerRadius = new CornerRadius(9), Background = Br(NoteTags.Colors[i]) } };
             ring.MouseLeftButtonUp += (_, e) =>
             {
@@ -476,8 +536,7 @@ public partial class NotesWindow
 
     // ---------------------------------------------------------------- deleting, with a way back
 
-    private readonly DispatcherTimer _tagGoneTimer = new() { Interval = TimeSpan.FromSeconds(6) };
-    private Border? _tagGone;
+    private Border? _gone;
 
     /// <summary>The tag leaves every note; "Desfazer" at the bottom of the window brings it back for a few seconds.</summary>
     private void DeleteTag(NoteTag tag)
@@ -488,7 +547,7 @@ public partial class NotesWindow
         Commit();
         UpdateTag();
         RenderList(Leaving.Side);
-        ShowTagGone(tag, () =>
+        ShowGone(Loc.F("notes.tag.gone", tag.Name), () =>
         {
             // (since then: a note that got another tag keeps it, and a new tag of the same name takes these notes)
             var notes = tag.Notes.Where(p => NoteTags.Of(p) == null && File.Exists(p)).ToList();
@@ -502,44 +561,99 @@ public partial class NotesWindow
             Commit();
             UpdateTag();
             RenderList();
-        });
+        }, tag.Ink);
     }
 
-    private void ShowTagGone(NoteTag tag, Action undo)
+    /// <summary>
+    /// "... apagada · Desfazer", for a tag or a note (one at a time: the latest). What was deleted peeks from the corner as a little
+    /// page of its color: it looks at the button, smiles when the mouse gets there and jumps when it's brought back. The outline is the time left (<see cref="GoneRing"/>).
+    /// </summary>
+    private void ShowGone(string text, Action undo, Color color)
     {
-        if (_tagGone == null)
+        if (_gone == null)
         {
-            _tagGone = new Border
+            _gone = new Border
             {
-                CornerRadius = new CornerRadius(12), Background = Frozen(Color.FromArgb(0xF5, 0x2C, 0x25, 0x36)), BorderBrush = W(0x26), BorderThickness = new Thickness(1), Padding = new Thickness(15, 6, 7, 6),
+                CornerRadius = new CornerRadius(14), Background = Frozen(Color.FromArgb(0xF5, 0x2C, 0x25, 0x36)), BorderBrush = Line, BorderThickness = new Thickness(1), Padding = new Thickness(11, 6, 7, 6),
                 HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(12, 0, 12, 44), RenderTransform = new TranslateTransform(),
             };
-            Panel.SetZIndex(_tagGone, 20);
-            Grid.SetColumnSpan(_tagGone, 9);
-            Grid.SetRowSpan(_tagGone, 9);
-            ((Grid)_root.Child).Children.Add(_tagGone);
-            _tagGoneTimer.Tick += (_, _) => { if (!_tagGone.IsMouseOver) HideTagGone(); };
+            Panel.SetZIndex(_gone, 20);
+            Grid.SetColumnSpan(_gone, 9);
+            Grid.SetRowSpan(_gone, 9);
+            ((Grid)_root.Child).Children.Add(_gone);
+            _gone.MouseEnter += (_, _) => { _goneRing!.Hold(true); _goneLeaf!.Look(true); };
+            _gone.MouseLeave += (_, _) => { if (!_gone.IsHitTestVisible || _gone.IsKeyboardFocusWithin) return; _goneRing!.Hold(false); _goneLeaf!.Look(false); };
+            _gone.IsKeyboardFocusWithinChanged += (_, e) => { if (!_gone.IsHitTestVisible || _gone.IsMouseOver) return; _goneRing!.Hold((bool)e.NewValue); _goneLeaf!.Look((bool)e.NewValue); };
         }
-        var back = new Border { CornerRadius = new CornerRadius(8), Background = Tint(Accent, 0x2E), Padding = new Thickness(11, 4, 11, 5), Margin = new Thickness(14, 0, 0, 0), Cursor = Cursors.Hand, Child = new TextBlock { Text = Loc.T("notes.undo"), FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Br(Color.FromRgb(0xFA, 0xD6, 0xFF)) } };
-        back.MouseLeftButtonUp += (_, e) => { e.Handled = true; if (!_tagGone.IsHitTestVisible) return; HideTagGone(); undo(); };
-        _tagGone.Child = new StackPanel { Orientation = Orientation.Horizontal, Children = { new TextBlock { Text = Loc.F("notes.tag.gone", tag.Name), FontSize = 12.5, Foreground = T1, VerticalAlignment = VerticalAlignment.Center }, back } };
-        _tagGone.Visibility = Visibility.Visible;
-        _tagGone.IsHitTestVisible = true;
-        _tagGone.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180)));
-        _tagGone.RenderTransform.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(14, 0, TimeSpan.FromMilliseconds(280)) { EasingFunction = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.4 } });
-        _tagGoneTimer.Stop();
-        _tagGoneTimer.Start();
+        var leaf = _goneLeaf = new GoneLeaf(color);
+        var back = UndoButton(leaf);
+        back.MouseLeftButtonUp += (_, e) => { e.Handled = true; if (!_gone.IsHitTestVisible) return; HideGone(undone: true); undo(); };
+        _goneRing?.Stop(); // (the one of the notice before)
+        var ring = _goneRing = new GoneRing(color) { Margin = new Thickness(-12, -7, -8, -7) }; // (over the notice's own edge: its padding and border)
+        var words = new StackPanel { Orientation = Orientation.Horizontal, Children = { leaf, new TextBlock { Text = text, FontSize = 12.5, Foreground = T1, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(9, 0, 0, 0) }, back } };
+        _gone.Child = new Grid { Children = { ring, words } }; // (the page stands over the outline)
+        _gone.Visibility = Visibility.Visible;
+        _gone.IsHitTestVisible = true;
+        _gone.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180)));
+        _gone.RenderTransform.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(16, 0, TimeSpan.FromMilliseconds(360)) { EasingFunction = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.4 } });
+        leaf.Arrive();
+        PlaceFind();
+        ring.Run(TimeSpan.FromSeconds(6), () => { if (ring == _goneRing && _gone.IsHitTestVisible) HideGone(); });
+        if (_gone.IsMouseOver) { ring.Hold(true); leaf.Look(true); }
     }
 
-    private void HideTagGone()
+    private Border UndoButton(GoneLeaf leaf)
     {
-        _tagGoneTimer.Stop();
-        var gone = _tagGone!;
+        // (the words at rest: its color, most of the way to white)
+        Color full = leaf.Color, rest = Color.FromArgb(0x2E, full.R, full.G, full.B), light = Color.FromRgb(Pale(full.R), Pale(full.G), Pale(full.B)), dark = Color.FromRgb(0x2A, 0x0B, 0x33);
+        static byte Pale(byte c) => (byte)(c + (255 - c) * 0.65);
+        SolidColorBrush bg = new(rest), ink = new(light);
+        var size = new ScaleTransform(1, 1);
+        var icon = Glyph("\uE7A7", 11, ink);
+        icon.Margin = new Thickness(0, 1, 7, 0);
+        var b = new KeyButton
+        {
+            CornerRadius = new CornerRadius(10), Background = bg, Padding = new Thickness(11, 4, 12, 5), Margin = new Thickness(14, 0, 0, 0), Cursor = Cursors.Hand, RenderTransform = size, RenderTransformOrigin = new Point(0.5, 0.5),
+            Child = new DockPanel { Children = { icon, new TextBlock { Text = Loc.T("notes.undo"), FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = ink, VerticalAlignment = VerticalAlignment.Center } } },
+        };
+        void Grow(double to, int ms)
+        {
+            var a = new DoubleAnimation(to, TimeSpan.FromMilliseconds(ms)) { EasingFunction = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.5 } };
+            size.BeginAnimation(ScaleTransform.ScaleXProperty, a);
+            size.BeginAnimation(ScaleTransform.ScaleYProperty, a);
+        }
+        void Light(bool on)
+        {
+            bg.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(on ? full : rest, TimeSpan.FromMilliseconds(200)));
+            ink.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(on ? dark : light, TimeSpan.FromMilliseconds(200)));
+            Grow(on ? 1.05 : 1, 300);
+            leaf.Cheer(on);
+        }
+        b.MouseEnter += (_, _) => Light(true);
+        b.MouseLeave += (_, _) => { if (_gone!.IsHitTestVisible) Light(false); }; // (clicked: it leaves as it is)
+        b.MouseLeftButtonDown += (_, _) => Grow(0.93, 90);
+        b.GotKeyboardFocus += (_, _) => Light(true);
+        b.LostKeyboardFocus += (_, _) => { if (_gone!.IsHitTestVisible && !b.IsMouseOver) Light(false); };
+        return b;
+    }
+
+    private void HideGone(bool undone = false)
+    {
+        _goneRing!.Stop();
+        var gone = _gone!;
         gone.IsHitTestVisible = false;
-        var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(160));
+        PlaceFind();
+        if (gone.IsKeyboardFocusWithin) GoText();
+        _goneLeaf!.Go(undone);
+        double wait = undone ? 240 : 160;
+        var fade = NotesMotion.Later(1, 0, 180, wait);
         fade.Completed += (_, _) => { if (!gone.IsHitTestVisible) gone.Visibility = Visibility.Collapsed; };
         gone.BeginAnimation(OpacityProperty, fade);
+        if (!undone) gone.RenderTransform.BeginAnimation(TranslateTransform.YProperty, NotesMotion.Later(0, 10, 200, wait, new CubicEase { EasingMode = EasingMode.EaseIn }));
     }
+
+    private GoneLeaf? _goneLeaf;
+    private GoneRing? _goneRing;
 
 #if DEBUG
     private static bool TestQuietNow => TestQuiet;
@@ -557,13 +671,16 @@ public partial class NotesWindow
         }
         return null;
     }
-    internal Border? TestTagGone => _tagGone is { IsHitTestVisible: true } g ? g : null;
+    internal GoneLeaf TestLeaf => _goneLeaf!;
+    internal GoneRing TestRing => _goneRing!;
+    internal Border? TestGone => _gone is { IsHitTestVisible: true } g ? g : null;
     internal void TestCloseTags() => _tagPop!.IsOpen = false;
     internal string TestTagChip => _tagChip.Visibility == Visibility.Visible ? ((TextBlock)_tagChip.Child).Text : "";
     internal void TestRename() => RenameNote();
     internal void TestFold(NoteTag tag) => FoldTag(tag);
+    internal void TestHoverDate(bool on) => SlideCreated(on);
     /// <summary>The list as read: "#Trabalho, Reunião, …" (the plain headings in capitals).</summary>
-    internal string TestList => string.Join(", ", _list.Children.OfType<FrameworkElement>().Select(e => e is TextBlock t ? t.Text : ((string)e.Tag).StartsWith('#') ? (string)e.Tag : Path.GetFileNameWithoutExtension((string)e.Tag)));
+    internal string TestList => string.Join(", ", _list.Children.OfType<FrameworkElement>().Where(e => e is not FoundLines).Select(e => e is TextBlock t ? t.Text : ((string)e.Tag).StartsWith('#') ? (string)e.Tag : Path.GetFileNameWithoutExtension((string)e.Tag)));
 #else
     private const bool TestQuietNow = false;
 #endif

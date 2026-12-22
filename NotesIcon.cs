@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Media;
@@ -20,34 +21,38 @@ internal static class NotesIcon
 
     public static string File => Path.Combine(AppSettings.Folder, $"notas-{Version}.ico");
 
-    private static Drawing Make()
+    internal static readonly Color Ink = Color.FromRgb(0x14, 0x0E, 0x1E);
+    private const double Grow = 58 / 48.0;
+    /// <summary>The eyes in the 64-wide drawing, for who moves them.</summary>
+    internal static Rect[] Eyes => new[] { 21.5, 33.5 }.Select(x => new Rect((x - 32) * Grow + 32, (25 - 32) * Grow + 32, 6 * Grow, 13 * Grow)).ToArray();
+
+    private static Drawing Make(bool eyes)
     {
         var page = new LinearGradientBrush(Color.FromRgb(0xF7, 0xB4, 0xFF), Color.FromRgb(0xC9, 0x5B, 0xE0), new Point(0, 0), new Point(1, 1));
-        var ink = new SolidColorBrush(Color.FromRgb(0x14, 0x0E, 0x1E));
+        var ink = new SolidColorBrush(Ink);
         var faint = new SolidColorBrush(Color.FromArgb(0x8C, 0x14, 0x0E, 0x1E));
         // the page is the middle of the square (no pencil off to a side pulling it off centre), 58 of the 64 tall
-        double k = 58 / 48.0;
-        var g = new DrawingGroup { Transform = new TransformGroup { Children = { new TranslateTransform(-32, -32), new ScaleTransform(k, k), new TranslateTransform(32, 32) } } };
+        var g = new DrawingGroup { Transform = new TransformGroup { Children = { new TranslateTransform(-32, -32), new ScaleTransform(Grow, Grow), new TranslateTransform(32, 32) } } };
         void Add(Brush b, Geometry geo) => g.Children.Add(new GeometryDrawing(b, null, geo));
         Add(page, Geometry.Parse("M16.5 8h24l11 11v33a4 4 0 0 1-4 4h-31a4 4 0 0 1-4-4V12a4 4 0 0 1 4-4z"));
         Add(new SolidColorBrush(Color.FromArgb(0x88, 255, 255, 255)), Geometry.Parse("M40.5 8v7a4 4 0 0 0 4 4h7z"));
-        Add(ink, new RectangleGeometry(new Rect(21.5, 25, 6, 13), 3, 3));
-        Add(ink, new RectangleGeometry(new Rect(33.5, 25, 6, 13), 3, 3));
+        if (eyes) Add(ink, new RectangleGeometry(new Rect(21.5, 25, 6, 13), 3, 3));
+        if (eyes) Add(ink, new RectangleGeometry(new Rect(33.5, 25, 6, 13), 3, 3));
         Add(faint, new RectangleGeometry(new Rect(21.5, 44, 18, 2.6), 1.3, 1.3));
         Add(faint, new RectangleGeometry(new Rect(21.5, 49, 11, 2.6), 1.3, 1.3));
         g.Freeze();
         return g;
     }
 
-    private static readonly Lazy<Drawing> Art = new(Make);
+    private static readonly Lazy<Drawing> Art = new(() => Make(true));
 
-    public static BitmapSource Render(int size)
+    public static BitmapSource Render(int size, bool eyes = true)
     {
         var v = new DrawingVisual();
         using (var dc = v.RenderOpen())
         {
             dc.PushTransform(new ScaleTransform(size / 64.0, size / 64.0));
-            dc.DrawDrawing(Art.Value);
+            dc.DrawDrawing(eyes ? Art.Value : Make(false));
         }
         var bmp = new RenderTargetBitmap(size, size, 96, 96, PixelFormats.Pbgra32);
         bmp.Render(v);

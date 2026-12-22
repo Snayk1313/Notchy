@@ -29,12 +29,12 @@ public sealed partial class NoteEditor
     private List<(Block Block, double Top)>? _lines;
     private bool _holdLines;
 
-    private void LinesDone()
+    private void LinesDone(int ms = LineMs)
     {
         _holdLines = false;
         if (_lines == null) return;
         _rich!.UpdateLayout();
-        Glide();
+        Glide(ms);
     }
     private double _origin = double.NaN;
 
@@ -173,7 +173,7 @@ public sealed partial class NoteEditor
     }
 
     /// <summary>Once laid out again: each line starts where it was and glides to where it is.</summary>
-    private void Glide()
+    private void Glide(int ms = LineMs)
     {
         var lines = _lines;
         double origin = _origin;
@@ -185,16 +185,16 @@ public sealed partial class NoteEditor
             for (var b = (Block)made; b != null && b != first; b = b.NextBlock)
                 Slide(b, origin - b.ContentStart.GetCharacterRect(LogicalDirection.Forward).Top);
         foreach (var (block, top) in lines)
-            if (block.Parent != null) Slide(block, top - block.ContentStart.GetCharacterRect(LogicalDirection.Forward).Top);
+            if (block.Parent != null) Slide(block, top - block.ContentStart.GetCharacterRect(LogicalDirection.Forward).Top, ms);
     }
 
-    private void Slide(Block block, double from)
+    private void Slide(Block block, double from, int ms = LineMs)
     {
         if (Math.Abs(from) < 0.5 || block is not Paragraph p) return;
-        var span = TimeSpan.FromMilliseconds(LineMs * TestSlow);
+        var span = TimeSpan.FromMilliseconds(ms * TestSlow);
         foreach (var inline in Flatten(p.Inlines).ToList())
         {
-            if (inline is Run { Text.Length: > 0 } run) Animate(run, run.ContentStart, run.Text.Length, 0, from, fade: false, LineMs);
+            if (inline is Run { Text.Length: > 0 } run) Animate(run, run.ContentStart, run.Text.Length, 0, from, fade: false, ms);
             else if (inline is InlineUIContainer { Child: FrameworkElement box })
             {
                 var move = new TranslateTransform();

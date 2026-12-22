@@ -12,7 +12,7 @@ using System.Windows.Shapes;
 namespace Notchy;
 
 /// <summary>
-/// Claude in Notchy Notas: the "✦ Claude" button (Ctrl+J) opens its actions; the answer comes in a card over the note while
+/// Claude in Notchy Notas: the "✦ Claude" button (Ctrl+J) opens its actions; the answer comes in a card inside the note (NotesWindow.ClaudeRoom.cs) while
 /// it's written, and only goes into the note when asked (Substituir / Inserir abaixo), one Ctrl+Z away. All of it in
 /// Claude's own orange; it runs on the same Claude (or Gemini) as Notchy Chat.
 /// </summary>
@@ -24,49 +24,16 @@ public sealed partial class NotesWindow
     private Border? _claudeBtn, _card;
     private StackPanel? _cardOut, _cardActs;
     private TextBlock? _cardState;
-    private TextBox? _cardAsk;
+    private GlideScrollViewer? _cardScroll;
     private Rectangle[] _eyes = Array.Empty<Rectangle>();
     private IChatRunner? _claude;
     private string _answer = "";
     private bool _wholeNote, _cardClosing;
-    private System.Windows.Controls.Primitives.Popup? _claudeMenu;
 
 #if DEBUG
     /// <summary>Tests answer with this instead of the real Claude.</summary>
     internal static Func<IChatRunner>? TestRunner;
 #endif
-
-    private Border ClaudeButton()
-    {
-        var b = Btn("", "✦ Claude", Loc.T("notes.ai.tip") + " (Ctrl+J)", ShowClaudeMenu);
-        foreach (var t in ((Panel)b.Child).Children.OfType<TextBlock>()) { t.Foreground = Orange; t.FontWeight = FontWeights.SemiBold; }
-        b.Margin = new Thickness(0, 0, 6, 0);
-        return b;
-    }
-
-    /// <summary>The actions, under the button: on the selection, or the whole note.</summary>
-    private void ShowClaudeMenu()
-    {
-        if (_editor == null || _claudeBtn is not { IsVisible: true } || JustClosed()) return;
-        var col = new StackPanel { MinWidth = 210 };
-        var panel = NotesMenu.Panel(col, edge: ClaudeOrange);
-        var pop = _claudeMenu = new System.Windows.Controls.Primitives.Popup
-        {
-            PlacementTarget = _claudeBtn, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom, VerticalOffset = -2, HorizontalOffset = -60,
-            AllowsTransparency = true, StaysOpen = false, Child = panel,
-        };
-        void Add(string icon, string key, Action act) =>
-            col.Children.Add(NotesMenu.Item(icon, Loc.T(key), null, () => { pop.IsOpen = false; act(); }, accent: ClaudeOrange));
-        Add("\uE8E4", "notes.ai.summary", () => AskClaude(Loc.T("notes.ai.p.summary")));
-        Add("\uE8FD", "notes.ai.topics", () => AskClaude(Loc.T("notes.ai.p.topics")));
-        Add("\uE73A", "notes.ai.tasks", () => AskClaude(Loc.T("notes.ai.p.tasks")));
-        Add("\uE70F", "notes.ai.improve", () => AskClaude(Loc.T("notes.ai.p.improve")));
-        bool english = _editor.IsEnglish;
-        Add("\uF2B7", english ? "notes.ai.topt" : "notes.ai.toen", () => AskClaude(Loc.T(english ? "notes.ai.p.topt" : "notes.ai.p.toen")));
-        col.Children.Add(NotesMenu.Line());
-        Add("\uE8BD", "notes.ai.other", OpenClaudeAsk);
-        NotesMenu.Open(pop, () => _popClosed = DateTime.UtcNow);
-    }
 
     // ---------------------------------------------------------------- the card
 
@@ -83,34 +50,21 @@ public sealed partial class NotesWindow
         _cardState = new TextBlock { Foreground = T2, FontSize = 12, Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
         head.Children.Add(_cardState);
         _cardOut = new StackPanel();
-        _cardAsk = new TextBox
-        {
-            Background = W(0x0E), BorderBrush = Frozen(Color.FromArgb(0x55, ClaudeOrange.R, ClaudeOrange.G, ClaudeOrange.B)), BorderThickness = new Thickness(1),
-            Foreground = T1, CaretBrush = Orange, SelectionBrush = Orange, FontSize = 12.5, Padding = new Thickness(8, 6, 8, 6), FocusVisualStyle = null,
-            Visibility = Visibility.Collapsed, TextWrapping = TextWrapping.Wrap,
-        };
-        _cardAsk.Resources[typeof(Border)] = new Style(typeof(Border)) { Setters = { new Setter(Border.CornerRadiusProperty, new CornerRadius(9)) } };
-        _cardAsk.PreviewKeyDown += (_, e) =>
-        {
-            if (e.Key == Key.Enter && _cardAsk.Text.Trim().Length > 0) { e.Handled = true; AskClaude(_cardAsk.Text.Trim()); }
-            else if (e.Key == Key.Escape) { e.Handled = true; CloseClaude(); }
-        };
         _cardActs = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 10, 0, 0) };
         _cardOut.Margin = new Thickness(0, 0, 10, 0);
-        var scroll = new GlideScrollViewer { Content = _cardOut, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 260, Focusable = false, Margin = new Thickness(0, 0, -10, 0) };
+        var scroll = _cardScroll = new GlideScrollViewer { Content = _cardOut, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 260, Focusable = false, Margin = new Thickness(0, 0, -10, 0) };
         ScrollPolish.Fade(scroll, horizontal: false);
         ScrollPolish.Glow(scroll);
-        var inside = new StackPanel { Children = { head, _cardAsk, scroll, _cardActs } };
+        var inside = new StackPanel { Children = { head, scroll, _cardActs } };
         _card = new Border
         {
-            Background = Frozen(Color.FromRgb(0x1E, 0x18, 0x22)), BorderBrush = Frozen(Color.FromArgb(0x66, ClaudeOrange.R, ClaudeOrange.G, ClaudeOrange.B)),
+            Background = Frozen(Color.FromArgb(0x18, ClaudeOrange.R, ClaudeOrange.G, ClaudeOrange.B)), BorderBrush = Frozen(Color.FromArgb(0x66, ClaudeOrange.R, ClaudeOrange.G, ClaudeOrange.B)),
             BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(14), Padding = new Thickness(14, 11, 14, 12),
-            Margin = new Thickness(14, 10, 14, 0), VerticalAlignment = VerticalAlignment.Top, Child = inside, Visibility = Visibility.Collapsed,
-            Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 26, ShadowDepth = 6, Direction = 270, Opacity = 0.5, Color = Colors.Black },
+            Margin = new Thickness(5, 0, 14, 0), VerticalAlignment = VerticalAlignment.Top, Child = inside, Visibility = Visibility.Collapsed,
         };
-        Grid.SetRow(_card, 3);
-        Panel.SetZIndex(_card, 20);
-        _page!.Children.Add(_card);
+        _card.SizeChanged += (_, _) => RoomSoon();
+        _card.PreviewMouseWheel += (_, e) => { if (scroll.ScrollableHeight < 1 || !scroll.IsMouseOver) { e.Handled = true; _follow = false; _cardIn?.Wheel(e); } };
+        _cardRoom.Children.Add(new Grid { VerticalAlignment = VerticalAlignment.Top, RenderTransform = _cardAt, Children = { _card } });
         return _card;
     }
 
@@ -172,6 +126,8 @@ public sealed partial class NotesWindow
     private void ShowCard()
     {
         var card = Card();
+        OpenRoom();
+        _cardOut!.Opacity = 1;
         if (card.Visibility == Visibility.Visible && !_cardClosing) return;
         _cardClosing = false;
         _cardNew = true;
@@ -179,31 +135,14 @@ public sealed partial class NotesWindow
         NotesMenu.Arrive(card, 0.98, 8);
     }
 
-    /// <summary>"Pedir outra coisa…": the card with a field for what to do.</summary>
-    private void OpenClaudeAsk()
-    {
-        if (_editor == null) return;
-        Stop();
-        ShowCard();
-        _cardOut!.Children.Clear();
-        PutActs(CardButton("notes.ai.discard", false, CloseClaude));
-        bool whole = _editor.ClaudeSource().Whole;
-        Say(Loc.T(whole ? "notes.ai.ask.all" : "notes.ai.ask.sel"));
-        _cardAsk!.Text = "";
-        _cardAsk.Visibility = Visibility.Visible;
-        GrowCard();
-        Look("");
-        Dispatcher.BeginInvoke(() => { _cardAsk.Focus(); Keyboard.Focus(_cardAsk); }, System.Windows.Threading.DispatcherPriority.Input);
-    }
-
     /// <summary>Runs <paramref name="task"/> on the selection (or the note) and shows the answer as it comes.</summary>
     private void AskClaude(string task)
     {
         if (_editor == null) return;
+        _editor.HoldSource();
         var (text, whole) = _editor.ClaudeSource();
         Stop();
         ShowCard();
-        _cardAsk!.Visibility = Visibility.Collapsed;
         _cardOut!.Children.Clear();
         PutActs(CardButton("notes.ai.stop", false, CloseClaude));
         _answer = "";
@@ -217,10 +156,13 @@ public sealed partial class NotesWindow
         GrowCard();
         Look("think");
         var runner = _claude = NewRunner();
+        StarSpins(true);
         runner.TextChanged += t => { if (runner == _claude) Render(_answer = Clean(t)); };
         runner.Finished += (t, error) =>
         {
             if (runner != _claude) return;
+            _claude = null;
+            StarSpins(false);
             if (error) { Fail(t); return; }
             _answer = Clean(t.Length > 0 ? t : _answer);
             Render(_answer);
@@ -229,8 +171,8 @@ public sealed partial class NotesWindow
             var acts = new List<Border>();
             if (_file?.ReadOnly == false)
             {
-                acts.Add(CardButton("notes.ai.replace", false, () => Apply(true)));
-                acts.Add(CardButton("notes.ai.below", true, () => Apply(false)));
+                acts.Add(Hinted(CardButton("notes.ai.replace", false, () => Apply(true)), true));
+                acts.Add(Hinted(CardButton("notes.ai.below", true, () => Apply(false)), false));
             }
             acts.Add(CardButton("notes.ai.copy", false, CopyAnswer));
             acts.Add(CardButton("notes.ai.discard", false, CloseClaude));
@@ -309,7 +251,7 @@ public sealed partial class NotesWindow
             else if (Regex.Match(line, @"^(\s*)[-*+]\s+(.*)$") is { Success: true } b) text = new string(' ', b.Groups[1].Length * 2) + "•  " + b.Groups[2].Value;
             text = Regex.Replace(text, @"\*\*(.+?)\*\*|__(.+?)__|~~(.+?)~~|\*(.+?)\*", x => x.Groups.Cast<Group>().Skip(1).First(g => g.Success).Value);
             text = Regex.Replace(text, @"\[(.+?)\]\((.+?)\)", "$1");
-            row.Children.Add(new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, FontSize = bold ? 13.5 : 12.8, FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal, Foreground = T1, LineHeight = 20 });
+            row.Children.Add(new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, FontSize = bold ? 15.5 : 14, FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal, Foreground = T1, LineHeight = 20 });
             holder.Child = row;
         }
         GrowCard();
@@ -319,7 +261,7 @@ public sealed partial class NotesWindow
     {
         var text = new TextBlock { Text = Loc.T(key), FontSize = 11.5, Foreground = main ? OrangeInk : T1, FontWeight = main ? FontWeights.SemiBold : FontWeights.Normal };
         var back = new SolidColorBrush(main ? ClaudeOrange : Color.FromArgb(0x12, 255, 255, 255));
-        var b = new Border { Child = text, Background = back, CornerRadius = new CornerRadius(9), Padding = new Thickness(11, 5, 11, 5), Margin = new Thickness(0, 0, 6, 0), Cursor = Cursors.Hand };
+        var b = new KeyButton { Child = text, Background = back, CornerRadius = new CornerRadius(9), Padding = new Thickness(11, 5, 11, 5), Margin = new Thickness(0, 0, 6, 0), Cursor = Cursors.Hand };
         var rest = back.Color;
         var lit = main ? Color.FromRgb(0xF2, 0x96, 0x75) : Color.FromArgb(0x24, 255, 255, 255);
         b.MouseEnter += (_, _) => back.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(lit, TimeSpan.FromMilliseconds(110)));
@@ -328,13 +270,29 @@ public sealed partial class NotesWindow
         return b;
     }
 
+    private Border Hinted(Border b, bool replace)
+    {
+        b.MouseEnter += (_, _) => Hint(replace);
+        b.MouseLeave += (_, _) => Hint(null);
+        b.GotKeyboardFocus += (_, _) => Hint(replace);
+        b.LostKeyboardFocus += (_, _) => Hint(null);
+        return b;
+    }
+
     /// <summary>The answer into the note: in place of what Claude worked on, or below it. Ctrl+Z takes it back.</summary>
     private void Apply(bool replace)
     {
         if (_editor == null || _answer.Length == 0) return;
-        _editor.Focus();
-        _editor.PutMarkdown(_answer, replace, ClaudeOrange);
-        CloseClaude();
+        var ed = _editor;
+        // (its lines go from the card to the note: from where they're drawn now)
+        var from = ed.Rich == null ? null : _cardOut!.Children.Cast<FrameworkElement>().Select(r => r.TranslatePoint(new Point(0, 2), ed).Y).ToList();
+        if (replace && ed.Rich != null) SourceLeaves(ed);
+        ed.Focus();
+        _placing = true; // (the card stays where it is while it fades)
+        try { ed.PutMarkdown(_answer, replace, ClaudeOrange, from); }
+        finally { _placing = false; }
+        if (ed.Rich != null) { LeaveRoom(); _cardOut!.Opacity = 0; }
+        CloseClaude(70); // (the lines glide past its buttons)
     }
 
     private void CopyAnswer()
@@ -345,18 +303,25 @@ public sealed partial class NotesWindow
 
     private void Stop()
     {
-        _claude?.Cancel();
+        if (_claude == null) return;
+        _claude.Cancel();
         _claude = null;
+        StarSpins(false);
     }
 
     /// <summary>Discard: the run stops, the card goes (fades out), the note keeps the keyboard.</summary>
-    private void CloseClaude()
+    private void CloseClaude() => CloseClaude(140);
+
+    private void CloseClaude(int ms)
     {
         Stop();
+        bool here = _cardIn == null || _cardIn == _editor;
+        CloseRoom();
         if (_card is not { Visibility: Visibility.Visible } card || _cardClosing) return;
+        if (!here) { card.Visibility = Visibility.Collapsed; return; }
         _cardClosing = true;
         foreach (var e in _eyes) ((TranslateTransform)e.RenderTransform).BeginAnimation(TranslateTransform.XProperty, null);
-        var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(140));
+        var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(ms));
         fade.Completed += (_, _) => { if (_cardClosing) { card.Visibility = Visibility.Collapsed; card.BeginAnimation(OpacityProperty, null); } };
         card.BeginAnimation(OpacityProperty, fade);
         _editor?.Focus();
@@ -366,12 +331,9 @@ public sealed partial class NotesWindow
 
 #if DEBUG
     internal void TestClaude(string task) => AskClaude(task);
-    internal void TestClaudeMenu() => ShowClaudeMenu();
     internal void TestClaudeApply(bool replace) => Apply(replace);
     internal string TestClaudeState => _cardState?.Text ?? "";
     internal bool TestClaudeOpen => ClaudeOpen;
-    internal FrameworkElement? TestClaudeMenuPanel => _claudeMenu is { IsOpen: true } m ? m.Child as FrameworkElement : null;
-    internal void TestCloseClaudeMenu() { if (_claudeMenu != null) _claudeMenu.IsOpen = false; _popClosed = DateTime.MinValue; }
     internal void TestCloseClaude() => CloseClaude();
 #endif
 }
