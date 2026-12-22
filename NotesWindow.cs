@@ -1615,6 +1615,9 @@ public sealed partial class NotesWindow : Window
     /// <summary>The title bar and the edges let the mouse through to the window (drag, resize, double-click), except the buttons.</summary>
     private IntPtr ContentHit(IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled)
     {
+        // (on to the title bar or an edge, which are the window's: WPF takes that as still inside, and what was under the mouse stayed lit.
+        // A move to outside everything, before WPF sees the leave: after it, it ignores moves; Mouse.Synchronize only looks again at the last place)
+        if (msg == 0x02A3 /* WM_MOUSELEAVE */ && Mouse.Captured == null) SendMessage(h, 0x0200 /* WM_MOUSEMOVE */, IntPtr.Zero, new IntPtr(-1) /* -1, -1 */);
         if (msg != 0x0084 /* WM_NCHITTEST */ || _content?.CompositionTarget == null) return IntPtr.Zero;
         var at = new NativePoint { X = (short)((long)l & 0xFFFF), Y = (short)(((long)l >> 16) & 0xFFFF) };
         ScreenToClient(h, ref at);
@@ -1634,6 +1637,7 @@ public sealed partial class NotesWindow : Window
     [DllImport("user32.dll")] private static extern bool ScreenToClient(IntPtr h, ref NativePoint p);
     [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr h, out NativeRect r);
     [DllImport("user32.dll")] private static extern IntPtr SetFocus(IntPtr h);
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")] private static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static extern IntPtr GetWindowLongPtr(IntPtr h, int i);

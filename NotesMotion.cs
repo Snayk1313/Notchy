@@ -272,8 +272,16 @@ internal static class NotesMotion
         b.RenderTransformOrigin = new Point(0.5, 0.5);
         b.RenderTransform = new TransformGroup { Children = { s, t } };
         var glow = new DropShadowEffect { Color = accent, BlurRadius = 18, ShadowDepth = 6, Direction = 270, Opacity = 0 };
+        // (while it's up or pressed it still counts as under a mouse on the edge it moved away from: or it would come down, go up again and flicker; not above it: that may be the title bar)
+        var child = b.Child;
+        b.Child = null;
+        var hold = new Border { Background = Brushes.Transparent };
+        b.Child = new Grid { Children = { hold, child } };
+        void Hold(double more) => hold.Margin = new Thickness(-b.Padding.Left - more, -b.Padding.Top, -b.Padding.Right - more, -b.Padding.Bottom - more);
+        Hold(0);
         void To(bool on)
         {
+            Hold(on ? 5 : 0);
             // (the shadow is only there while it shows: an effect re-draws the button off the graphics card's fast path)
             if (on) b.Effect = glow;
             bg.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(on ? overBg : restBg, Quick));

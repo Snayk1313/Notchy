@@ -46,6 +46,8 @@ public partial class MainWindow
         {
             var w = NotesWindow.Open(P("Nota 5"));
             await Task.Delay(1500);
+            await w.LiftTestAsync(Check);
+            if (Environment.GetEnvironmentVariable("NOTCHY_NOTESLIFTTEST") == "1") { w.Close(); File.AppendAllText(log, (fails == 0 ? "TUDO OK" : $"{fails} erro(s)") + Environment.NewLine); return; }
             await w.MotionTestAsync(dir, Check, (name, wait) => ShotAsync(folder, name, wait, w.TestRoot));
 
             // closed in the middle of everything
@@ -87,6 +89,60 @@ public partial class NotesWindow
         double y = ((TranslateTransform)_sel.RenderTransform).Y, at = open.TranslatePoint(new Point(), _list).Y;
         return _sel.IsVisible && Near(y, at) && _sel.Opacity > 0.99 ? "" : $"destaque em {y:0}, nota em {at:0}, opacidade {_sel.Opacity:0.00}";
     }
+
+    /// <summary>Only the buttons that rise (NOTCHY_NOTESLIFTTEST, ~5 s).</summary>
+    internal async Task LiftTestAsync(Action<string, bool, string> check)
+    {
+        void Check(string what, bool ok, string got = "") => check(what, ok, got);
+        // ---- 0. the buttons that rise: the mouse on their very edge stays on them
+        foreach (var (name, b) in new[] { ("Nova nota", (FrameworkElement)_newBtn), ("estrela do Claude", _askBtn) })
+        {
+            var over = (UIElement)b.Parent;
+            var box = b.TransformToAncestor(over).TransformBounds(new Rect(b.RenderSize));
+            bool Under(double x, double y) => over.InputHitTest(new Point(x, y)) is DependencyObject d && (d == b || b.IsAncestorOf(d));
+            double mid = box.X + box.Width / 2;
+            Check($"{name}: parado, só conta dentro dele", Under(mid, box.Bottom - 0.4) && !Under(mid, box.Bottom + 1.5));
+            MHover(b, true);
+            bool stays = true;
+            for (int i = 0; i < 12; i++) { await Task.Delay(25); stays &= Under(mid, box.Bottom - 0.4) && Under(box.X + 0.4, box.Y + box.Height / 2) && Under(box.Right - 0.4, box.Y + box.Height / 2); }
+            Check($"{name}: subindo, a borda de baixo e as dos lados continuam dele", stays && b.TransformToAncestor(over).TransformBounds(new Rect(b.RenderSize)).Bottom < box.Bottom - 1.5);
+            // (from the title bar down to where the button is when it's up)
+            double bar = _titleBar.TransformToVisual(over).TransformBounds(new Rect(_titleBar.RenderSize)).Bottom;
+            bool clear = bar < box.Y - 2.5;
+            for (double y = bar - 4; y < box.Y - 2.5; y += 0.5) clear &= !Under(mid, y);
+            Check($"{name}: levantado, não entra na barra de título", clear, $"a barra acaba em {bar:0.#}, o botão começa em {box.Y:0.#}");
+            MHover(b, false);
+            await Task.Delay(250);
+            Check($"{name}: de volta, não sobra área em volta", !Under(mid, box.Bottom + 1.5));
+        }
+
+        // the mouse on each of these and then on the title bar, by Windows' own messages (the real mouse is elsewhere, and stays there)
+        var inBar = KeyButton.In(_titleBar).OfType<FrameworkElement>().ToList();
+        Check("botões da barra de título", inBar.Count == 5 && inBar.Contains(_gear), inBar.Count.ToString());
+        const System.Reflection.BindingFlags all = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public;
+        var source = typeof(MouseDevice).GetField("_inputSource", all)!;
+        var input = typeof(System.Windows.Interop.HwndSource).GetMethod("GetInputProvider", all)!.Invoke(_content, new object[] { typeof(MouseDevice) })!;
+        foreach (var b in inBar.Append(_newBtn).Append(_askBtn))
+        {
+            string name = new KeyPeer(b).GetName();
+            var c = _content!.CompositionTarget.TransformToDevice.Transform(b.TranslatePoint(new Point(b.ActualWidth / 2, b.ActualHeight / 2), _root));
+            // (WPF only takes moves of a window that has the mouse: this one is off the screen)
+            source.SetValue(Mouse.PrimaryDevice, source.FieldType.IsInstanceOfType(_content) ? _content : Activator.CreateInstance(source.FieldType, all, null, new object[] { _content }, null));
+            input.GetType().GetField("_active", all)!.SetValue(input, true);
+            SendMessage(_content.Handle, 0x0200 /* WM_MOUSEMOVE */, IntPtr.Zero, new IntPtr(((int)c.Y << 16) | (int)c.X));
+            bool lit = b.IsMouseOver;
+            // (the window's own capture, for this one message: WPF then sees the mouse go to the window, as with the title bar)
+            SetCapture(_hwnd);
+            SendMessage(_content.Handle, 0x02A3 /* WM_MOUSELEAVE */, IntPtr.Zero, IntPtr.Zero);
+            bool after = b.IsMouseOver;
+            ReleaseCapture();
+            Check($"{name}: acende com o mouse e apaga quando ele vai para a barra", lit && !after, $"aceso {lit}, depois {after}");
+            await Task.Delay(60);
+        }
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern IntPtr SetCapture(IntPtr h);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool ReleaseCapture();
 
     internal async Task MotionTestAsync(string dir, Action<string, bool, string> check, Func<string, int, Task> shot)
     {
