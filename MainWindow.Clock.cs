@@ -389,16 +389,18 @@ public partial class MainWindow
         return b;
     }
 
+    private void TypeIn(TextBox box)
+    {
+        if (_hwnd != IntPtr.Zero) Native.SetActivatable(_hwnd, true);
+        Activate();
+        box.Focus();
+        Keyboard.Focus(box);
+    }
+
     /// <summary>Typing needs the window to take focus for a moment (like the chat); Enter/Esc gives it back.</summary>
     private void MakeTypable(TextBox box, Action? committed)
     {
-        box.PreviewMouseLeftButtonDown += (_, _) =>
-        {
-            if (_hwnd != IntPtr.Zero) Native.SetActivatable(_hwnd, true);
-            Activate();
-            box.Focus();
-            Keyboard.Focus(box);
-        };
+        box.PreviewMouseLeftButtonDown += (_, _) => TypeIn(box);
         box.KeyDown += (_, e) =>
         {
             if (e.Key is not (Key.Enter or Key.Escape)) return;

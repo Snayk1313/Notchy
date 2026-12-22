@@ -6065,6 +6065,12 @@ public partial class MainWindow : Window
             Application.Current.Shutdown();
             return;
         }
+        if (Environment.GetEnvironmentVariable("NOTCHY_CLIPPERFTEST") == "1")
+        {
+            await ClipPerfTestAsync(folder);
+            Application.Current.Shutdown();
+            return;
+        }
         // only Copiados' search order (quick): copied text first, then pictures the words were read in (only in memory)
         if (Environment.GetEnvironmentVariable("NOTCHY_CLIPORDERTEST") == "1")
         {
@@ -6454,7 +6460,23 @@ public partial class MainWindow : Window
             _clipBox.Text = "a";
             await ShotAsync(folder, "search_after_scroll", 500);
             System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "search.txt"), $"rolagem antes {before:0} · depois de pesquisar {clipSv.VerticalOffset:0}");
-            _clipBox.Text = "";
+            // the pill with how many it found; its X empties the search
+            _clip.DontSave = true;
+            _clip.Items.Clear();
+            foreach (var t in new[] { "Reunião remarcada para quinta", "Lista: pão e café", "Pauta da reunião" }) _clip.Items.Add(new ClipItem { Kind = ClipKind.Text, Text = t });
+            _clipBox.Text = "reuniao";
+            ShowClipKeysHint(true); // (opened by the shortcut: the pill still wins)
+            string Pill() => ((TextBlock)((StackPanel)_clipFound.Child).Children[0]).Text;
+            bool pillOk = _clipFound.IsVisible && !_clipKeysHint.IsVisible && Pill() == Loc.F("clip.found", 2);
+            await ShotAsync(folder, "search_pill", 500);
+            _clipBox.Text = "pauta";
+            pillOk &= Pill() == Loc.T("clip.found.one");
+            ClearClipSearch();
+            await ShotAsync(folder, "search_clearing", 60);
+            await ShotAsync(folder, "search_cleared", 500);
+            pillOk &= _clipBox.Text == "" && !_clipFound.IsVisible && _clipKeysHint.IsVisible && _clipRows.Count == 3;
+            ShowClipKeysHint(false);
+            System.IO.File.AppendAllText(System.IO.Path.Combine(folder, "search.txt"), $"{Environment.NewLine}pílula ok: {pillOk}");
             Application.Current.Shutdown();
             return;
         }

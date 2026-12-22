@@ -166,7 +166,12 @@ public partial class MainWindow
         Card("clip").Sub!.Visibility = Visibility.Collapsed;
         _clipIndex = ((_clipIndex % items.Count) + items.Count) % items.Count;
         var x = items[_clipIndex];
-        _clipChipThumb!.Source = x.Kind == ClipKind.Image ? x.Thumb : null;
+        _clipChipThumb!.Source = x.Thumb;
+        if (x.Kind == ClipKind.Image && x.Thumb == null) _ = ShowWhenRead();
+        async System.Threading.Tasks.Task ShowWhenRead()
+        {
+            if (await x.ReadThumb() != null) UpdateClipChip();
+        }
         _clipChipThumb.Visibility = x.Kind == ClipKind.Image ? Visibility.Visible : Visibility.Collapsed;
         _clipChipText!.Text = x.Kind == ClipKind.Image ? $"{x.Width} × {x.Height}" : x.Text.ReplaceLineEndings(" ").Trim();
         _clipChipCount!.Text = $"{_clipIndex + 1}/{items.Count}";

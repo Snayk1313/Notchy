@@ -9,6 +9,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Interop;
@@ -41,10 +42,24 @@ public sealed class ClipItem
     [JsonIgnore] public string[] Files => Text.Split('\n', StringSplitOptions.RemoveEmptyEntries);
     [JsonIgnore] public string ImagePath => Path.Combine(ClipboardService.ImageFolder, Id + ".png");
 
-    private BitmapSource? _thumb;
-    /// <summary>A small copy of the image, for the list (read once).</summary>
-    [JsonIgnore]
-    public BitmapSource? Thumb => Kind == ClipKind.Image ? _thumb ??= ClipboardService.LoadImage(ImagePath, 320) : null;
+    private Task<BitmapSource?>? _reading;
+    private static readonly SemaphoreSlim OneAtATime = new(1);
+    /// <summary>A small copy of the image, for the list; null until <see cref="ReadThumb"/> has read it.</summary>
+    [JsonIgnore] public BitmapSource? Thumb { get; private set; }
+
+    /// <summary>Reads <see cref="Thumb"/> away from the island's thread (a big capture takes a while), once; null: the picture is gone. Call it from the island's thread.</summary>
+    public Task<BitmapSource?> ReadThumb()
+    {
+        return _reading ??= Read();
+        async Task<BitmapSource?> Read()
+        {
+            await OneAtATime.WaitAsync();
+            try { Thumb = await Task.Run(() => ClipboardService.LoadImage(ImagePath, 320)); }
+            finally { OneAtATime.Release(); }
+            if (Thumb == null) _reading = null; // (tried again the next time it's drawn)
+            return Thumb;
+        }
+    }
 }
 
 /// <summary>
