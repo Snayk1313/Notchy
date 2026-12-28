@@ -727,10 +727,10 @@ public partial class MainWindow
         File.Move(tmp, path, overwrite: true);
     }
 
-    // ImageSharp 3.1.12 has known holes in its TIFF reader and its colour-profile (ICC) parsing (fixed in 3.2.0, not out
-    // yet; 4.x asks for a license key to build). So it only ever reads PNG, GIF and WEBP, without their metadata (the ICC
+    // ImageSharp 3.1.12 has known holes in its TIFF reader and its colour-profile (ICC) parsing (fixed in 3.2.0, but
+    // 3.2 and 4.x ask for a license key to build). So it only ever reads PNG, GIF and WEBP, without their metadata (the ICC
     // profile among it); everything else is read by Windows first and handed over as a plain PNG.
-    // shortcut: until SixLabors.ImageSharp 3.2.0 is on NuGet; then update and this can read anything again
+    // shortcut: until there's a license key for SixLabors.ImageSharp 3.2 or later; then update and this can read anything again
     private static readonly SixLabors.ImageSharp.Configuration SafeImages = new(
         new SixLabors.ImageSharp.Formats.Png.PngConfigurationModule(),
         new SixLabors.ImageSharp.Formats.Gif.GifConfigurationModule(),

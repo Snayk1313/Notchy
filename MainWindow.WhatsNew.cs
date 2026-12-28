@@ -436,6 +436,46 @@ public partial class MainWindow
                 });
                 break;
             }
+            case "notes":
+            {
+                // the notes' own page, looking at the to-dos as they get ticked one by one
+                static double Sm(double a, double b, double x) { double u = Math.Clamp((x - a) / (b - a), 0, 1); return u * u * (3 - 2 * u); }
+                var bob = new TranslateTransform();
+                var page = new Image { Source = NotesIcon.Render(120), Width = 60, Height = 60, RenderTransform = bob };
+                Canvas.SetLeft(page, 2); Canvas.SetTop(page, 12); c.Children.Add(page);
+                var rows = new List<(Rectangle fill, Path tick, Rectangle line)>();
+                for (int i = 0; i < 3; i++)
+                {
+                    double y = 18 + i * 19;
+                    var edge = new Rectangle { Width = 12, Height = 12, RadiusX = 3.5, RadiusY = 3.5, Stroke = new SolidColorBrush(Color.FromArgb(0x88, 255, 255, 255)), StrokeThickness = 1.2 };
+                    var fill = new Rectangle { Width = 12, Height = 12, RadiusX = 3.5, RadiusY = 3.5, Fill = new SolidColorBrush(color), Opacity = 0 };
+                    var tick = new Path { Data = Geometry.Parse("M3,6.2 L5.2,8.4 L9,3.9"), Stroke = Brushes.Black, StrokeThickness = 1.5, Opacity = 0 };
+                    foreach (var e in new UIElement[] { edge, fill, tick }) { Canvas.SetLeft(e, 72); Canvas.SetTop(e, y); c.Children.Add(e); }
+                    rows.Add((fill, tick, Pill(90, y + 3.5, 42 - i * 8, 5, new SolidColorBrush(Color.FromArgb(0xB0, 255, 255, 255)))));
+                }
+                _newsArtFrames.Add(t =>
+                {
+                    double p = t % 4.4;
+                    bob.Y = -2 * Math.Sin(t % 2.2 / 2.2 * Math.PI * 2);
+                    for (int i = 0; i < rows.Count; i++)
+                    {
+                        double on = Sm(0.6 + i * 0.7, 0.85 + i * 0.7, p) * (1 - Sm(3.8, 4.2, p));
+                        rows[i].fill.Opacity = rows[i].tick.Opacity = on;
+                        rows[i].line.Opacity = 1 - 0.55 * on;
+                    }
+                });
+                break;
+            }
+            case "noteai":
+            {
+                // the page Claude writes on, reading with its glass (it rests as soon as this card goes)
+                var leaf = new ClaudeLeaf();
+                leaf.Loaded += (_, _) => leaf.Read(lens: true);
+                leaf.Unloaded += (_, _) => leaf.Show(-1, default);
+                var fit = new Viewbox { Width = 104, Height = 100, Child = leaf };
+                Canvas.SetLeft(fit, 18); Canvas.SetTop(fit, -8); c.Children.Add(fit);
+                break;
+            }
             case "notices":
             {
                 // a message dropping from the top, with the sender's photo

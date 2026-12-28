@@ -90,35 +90,36 @@ public partial class NotesWindow
         {"pergunta":"Quais os focos da viagem?","opcoes":["Cultura e templos","Cidades e compras","Natureza","Gastronomia"],"varias":true},
         {"pergunta":"Em que estação vai?","opcoes":["Primavera","Verão","Outono","Inverno"],"varias":false}]
         """;
-    private const string MakeNote = """
+    // (§ stands for #: a line that begins with it breaks the Release build, which skips this file)
+    private static readonly string MakeNote = """
         Vou montar a nota.
 
-        # Viagem ao Japão: 10 dias na primavera
+        § Viagem ao Japão: 10 dias na primavera
 
-        ## Quando ir
+        §§ Quando ir
 
         - A melhor janela para ver as flores vai de **26 de março a 6 de abril**
         ![Cerejeiras em flor](foto:Cherry blossom)
         - Evite a Golden Week, quando tudo fica lotado
         ![De fora](https://exemplo.com/x.png)
 
-        ## Roteiro sugerido
-        ### Dias 1 a 4: Tóquio
+        §§ Roteiro sugerido
+        §§§ Dias 1 a 4: Tóquio
         - Asakusa e o templo Senso-ji logo cedo
         ![Templo Senso-ji](foto:Sensō-ji)
         - O cruzamento de Shibuya no fim da tarde
         ![Cruzamento de Shibuya](foto:Shibuya Crossing)
-        ### Dias 6 a 8: Kyoto
+        §§§ Dias 6 a 8: Kyoto
         - Fushimi Inari antes das 8h, com a **entrada grátis**
         ![Fushimi Inari](foto:Fushimi Inari-taisha)
         - Um lugar sem foto nenhuma
         ![Nada](foto:Lugar que não existe (Japão))
 
-        ## O que levar
+        §§ O que levar
         - [ ] Passaporte com mais de 6 meses de validade
         - [ ] Adaptador de tomada tipo A
         - [ ] Tênis confortável
-        """;
+        """.Replace('§', '#');
 
     internal async Task MakeRealAsync(Action<string, bool, string> check, Func<string, int, Task> shot)
     {

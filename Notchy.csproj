@@ -13,7 +13,7 @@
     <RootNamespace>Notchy</RootNamespace>
     <Product>Notchy</Product>
     <!-- Major.minor here; the build number comes from GitHub Actions (each push = a new release). -->
-    <Version>3.0.0</Version>
+    <Version>3.1.0</Version>
     <ApplicationIcon>Notchy.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <!-- Custom Main (Program.cs) so the hook mode can run without starting WPF. -->
